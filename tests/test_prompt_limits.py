@@ -137,12 +137,6 @@ class TestWhatTheTemplateStillSays(IsolatedCase):
     def test_the_configured_cap_reaches_the_prompt(self):
         self.assertIn("Max 3 findings", self.prompt(max_findings=3))
 
-    def test_a_custom_template_without_the_limits_placeholder_still_renders(self):
-        text = review_mod.build_review_prompt(
-            reviewer("r1"), self.workspace, "diff", template="{role}: {diff_section}"
-        ).text
-        self.assertIn("general: ", text)
-
 
 class TestTheDiet(IsolatedCase):
     """The saving itself, guarded so it cannot quietly regress."""
@@ -201,47 +195,6 @@ class TestTheShorterLabelStillParses(unittest.TestCase):
         self.assertEqual(
             review_mod.parse_findings(body, "r1")[0]["recommended_fix"], "multiply by one in module 2"
         )
-
-
-class TestTheFixBrief(unittest.TestCase):
-    """Billed twice: once as reviewer output, again as the fixer's input."""
-
-    def consolidated(self, **overrides):
-        item = {
-            "id": "F1",
-            "severity": "high",
-            "file": "app.py",
-            "line": "2",
-            "category": "correctness",
-            "problem": "off by one",
-            "impact": "wrong total",
-            "evidence": "i <= n",
-            "recommended_fix": "use <",
-            "reported_by": ["r1", "r2"],
-            "triage": "accepted",
-        }
-        item.update(overrides)
-        return {"findings": [item]}
-
-    def test_an_empty_field_is_omitted_rather_than_sent_as_a_bare_label(self):
-        brief = review_mod.render_fix_brief(self.consolidated(impact="", evidence="   "))
-        self.assertNotIn("Impact", brief)
-        self.assertNotIn("Evidence", brief)
-        self.assertIn("- Problem: off by one", brief)
-
-    def test_who_reported_it_is_not_sent_to_the_fixer(self):
-        """The fix is the same whoever noticed, and the finding reached the
-        brief only by being accepted during triage."""
-        self.assertNotIn("Reported by", review_mod.render_fix_brief(self.consolidated()))
-
-    def test_the_fixer_still_gets_the_location_and_the_fix(self):
-        brief = review_mod.render_fix_brief(self.consolidated())
-        self.assertIn("app.py:2", brief)
-        self.assertIn("- Fix: use <", brief)
-        self.assertIn("HIGH", brief)
-
-    def test_nothing_accepted_says_so_in_one_line(self):
-        self.assertIn("Nothing to fix", review_mod.render_fix_brief({"findings": []}))
 
 
 # --------------------------------------------------------------------------- config

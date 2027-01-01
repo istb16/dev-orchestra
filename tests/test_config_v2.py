@@ -1,5 +1,5 @@
-"""Config v2 core (T1 plan section 9, N12): the per-file version rule,
-``roles.<role>``, the ``v2_role`` seats and their provenance, and the
+"""The configuration files: the per-file version rule,
+``roles.<role>``, its seats and their provenance, and the
 2.0 view of a configuration (``config_v2.seats``)."""
 
 from __future__ import annotations
@@ -35,94 +35,23 @@ class V2Case(IsolatedCase):
 
 
 class TestTheVersions(V2Case):
-    def test_the_format_is_2_and_both_versions_load(self):
+    def test_the_format_is_2(self):
         self.assertEqual(config_mod.CONFIG_VERSION, 2)
-        self.assertEqual(config_mod.ACCEPTED_VERSIONS, (1, 2))
-        for version in (1, 2):
-            with self.subTest(version=version):
-                self.write_global({"version": version, "review": {"parallel": False}})
+        for layer in ({"version": 2}, {}):
+            with self.subTest(layer=layer):
+                self.write_global({**layer, "review": {"parallel": False}})
                 self.assertFalse(self.load().review_settings()["parallel"])
 
-    def test_writers_stamp_1_unless_the_file_sets_roles(self):
-        """R6: 1.x reads the same project file and requires version 1."""
-        from orchestra import config_layers
-
-        self.assertEqual(config_mod.WRITE_VERSION, 1)
-        path, layer = config_layers.read_layer("project", self.project)
-        self.assertEqual(path, config_mod.project_config_path(self.project))
-        self.assertEqual(layer, {}, "no stamp on read")
-
-        def finished() -> int:
-            return config_layers.finish_layer(config_layers.read_layer("project", self.project)[1])["version"]
-
-        self.assertEqual(finished(), 1)
-        self.write_project({"review": {"parallel": False}})
-        self.assertEqual(finished(), 1)
-        roles_block = {"architect": {"provider": "mock"}}
-        self.write_project({"roles": roles_block})
-        self.assertEqual(finished(), 2)
-        self.write_project({"version": 2, "review": {"parallel": False}})
-        self.assertEqual(finished(), 2, "kept")
-
-    def test_a_writer_adding_roles_to_a_file_without_a_version_saves_version_2(self):
-        """F2/F3: the version is decided on the edited layer, not on the file as read."""
-        from orchestra import config_layers
-
-        review = {"parallel": False}
-        for existing in (None, {"review": review}, {"version": 1, "review": review}):
-            with self.subTest(existing=existing):
-                project_file = config_mod.project_config_path(self.project)
-                if os.path.exists(project_file):
-                    os.remove(project_file)
-                if existing is not None:
-                    self.write_project(existing)
-                # What ``config set roles.implementer.provider mock`` does.
-                path, layer = config_layers.read_layer("project", self.project)
-                config_mod.set_path(layer, "roles.implementer.provider", "mock")
-                config_mod.write_config_file(path, config_layers.finish_layer(layer), "project")
-                loaded = self.load()
-                self.assertEqual(loaded.project_layer["version"], 2)
-                self.assertEqual(config_v2.seats(loaded).of("implementer")[0].source, "roles.implementer")
-
-    def test_finish_layer_keeps_a_version_it_does_not_own(self):
-        roles_block = {"architect": {"provider": "mock"}}
-        for version in (0, 3, True, "1"):
-            with self.subTest(version=version):
-                layer = config_mod.finish_layer({"version": version, "roles": dict(roles_block)})
-                self.assertIs(layer["version"], version)
-
-    def test_stamp_version_follows_the_validation_rule(self):
-        """F16: any ``roles:`` that is not null needs version 2, as validation says."""
-        for roles_value, expected in (({}, 2), ([], 2), (None, 1)):
-            with self.subTest(roles=roles_value):
-                self.assertEqual(config_mod.stamp_version({"roles": roles_value}), expected)
-                layer = {"version": expected, "roles": roles_value}
-                self.assertEqual(config_mod.layer_version_problems(layer, "x"), [])
-        self.assertTrue(config_mod.layer_version_problems({"version": 1, "roles": {}}, "x"))
-
-    def test_version_3_is_refused_when_the_file_is_read(self):
-        path = self.write_global({"version": 3})
-        for validate in (True, False):
-            with self.subTest(validate=validate):
-                message = self.refusal(validate)
-                self.assertIn("version in the global file (%s) must be 1 or 2 (got 3)" % path, message)
-
-    def test_a_v1_project_file_with_roles_over_a_v2_global_is_refused_and_named(self):
-        self.write_global({"version": 2, "roles": {"architect": {"provider": "claude"}}})
-        project = self.write_project({"version": 1, "roles": {"questioner": {"provider": "claude"}}})
-        message = self.refusal()
-        self.assertIn("roles: needs version: 2 in the project file (%s)" % project, message)
-        self.assertNotIn("global file", message)
-
-    def test_a_v1_project_file_without_roles_over_a_v2_global_with_roles_is_accepted(self):
-        self.write_global({"version": 2, "roles": {"architect": {"provider": "mock"}}})
-        self.write_project({"version": 1, "review": {"parallel": False}})
-        loaded = self.load()
-        self.assertEqual(config_v2.seats(loaded).of("architect")[0].source, "roles.architect")
-
-    def test_roles_in_a_file_that_says_no_version_is_refused(self):
-        self.write_global({"roles": {"architect": {"provider": "claude"}}})
-        self.assertIn("(it says none)", self.refusal())
+    def test_another_version_is_refused_when_the_file_is_read(self):
+        for version in (1, 3, "2"):
+            for name, write in (("global", self.write_global), ("project", self.write_project)):
+                with self.subTest(version=version, file=name):
+                    self.write_global({"version": 2})
+                    self.write_project({"version": 2})
+                    path = write({"version": version})
+                    for validate in (True, False):
+                        said = "version in the %s file (%s) must be 2 (got %r)" % (name, path, version)
+                        self.assertIn(said, self.refusal(validate))
 
     def test_a_bool_is_no_version(self):
         self.assertTrue(config_mod.layer_version_problems({"version": True}, "x"))
@@ -137,22 +66,44 @@ class TestTheRolesBlock(V2Case):
         for name in ("bogus", "comparator"):
             with self.subTest(name=name):
                 said = self.problems_of({name: {"provider": "claude"}})
-                self.assertIn("roles.%s: unknown role %r" % (name, name), said)
+                self.assertIn("roles.%s in the global file (" % name, said)
+                self.assertIn("): unknown role %r (known: architect, " % name, said)
 
     def test_the_conductor(self):
         message = self.problems_of({"conductor": {"provider": "claude"}})
-        self.assertIn("roles.conductor: role 'conductor' is never launched", message)
+        self.assertIn("): role 'conductor' is never launched as a provider run", message)
 
     def test_an_unknown_provider(self):
         self.assertIn(
             "roles.architect: unknown provider 'nope'", self.problems_of({"architect": {"provider": "nope"}})
         )
 
-    def test_only_provider_and_model(self):
-        message = self.problems_of({"architect": {"provider": "claude", "options": {"args": ["--x"]}}})
-        self.assertIn("roles.architect: only provider and model can be set (got options)", message)
+    def test_an_entry_holds_provider_model_and_options(self):
+        options = {"args": ["--add-dir", "x"]}
+        self.write_global({"version": 2, "roles": {"architect": {"provider": "claude", "options": options}}})
+        (seat,) = config_v2.seats(self.load()).of("architect")
+        self.assertEqual(seat.options, options)
+        message = self.problems_of({"architect": {"provider": "claude", "tools": "all"}})
+        self.assertIn("roles.architect.tools in the global file (", message)
 
-    def test_the_model_is_the_1x_shape(self):
+    def test_a_role_moved_to_another_provider_keeps_nothing_written_for_the_old_one(self):
+        below = {
+            "provider": "claude",
+            "model": {"family": "opus"},
+            "options": {"permission_mode": "plan"},
+        }
+        self.write_global({"version": 2, "roles": {"implementer": below}})
+        for entry, model, options in (
+            ({"provider": "codex"}, None, {}),
+            ({"provider": "claude"}, "opus", below["options"]),
+            ({"model": {"family": "sonnet"}}, "sonnet", below["options"]),
+        ):
+            with self.subTest(**entry):
+                self.write_project({"version": 2, "roles": {"implementer": entry}})
+                (seat,) = config_v2.seats(self.load(validate=False)).of("implementer")
+                self.assertEqual(((seat.model or {}).get("family"), seat.options), (model, options))
+
+    def test_the_model_is_checked(self):
         message = self.problems_of({"architect": {"provider": "claude", "model": {"version": "newest"}}})
         self.assertIn("roles.architect: model.version must be 'latest' or 'pinned'", message)
 
@@ -173,38 +124,36 @@ class TestTheRolesBlock(V2Case):
             }
         )
         view = config_v2.seats(self.load())
-        self.assertEqual(view.of("architect")[0].model, model)
+        self.assertEqual(view.of("architect")[0].model, {**model, "version": "latest"})
         self.assertEqual(view.of("code_reviewer")[0].model, model)
 
     def test_a_project_can_leave_the_global_effort_behind(self):
-        """In a 1.x block and in ``roles.<name>``: by a null, or by moving the role to another provider."""
+        """By a null, or by moving the role to another provider."""
         high = {"family": "opus", "effort": "high"}
-        for layered in (lambda entry: {"architect": entry}, lambda entry: {"roles": {"architect": entry}}):
-            self.write_global({"version": 2, **layered({"provider": "claude", "model": high})})
-            for entry, effort in (
-                ({"provider": "agy", "model": {"family": "default"}}, None),
-                ({"provider": "agy"}, None),
-                ({"provider": "codex", "model": {"family": "sol"}}, None),
-                ({"provider": "codex", "model": {"family": "sol", "effort": "low"}}, "low"),
-                ({"model": {"effort": None}}, None),
-                ({"provider": "claude", "model": {"family": "fable"}}, "high"),
-                ({"model": {"family": "fable"}}, "high"),
-                ({"provider": None, "model": None}, "high"),
-            ):
-                with self.subTest(source=list(layered(entry)), **entry):
-                    self.write_project({"version": 2, **layered(entry)})
-                    loaded = self.load(validate=False)
-                    found = [p for p in config_mod.validate_loaded(loaded) if "effort" in p]
-                    self.assertEqual(found, [])
-                    (seat,) = config_v2.seats(loaded).of("architect")
-                    self.assertEqual((seat.model or {}).get("effort"), effort)
-                    self.assertEqual(
-                        loaded.global_layer, {"version": 2, **layered({"provider": "claude", "model": high})}
-                    )
+        written = {"version": 2, "roles": {"architect": {"provider": "claude", "model": high}}}
+        self.write_global(written)
+        for entry, effort in (
+            ({"provider": "agy", "model": {"family": "default"}}, None),
+            ({"provider": "agy"}, None),
+            ({"provider": "codex", "model": {"family": "sol"}}, None),
+            ({"provider": "codex", "model": {"family": "sol", "effort": "low"}}, "low"),
+            ({"model": {"effort": None}}, None),
+            ({"provider": "claude", "model": {"family": "fable"}}, "high"),
+            ({"model": {"family": "fable"}}, "high"),
+            ({"provider": None, "model": None}, "high"),
+        ):
+            with self.subTest(**entry):
+                self.write_project({"version": 2, "roles": {"architect": entry}})
+                loaded = self.load(validate=False)
+                found = [p for p in config_mod.validate_loaded(loaded) if "effort" in p]
+                self.assertEqual(found, [])
+                (seat,) = config_v2.seats(loaded).of("architect")
+                self.assertEqual((seat.model or {}).get("effort"), effort)
+                self.assertEqual(loaded.global_layer, written)
 
     def test_a_block_that_is_not_a_mapping(self):
         self.assertIn(
-            "roles: must be a mapping of role to {provider, model}", self.problems_of(["architect"])
+            "roles: must be a mapping of role to {provider, model, options}", self.problems_of(["architect"])
         )
 
     def test_an_entry_that_is_not_a_mapping(self):
@@ -215,10 +164,10 @@ class TestTheRolesBlock(V2Case):
 
     def test_a_role_name_that_is_not_a_string(self):
         data = config_mod.default_config()
-        data.update(version=2, roles={1: {"provider": "mock"}})
+        data["roles"][1] = {"provider": "mock"}
         problems = [p for p in config_mod.validate(data) if p.startswith("roles")]
         self.assertEqual(len(problems), 1, problems)
-        self.assertTrue(problems[0].startswith("roles.1: unknown role 1 (known: "), problems)
+        self.assertTrue(problems[0].startswith("roles.1: unknown role '1' (known: "), problems)
 
     def test_every_launched_role_is_a_known_key(self):
         block = {name: {"provider": "mock"} for name in roles.LAUNCHED}
@@ -228,18 +177,18 @@ class TestTheRolesBlock(V2Case):
 
 
 class TestTheSeats(V2Case):
-    def test_without_roles_each_role_is_seated_from_its_1x_block(self):
+    def test_each_role_is_seated_from_the_defaults(self):
         loaded = self.load()
         view = config_v2.seats(loaded)
         sources = {seat.role: seat.source for seat in view.seats if not seat.reviewer_id}
         self.assertEqual(
             sources,
             {
-                "architect": "architect",
-                "questioner": "architect",
+                "architect": "roles.architect",
+                "questioner": "roles.architect",
                 "fix_checker": "roles.fix_checker",
-                "implementer": "implementer",
-                "fixer": "review_fixer",
+                "implementer": "roles.implementer",
+                "fixer": "roles.fixer",
             },
         )
         ids = [seat.reviewer_id for seat in view.of("code_reviewer")]
@@ -263,7 +212,7 @@ class TestTheSeats(V2Case):
         )
 
     def test_a_reviewer_seat_carries_its_perspective(self):
-        """T2 1.1: a panel reviewer's ``role`` is its perspective, ``general`` when it has none."""
+        """A panel reviewer's ``role`` is its perspective, ``general`` when it has none."""
         self.write_global(
             {
                 "version": 2,
@@ -298,70 +247,65 @@ class TestTheSeats(V2Case):
 
     def test_codex_danger_full_access_is_refused_for_the_writing_roles(self):
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
-        self.write_global({"version": 2, "implementer": loose, "review_fixer": loose})
-        problems = config_v2.seats(self.load()).problems
-        for role, source in (("implementer", "implementer"), ("fixer", "review_fixer")):
+        self.write_global({"version": 2, "roles": {"implementer": loose, "fixer": loose}})
+        problems = config_v2.seats(self.load()).problems()
+        for role in ("implementer", "fixer"):
             expected = (
-                "%s (%s): options.sandbox 'danger-full-access' is refused for a writing role "
-                "(only workspace-write)" % (role, source)
+                "%s (roles.%s): options.sandbox 'danger-full-access' is refused for a writing role "
+                "(only workspace-write)" % (role, role)
             )
             self.assertIn(expected, problems)
 
     def test_a_writing_seat_on_an_adapter_without_a_sandbox_is_refused(self):
         self.write_global({"version": 2, "roles": {"implementer": {"provider": "agy"}}})
-        problems = config_v2.seats(self.load()).problems
+        problems = config_v2.seats(self.load()).problems()
         self.assertIn(
             "implementer (roles.implementer): the agy adapter declares no push_guard_sandbox, so it is "
             "refused for the writing role implementer",
             problems,
         )
 
-    def test_a_project_writing_seat_gets_the_1x_project_refusal(self):
+    def test_a_project_writing_seat_gets_the_project_refusal(self):
         """``write_refused``: a local-only option of a writing seat set in the project file."""
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
-        self.write_project({"version": 1, "implementer": loose})
-        problems = config_v2.seats(self.load(validate=False)).problems
+        self.write_project({"version": 2, "roles": {"implementer": loose}})
+        problems = config_v2.seats(self.load(validate=False)).problems()
         self.assertIn(
-            "implementer (implementer): options.sandbox 'danger-full-access' is refused for a writing role "
-            "(only workspace-write)",
+            "implementer (roles.implementer): options.sandbox 'danger-full-access' is refused for a "
+            "writing role (only workspace-write)",
             problems,
         )
         project = [
             problem
             for problem in problems
-            if problem.startswith("implementer (implementer): implementer: options.sandbox / options.approve")
+            if problem.startswith("implementer (roles.implementer): role implementer: options.sandbox / ")
         ]
         self.assertEqual(len(project), 1, problems)
         self.assertIn("is set in the project config (.dev-orchestra.yaml); on codex", project[0])
 
-    def test_each_1x_writing_seat_gets_the_project_refusal_for_raw_args(self):
+    def test_each_writing_seat_gets_the_project_refusal_for_raw_args(self):
         """F16: the implementer and the fixer, ``options.args`` alone."""
         args = {"provider": "codex", "options": {"args": ["--x"]}}
-        for role, block in (("implementer", "implementer"), ("fixer", "review_fixer")):
+        for role in ("implementer", "fixer"):
+            block = "roles." + role
             with self.subTest(role=role):
-                self.write_project({"version": 1, block: args})
+                self.write_project({"version": 2, "roles": {role: args}})
                 loaded = self.load(validate=False)
                 refusal = config_policy.project_write_refusals(loaded).get(block)
                 self.assertIsNotNone(refusal, config_policy.project_write_refusals(loaded))
                 self.assertIn("options.args is set in the project config", str(refusal))
                 expected = "%s (%s): %s" % (role, block, refusal)
-                self.assertIn(expected, config_v2.seats(loaded).problems)
+                self.assertIn(expected, config_v2.seats(loaded).problems())
 
-    def test_a_roles_entry_carries_no_options_and_gets_no_project_refusal(self):
-        """F10: ``roles.<role>`` is ``{provider, model}``; validate refuses the rest, nothing reads it."""
-        named = {"provider": "codex", "options": {"sandbox": "danger-full-access", "args": ["--x"]}}
-        self.write_project(
-            {"version": 2, "roles": {"implementer": named, "fixer": named, "architect": {"provider": "mock"}}}
-        )
-        loaded = self.load(validate=False)
-        refusals = config_policy.project_write_refusals(loaded)
-        for label in ("roles.implementer", "roles.fixer", "roles.architect"):
-            self.assertNotIn(label, refusals)
-        view = config_v2.seats(loaded)
-        for role in ("implementer", "fixer"):
-            self.assertEqual(view.of(role)[0].options, {})
-        self.assertFalse([p for p in view.problems if "danger-full-access" in p], view.problems)
-        self.assertIn("roles.implementer: only provider and model can be set (got options)", self.refusal())
+    def test_a_project_raw_argument_of_any_reading_role_is_refused(self):
+        args = {"provider": "claude", "options": {"args": ["--add-dir", "../x"]}}
+        for name in ("architect", "questioner", "code_reviewer", "fix_checker", "judge_cast", "approver"):
+            with self.subTest(role=name):
+                self.write_project({"version": 2, "roles": {name: args}})
+                loaded = self.load()
+                refusal = config_policy.project_raw_arg_refusals(loaded)["roles." + name]
+                self.assertTrue(refusal.startswith("role %s: options.args is set in the project" % name))
+                self.assertIn((name, "roles." + name), config_v2.seats(loaded).refused)
 
     def test_a_project_design_reviewer_on_a_refused_provider(self):
         """``by_id`` for the design panel."""
@@ -370,22 +314,22 @@ class TestTheSeats(V2Case):
             config_mod.make_reviewer("d1", "mock", "small", "general"),
             config_mod.make_reviewer("gem", "agy", "default"),
         ]
-        self.write_project({"version": 1, "review": {"design": {"reviewers": reviewers}}})
+        self.write_project({"version": 2, "review": {"design": {"reviewers": reviewers}}})
         loaded = self.load(validate=False)
         refusal = config_policy.reviewer_raw_arg_refusals(loaded, "design")["gem"]
-        problems = [p for p in config_v2.seats(loaded).problems if p.startswith("design_reviewer (")]
+        problems = [p for p in config_v2.seats(loaded).problems() if p.startswith("design_reviewer (")]
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].endswith("): " + refusal), problems)
         self.assertIn("reviewers on agy are taken only from the global config", refusal)
-        self.assertFalse([p for p in config_v2.seats(loaded).problems if p.startswith("code_reviewer (")])
+        self.assertFalse([p for p in config_v2.seats(loaded).problems() if p.startswith("code_reviewer (")])
 
     def test_the_allowlist_reads_no_help(self):
         self.write_global({"version": 2, "roles": {"implementer": {"provider": "claude"}}})
-        self.assertEqual(config_v2.seats(self.load()).problems, ())
+        self.assertEqual(config_v2.seats(self.load()).problems(), [])
 
 
 class TestTheReadOnlyPolicy(V2Case):
-    """A ``v2_role`` seat gets the 1.x outcome of its layer."""
+    """A reading role under ``roles:`` is held to the rules of the file that seats it."""
 
     def test_a_project_reviewer_role_on_a_warned_provider_gets_the_project_refusal(self):
         project = self.write_project({"version": 2, "roles": {"code_reviewer": {"provider": "agy"}}})
@@ -393,17 +337,13 @@ class TestTheReadOnlyPolicy(V2Case):
         refusal = config_policy.project_raw_arg_refusals(loaded)["roles.code_reviewer"]
         self.assertIn("provider agy is set in the project config (%s)" % os.path.basename(project), refusal)
         self.assertIn("--scope global roles.code_reviewer.provider agy", refusal)
-        self.assertIn("code_reviewer (roles.code_reviewer): " + refusal, config_v2.seats(loaded).problems)
+        self.assertIn("code_reviewer (roles.code_reviewer): " + refusal, config_v2.seats(loaded).problems())
 
-    def test_the_same_seat_in_the_global_file_runs_warned(self):
+    def test_the_same_seat_in_the_global_file_is_not_refused(self):
         self.write_global({"version": 2, "roles": {"code_reviewer": {"provider": "agy"}}})
         loaded = self.load()
         self.assertNotIn("roles.code_reviewer", config_policy.project_raw_arg_refusals(loaded))
-        warnings = config_policy.read_only_enforcement_warnings(loaded.data)
-        line = [warning for warning in warnings if warning.startswith("role code_reviewer: ")]
-        self.assertEqual(len(line), 1)
-        self.assertIn("read-only is NOT enforced by agy", line[0])
-        self.assertEqual(config_v2.seats(loaded).problems, ())
+        self.assertEqual(config_v2.seats(loaded).problems(), [])
 
     def test_writing_roles_are_no_read_only_seats(self):
         self.write_global(
@@ -427,7 +367,7 @@ class TestOneHome(IsolatedCase):
         os.environ[config_paths.HOME_ENV] = self.config_home
         for path in (
             verified.roles_record_path("claude"),
-            verified.record_path("claude"),
+            verified.smoke_record_path("claude"),
             smoke_live.verified.roles_record_path("codex"),
             claude_hooks.hooks_dir(),
             config_mod.global_config_path(),

@@ -1,4 +1,4 @@
-"""``peers``: what a guarded run and a human gate let pass for a Project's other tasks, and what not (T7).
+"""``peers``: what a guarded run and a human gate let pass for a Project's other tasks, and what not.
 
 The abuse cases share one repository and ask the check itself
 (:meth:`PeerCase.judged`), each with a baseline of its own; at least one of
@@ -72,7 +72,7 @@ class PeerCase(StartCase):
         before = push_guard.RefState.capture(root)
         found = peers.eligible(self.store, root, before)
         act()
-        return peers.compare(before, push_guard.RefState.capture(root), (), found)
+        return peers.compare(before, push_guard.RefState.capture(root), found)
 
     def assert_stops(self, act: Callable[[], Any], said: str, root: str = "") -> None:
         moved, passed = self.judged(act, root or self.one)
@@ -369,7 +369,7 @@ class TestPeerBranches(PeerCase):
             after = push_guard.RefState.capture(self.one)
         self.assertEqual(after.refs, before.refs)
         self.assertNotEqual(after.reflogs, before.reflogs)
-        moved, passed = peers.compare(before, after, (), found)
+        moved, passed = peers.compare(before, after, found)
         self.assertEqual((moved, [move["ref"] for move in passed]), ((), ["refs/heads/two"]))
 
     def test_a_reflog_that_grew_with_its_ref_unmoved_stops_after_one_more_look(self):
@@ -379,7 +379,7 @@ class TestPeerBranches(PeerCase):
         self.at(self.two, "reset", "-q", "--soft", "HEAD~1")
         after = push_guard.RefState.capture(self.one)
         with mock.patch.object(push_guard.RefState, "capture", wraps=push_guard.RefState.capture) as again:
-            moved, passed = peers.compare(before, after, (), found)
+            moved, passed = peers.compare(before, after, found)
         self.assertEqual((again.call_count, passed), (1, ()))
         self.assertTrue(any("logs/refs/heads/two changed" in line for line in moved), moved)
 
@@ -389,7 +389,7 @@ class TestPeerBranches(PeerCase):
         with self.commits_between_the_listing_and_the_reflogs():
             after = push_guard.RefState.capture(self.one)
         self.git("tag", "v1")
-        moved, passed = peers.compare(before, after, (), found)
+        moved, passed = peers.compare(before, after, found)
         self.assertEqual(passed, ())
         self.assertTrue(any("refs/tags/v1 created" in line for line in moved), moved)
 
@@ -459,7 +459,7 @@ class TestPeerBranches(PeerCase):
         self.grow(self.one)
         self.grow(self.two)
         self.at(self.two, "reset", "-q", "--soft", "HEAD~1")
-        moved, passed = peers.compare(before, push_guard.RefState.capture(self.project), (), found)
+        moved, passed = peers.compare(before, push_guard.RefState.capture(self.project), found)
         self.assertEqual(passed, ())
         self.assertTrue(any("logs/refs/heads/two changed" in line for line in moved), moved)
 
@@ -533,7 +533,7 @@ class TestCompare(unittest.TestCase):
                 before = push_guard.RefState("x", refs={ref: old, "refs/heads/two": old})
                 after = push_guard.RefState("x", refs={ref: new, "refs/heads/two": new})
                 with mock.patch.object(ws, "git", side_effect=AssertionError("git was asked")):
-                    moved, passed = peers.compare(before, after, (), [peers.Peer("p.t", "x", ref)])
+                    moved, passed = peers.compare(before, after, [peers.Peer("p.t", "x", ref)])
                 self.assertEqual(passed, ())
                 self.assertEqual(moved, ("ref refs/heads/two moved from %s to %s" % (old, new),))
 
@@ -544,7 +544,7 @@ class TestCompare(unittest.TestCase):
                 before = push_guard.RefState("x", refs={ref: old} if old else {})
                 after = push_guard.RefState("x", refs={ref: new} if new else {})
                 with mock.patch.object(ws, "git", side_effect=AssertionError("git was asked")):
-                    moved, passed = peers.compare(before, after, (), [peers.Peer("p.t", "x", ref)])
+                    moved, passed = peers.compare(before, after, [peers.Peer("p.t", "x", ref)])
                 self.assertEqual((len(moved), passed), (1, ()))
 
 

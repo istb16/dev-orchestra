@@ -13,7 +13,7 @@ from helpers import IsolatedCase, has_git, present
 
 from orchestra import config as config_mod
 from orchestra import context as context_mod
-from orchestra import plan_text, review_consolidation, review_fanout, review_snapshot
+from orchestra import plan_text, review_consolidation, review_fanout, review_parsing, review_snapshot
 from orchestra import review as review_mod
 from orchestra import workspace as ws
 from orchestra.providers.mock import MockProvider
@@ -84,9 +84,9 @@ class TestParsing(IsolatedCase):
         self.assertEqual(findings[0]["severity"], "low")
         self.assertEqual(findings[0]["recommended_fix"], "rename it")
 
-    def test_unknown_severity_defaults_to_medium(self):
+    def test_unknown_severity_is_high(self):
         text = FINDING_A.replace("- Severity: high", "- Severity: spicy")
-        self.assertEqual(review_mod.parse_findings(text, "r1")[0]["severity"], "medium")
+        self.assertEqual(review_mod.parse_findings(text, "r1")[0]["severity"], "high")
 
     def test_nit_maps_to_low(self):
         text = FINDING_A.replace("- Severity: high", "- Severity: nit")
@@ -98,6 +98,74 @@ class TestParsing(IsolatedCase):
     def test_report_header_is_not_parsed_as_a_finding(self):
         report = "# Review\n\n- Reviewer: r1\n- Provider: mock\n\n---\n\nNO_FINDINGS\n"
         self.assertEqual(review_mod.parse_findings(report, "r1"), [])
+
+    def test_a_finding_is_read_whatever_says_no_findings_beside_it(self):
+        fenced = FINDING_A + "- Evidence:\n```\nNO_FINDINGS\n```\n"
+        for name, text in (
+            ("after", FINDING_A + "\nNO_FINDINGS\n"),
+            ("before", "NO_FINDINGS\n\n" + FINDING_A),
+            ("in its evidence", fenced),
+            ("no header", FINDING_A.replace("## Finding\n", "") + "\nNO_FINDINGS\n"),
+        ):
+            with self.subTest(name=name):
+                found = review_mod.parse_findings(text, "r1")
+                self.assertEqual([f["severity"] for f in found], ["high"])
+
+    def test_a_finding_nothing_could_be_read_from_is_no_clean_report(self):
+        text = "## Finding 1\n- Severity: high\n- File: a.py\n\nNO_FINDINGS\n"
+        self.assertEqual(review_mod.parse_findings(text, "r1"), [])
+        self.assertIn("could not be parsed", review_parsing.unparsed_report_warning(text, []))
+        worded = "## Finding 1\nThe total is wrong in a.py.\n\nNO_FINDINGS\n"
+        self.assertIn("could not be parsed", review_parsing.unparsed_report_warning(worded, []))
+        for clean in (
+            "NO_FINDINGS\n",
+            "## Finding\nNO_FINDINGS\n",
+            "```\nSeverity: high\n```\nNO_FINDINGS\n",
+        ):
+            self.assertEqual(review_parsing.unparsed_report_warning(clean, []), "", clean)
+
+    def test_findings_under_one_header_are_told_apart(self):
+        titled = FINDING_B.replace("## Finding", "## Finding 2: wrong default")
+        self.assertNotEqual(titled, FINDING_B)
+        alone = [review_mod.parse_findings(text, "r1")[0] for text in (FINDING_A, FINDING_B)]
+        for name, text in (
+            ("a titled header", FINDING_A + "\n" + titled),
+            (
+                "a section heading",
+                "## Finding details\n\n" + FINDING_A.replace("## Finding", "### 1. one") + titled,
+            ),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(review_mod.parse_findings(text, "r1"), alone)
+
+    def test_a_severity_line_that_starts_no_finding_stays_with_the_one_before(self):
+        text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: bad\n- Severity: as above\n- Fix: y\n"
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["problem"], found["recommended_fix"]), ("bad", "y"))
+
+    def test_labels_quoted_as_evidence_start_no_finding(self):
+        text = (
+            "## Finding\n- Severity: high\n- File: a.py\n- Problem: bad\n- Evidence: it reads\n"
+            "- severity: read from row[0]\n- file: row[1]\n- problem: row[2]\n- Recommended fix: swap\n"
+        )
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["severity"], found["recommended_fix"]), ("high", "swap"))
+
+    def test_a_place_above_the_severity_goes_with_its_finding(self):
+        for gap in ("", "\n"):
+            one = "- File: %s.py\n- Line: 1\n" + gap + "- Severity: high\n- Problem: %s\n" + gap
+            found = review_mod.parse_findings("## Finding\n" + one % ("a", "x") + one % ("b", "y"), "r1")
+            self.assertEqual([(f["file"], f["problem"]) for f in found], [("a.py", "x"), ("b.py", "y")])
+
+    def test_a_severity_said_twice_in_one_finding_does_not_cut_it(self):
+        text = "## Finding\nSeverity: high\nProblem: p1\nSeverity: high because\nEvidence: e\nFix: f\n"
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["problem"], found["evidence"]), ("p1", "e"))
+
+    def test_full_width_colons_are_read(self):
+        text = "## Finding 1:\nSeverity:critical\nFile:a.py\nProblem:x\n".replace(":", "\uff1a")
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["severity"], found["file"]), ("critical", "a.py"))
 
     def test_paths_are_normalised(self):
         text = FINDING_A.replace("- File: app/models/user.rb", "- File: `./app\\models\\user.rb`")
@@ -125,6 +193,22 @@ FENCED_FINDING = """## Finding
       total += **row
   ~~~~
 """
+
+
+class TestSeverity(unittest.TestCase):
+    def test_a_decorated_or_unknown_severity_is_not_taken_as_medium(self):
+        for text, expected in (
+            ("`critical`", "critical"),
+            ("**High**", "high"),
+            ("[high]", "high"),
+            ("P0", "critical"),
+            ("must-fix", "high"),
+            ("Moderate", "medium"),
+            ("(nit)", "low"),
+            ("", "medium"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(review_parsing._normalise_severity(text), expected)
 
 
 class TestFencedEvidence(IsolatedCase):
@@ -203,8 +287,6 @@ class TestFencedEvidence(IsolatedCase):
         unclosed openers looked ahead to its end from every one of them."""
         from unittest import mock
 
-        from orchestra import review_parsing
-
         text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: one\n- Evidence:\n" + "```a\n" * 2000
         scans = []
         real = review_parsing._closing_line
@@ -228,14 +310,6 @@ class TestFencedEvidence(IsolatedCase):
         findings = review_mod.parse_findings(text, "r1")
         self.assertEqual([f["file"] for f in findings], ["a.py", "b.py"])
         self.assertEqual(findings[0]["evidence"], "```\nx = 1\n```")
-
-    def test_fix_brief_hands_the_code_over_in_its_shape(self):
-        findings = review_mod.parse_findings(FENCED_FINDING, "r1")
-        data = {"findings": review_consolidation.consolidate_findings(findings)}
-        data["findings"][0]["triage"] = "accepted"
-        brief = review_mod.render_fix_brief(data)
-        code = "\n  # the last row is never added\n  for row in rows[:-1]:\n      total += row\n"
-        self.assertIn(code, brief)
 
     def fence_depths(self, markdown):
         """How deep each fence in ``markdown`` sits, failing on one that never closes.
@@ -274,14 +348,6 @@ class TestFencedEvidence(IsolatedCase):
         data["findings"][0]["triage"] = "accepted"
         return data
 
-    def test_fix_brief_keeps_the_fences_inside_the_list_item(self):
-        """At column 0 the code ended the list, and its closing fence was read
-        as opening a new one."""
-        brief = review_mod.render_fix_brief(self.accepted("r1"))
-        self.assertIn("- Evidence:\n  ```python\n", brief)
-        self.assertIn("- Fix:\n  iterate over every row\n  ~~~~\n", brief)
-        self.assertEqual(self.fence_depths(brief), [2, 2])
-
     def test_consolidated_md_keeps_the_fences_inside_the_list_items(self):
         """#259: with one merged report the fences no longer paired up, and
         everything after them read as code."""
@@ -297,7 +363,6 @@ class TestFencedEvidence(IsolatedCase):
         findings = review_mod.parse_findings(FINDING_A, "r1")
         data = {"findings": review_consolidation.consolidate_findings(findings)}
         data["findings"][0]["triage"] = "accepted"
-        self.assertIn("- Evidence: user.profile.name\n", review_mod.render_fix_brief(data))
         self.assertIn("- Evidence: user.profile.name\n", review_mod.render_consolidation(data))
 
 
@@ -440,10 +505,10 @@ class TestTriage(IsolatedCase):
         accepted = review_mod.accepted_findings(data)
         self.assertEqual([f["id"] for f in accepted], ["F1"])
 
-    def test_rejected_findings_are_excluded_from_the_fix_brief(self):
+    def test_rejected_findings_are_not_accepted(self):
         data = self._data()
         review_mod.set_triage(data, "F1", "rejected", "false positive")
-        self.assertIn("Nothing to fix", review_mod.render_fix_brief(data))
+        self.assertEqual(review_mod.accepted_findings(data), [])
 
     def test_unknown_status_is_rejected(self):
         with self.assertRaises(review_mod.ReviewError):
@@ -472,14 +537,72 @@ class TestTriage(IsolatedCase):
     def test_an_untriaged_finding_carries_no_stamp(self):
         self.assertNotIn("triage_set_at", self._data()["findings"][0])
 
-    def test_the_brief_heading_can_ask_for_a_revision_instead_of_a_fix(self):
-        data = self._data()
-        review_mod.set_triage(data, "F1", "accepted")
-        brief = review_mod.render_fix_brief(data, "Revise the plan to address these accepted findings")
-        self.assertIn("# Revise the plan to address these accepted findings", brief)
-        self.assertNotIn("Fix these accepted findings", brief)
-        # The items below the heading are the same either way.
-        self.assertIn("F1", brief)
+
+class TestCarriedDuplicate(unittest.TestCase):
+    """A ``duplicate`` reported again: it stands beside its primary only."""
+
+    def setUp(self):
+        texts = ("the retry loses data", "a second writer clobbers the row", "the cache is never emptied")
+        self.found = [
+            {"reviewer": "r%d" % n, "severity": "high", "file": "a.py", "line": str(n * 100), "problem": text}
+            for n, text in enumerate(texts, 1)
+        ]
+
+    def round(self, number, found, last=None):
+        meta = {"sha256": str(number) * 64, "round_id": "r%d" % number, "strategy": "x"}
+        return review_consolidation.consolidation_from(meta, last or {}, [], found, number)
+
+    def triaged(self, *decisions):
+        data = self.round(1, self.found)
+        for finding_id, status, note in decisions:
+            review_mod.set_triage(data, finding_id, status, note)
+        return data
+
+    def outcome(self, data):
+        return [(f["problem"], f["triage"]) for f in data["findings"]]
+
+    def test_it_stands_beside_its_primary_round_after_round(self):
+        last = self.triaged(
+            ("F1", "accepted", "fix it"), ("F2", "duplicate", "of F1"), ("F3", "rejected", "no")
+        )
+        first, second, third = self.found
+        # The ids move: F1 is another finding now.
+        data = self.round(2, [third, first, second], last)
+        self.assertEqual(
+            {f["problem"]: f["triage"] for f in data["findings"]}[second["problem"]], "duplicate"
+        )
+        data = self.round(3, [third, first, second], data)
+        self.assertEqual(
+            {f["problem"]: f["triage"] for f in data["findings"]}[second["problem"]], "duplicate"
+        )
+        data = self.round(4, [third, second], data)
+        self.assertEqual(
+            self.outcome(data), [(third["problem"], "rejected"), (second["problem"], "accepted")]
+        )
+
+    def test_without_its_primary_it_takes_the_primarys_decision(self):
+        for status, blocks in (("accepted", 1), ("rejected", 0), ("needs-investigation", 1)):
+            with self.subTest(status=status):
+                last = self.triaged(("F1", status, "why"), ("F2", "duplicate", "of F1"))
+                data = self.round(2, self.found[1:2], last)
+                self.assertEqual(self.outcome(data), [(self.found[1]["problem"], status)])
+                self.assertEqual(data["findings"][0]["triage_note"], "why")
+                self.assertEqual(len(review_mod.unresolved_blocking(data)), blocks)
+
+    def test_with_no_primary_to_be_found_it_is_triaged_anew(self):
+        for name, decisions in (
+            ("no note", [("F2", "duplicate", "")]),
+            ("no note beside several like it", [("F1", "rejected", "no"), ("F2", "duplicate", "")]),
+            ("itself", [("F2", "duplicate", "of F2")]),
+            ("each other", [("F1", "duplicate", "of F2"), ("F2", "duplicate", "of F1")]),
+        ):
+            with self.subTest(name=name):
+                last = self.triaged(*decisions)
+                if "several" in name:
+                    last["findings"][1]["possible_duplicates"] = ["F1", "F3"]
+                data = self.round(2, self.found[1:2], last)
+                self.assertEqual(self.outcome(data), [(self.found[1]["problem"], "needs-triage")])
+                self.assertEqual(len(review_mod.unresolved_blocking(data)), 1)
 
 
 class TestDuplicateCandidates(IsolatedCase):
@@ -596,8 +719,8 @@ class TestSnapshot(IsolatedCase):
         self.assertIn("new_module.py", meta["untracked_included"])
 
     def test_orchestrator_config_is_not_part_of_the_snapshot(self):
-        # The setup wizard writes this file; it is not the change under review.
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        # The tool's own file; it is not the change under review.
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.write("app.py", "def add(a, b):\n    return a * b\n")
         meta = review_mod.create_snapshot(self.workspace)
         self.assertNotIn(".dev-orchestra.yaml", meta["untracked_included"])
@@ -638,8 +761,9 @@ class TestSnapshot(IsolatedCase):
         self.assertIn("not a git repository", str(ctx.exception))
 
 
-@unittest.skipUnless(has_git(), "git is required")
-class TestFanOut(IsolatedCase):
+class MockRoundCase(IsolatedCase):
+    """A change to ``app.py`` in the snapshot, and a mock reviewer that reports one finding."""
+
     def setUp(self):
         super().setUp()
         self.init_git_repo()
@@ -654,6 +778,9 @@ class TestFanOut(IsolatedCase):
             handle.write(FINDING_A)
         os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
 
+
+@unittest.skipUnless(has_git(), "git is required")
+class TestFanOut(MockRoundCase):
     def test_every_reviewer_writes_its_own_report(self):
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2", role="security")], self.workspace)
         self.assertEqual([run.status for run in runs], ["ok", "ok"])
@@ -714,25 +841,6 @@ class TestFanOut(IsolatedCase):
         self.assertEqual([run.status for run in runs], ["ok", "failed"])
         self.assertIn("a bare value", runs[1].error)
 
-    def test_a_refused_reviewer_is_not_run(self):
-        started = []
-        from orchestra.providers.mock import MockProvider
-
-        original = MockProvider._launch
-
-        def record(provider, prompt, *args, **kwargs):
-            started.append(prompt)
-            return original(provider, prompt, *args, **kwargs)
-
-        setattr(MockProvider, "_launch", record)
-        self.addCleanup(setattr, MockProvider, "_launch", original)
-        options = review_mod.FanoutOptions(refusals={"r2": "reviewer r2: refused here"})
-        runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2")], self.workspace, options)
-        self.assertEqual([run.status for run in runs], ["ok", "failed"])
-        self.assertEqual(runs[1].error, "reviewer r2: refused here")
-        self.assertFalse(runs[1].invoked)
-        self.assertEqual(len(started), 1)
-
     def test_a_claude_that_cannot_enforce_fails_its_reviewer(self):
         from helpers import CLAUDE_HELP_OLD
 
@@ -770,7 +878,7 @@ class TestFanOut(IsolatedCase):
 
     def test_findings_from_reports_are_deduplicated(self):
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1", "r2"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1", "r2"])
         self.assertEqual(len(findings), 2)
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         self.assertEqual(data["counts"]["findings_total"], 1)
@@ -781,12 +889,12 @@ class TestFanOut(IsolatedCase):
         """`os.path.isfile` can miss a report mid-rename (#358)."""
         review_mod.run_reviews([reviewer("r1"), reviewer("r2")], self.workspace)
         with mock.patch("os.path.isfile", return_value=False):
-            findings = review_mod.collect_reports(self.workspace, ["r1", "r2", "absent"])
+            findings, _ = review_mod.read_reports(self.workspace, ["r1", "r2", "absent"])
         self.assertEqual(len(findings), 2)
 
     def test_triage_survives_reconsolidation(self):
         runs = review_mod.run_reviews([reviewer("r1")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1"])
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         review_mod.set_triage(data, "F1", "accepted", "verified")
         ws.write_json(self.workspace.consolidated_json_path, data)
@@ -796,7 +904,7 @@ class TestFanOut(IsolatedCase):
 
     def test_the_decision_stamp_is_carried_with_the_decision(self):
         runs = review_mod.run_reviews([reviewer("r1")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1"])
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         review_mod.set_triage(data, "F1", "accepted")
         stamped = data["findings"][0]["triage_set_at"]
@@ -808,7 +916,7 @@ class TestFanOut(IsolatedCase):
     def test_a_carried_finding_never_decided_gets_no_stamp(self):
         """Its absence is what tells a rebuilt default from a decision."""
         runs = review_mod.run_reviews([reviewer("r1")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1"])
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         self.assertNotIn("triage_set_at", data["findings"][0])
         self.assertEqual(data["findings"][0]["triage"], "needs-triage")
@@ -844,7 +952,7 @@ class TestFanOut(IsolatedCase):
 
 
 @unittest.skipUnless(has_git(), "git is required")
-class TestCoverageOfTheChangeBody(IsolatedCase):
+class TestCoverageOfTheChangeBody(MockRoundCase):
     """A round whose change body went over as a file is never clean.
 
     Nothing in a reviewer's output tells the two deliveries apart. A reviewer
@@ -859,20 +967,6 @@ class TestCoverageOfTheChangeBody(IsolatedCase):
     #: setting now, so the only thing under test is the comparison against it,
     #: and a small one keeps the fixtures small.
     LIMIT = 4_000
-
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "def add(a, b):\n    return a + b\n")
-        self.commit_all("init")
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        self.workspace = self.cli_workspace()
-        review_mod.create_snapshot(self.workspace)
-        self.mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(self.mock_dir)
-        with open(os.path.join(self.mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(FINDING_A)
-        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
 
     def oversize(self):
         """Put a change too large to inline where the round will read it.
@@ -1099,9 +1193,9 @@ class TestCoverageOfTheChangeBody(IsolatedCase):
         self.assertIsNone(data["coverage"]["inline_chars"])
 
     def test_the_run_dict_is_stamped_with_the_snapshot_it_answers_for(self):
-        """The same stamp the report carries. The reviewer table outlives the
-        round -- `--only` merges into it -- so coverage can only be derived
-        from entries that say which snapshot they were handed."""
+        """The same stamp the report carries. The reviewer table may hold
+        entries of another round, so coverage can only be derived from entries
+        that say which snapshot they were handed."""
         entry = self.run_one().to_dict()
         stamp = review_mod.current_snapshot_stamp(self.workspace)
         self.assertEqual(entry["snapshot"], stamp)
@@ -1148,6 +1242,12 @@ Record which channel an order came from.
 """
 
 
+def create_design_snapshot(workspace: ws.Workspace, plan: str, request: str = "") -> dict:
+    """Hash the plan and freeze it, as ``design review`` does."""
+    plan_text, _, digest = review_mod.design_digest(workspace, plan, request)
+    return review_mod.write_design_snapshot(workspace, plan, request, plan_text, digest)
+
+
 class TestDesignSnapshot(IsolatedCase):
     """Freezing the plan. No git: there is no diff to take."""
 
@@ -1160,48 +1260,48 @@ class TestDesignSnapshot(IsolatedCase):
         ws.write_text(self.request, REQUEST)
 
     def test_the_plan_is_frozen_as_markdown(self):
-        meta = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        meta = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(meta["strategy"], "plan")
         self.assertTrue(self.workspace.snapshot_path.endswith("review-target.md"))
         self.assertEqual(ws.read_text(self.workspace.snapshot_path), PLAN)
 
     def test_the_same_plan_and_request_hash_the_same(self):
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
-        second = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
+        second = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(first["sha256"], second["sha256"])
 
     def test_rewriting_the_plan_changes_the_hash(self):
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
         ws.write_text(self.plan, PLAN + "\nBackfill it first.\n")
-        second = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        second = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertNotEqual(first["sha256"], second["sha256"])
 
     def test_a_different_request_is_a_different_review(self):
         """The same plan answering a different question is not the same round."""
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
         ws.write_text(self.request, REQUEST + "\nAnd keep the v1 API.\n")
-        second = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        second = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertNotEqual(first["sha256"], second["sha256"])
 
     def test_previous_sha_is_only_set_once_the_plan_has_moved_on(self):
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(first["previous_sha"], "")
         ws.write_json(self.workspace.consolidated_json_path, {"snapshot": {"sha256": first["sha256"]}})
-        same = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        same = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(same["previous_sha"], "")
         ws.write_text(self.plan, PLAN + "\nBackfill it first.\n")
-        revised = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        revised = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(revised["previous_sha"], first["sha256"])
 
     def test_no_plan_names_the_stage_that_writes_one(self):
         with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.create_design_snapshot(self.workspace, os.path.join(self.tmp, "absent.md"))
+            create_design_snapshot(self.workspace, os.path.join(self.tmp, "absent.md"))
         self.assertIn("run the architect first", str(ctx.exception))
 
     def test_an_empty_plan_is_the_same_failure(self):
         ws.write_text(self.plan, "\n\n")
         with self.assertRaises(review_mod.ReviewError):
-            review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+            create_design_snapshot(self.workspace, self.plan, self.request)
 
 
 class TestDesignReviewPrompt(IsolatedCase):
@@ -1600,20 +1700,17 @@ class TestPlanTokens(unittest.TestCase):
         self.assertEqual(scan.tokens[0].section, "Proposed Change")
 
 
-def consolidation(sha: Optional[str] = "a" * 64, round_id="r" * 32, surrounding=None, findings=()):
+def consolidation(sha: Optional[str] = "a" * 64, round_id="r" * 32, findings=()):
     """A consolidated report with only the fields the round archive reads."""
     snapshot = {"sha256": sha}
     if round_id:
         snapshot["round_id"] = round_id
-    data = {
+    return {
         "generated_at": "2026-09-01T00:00:00Z",
         "iteration": 1,
         "snapshot": snapshot,
         "findings": [{"severity": "high", **finding} for finding in findings],
     }
-    if surrounding:
-        data["measurement"] = {"surrounding": surrounding}
-    return data
 
 
 class TestRoundArchive(IsolatedCase):
@@ -1630,13 +1727,6 @@ class TestRoundArchive(IsolatedCase):
     def test_the_key_is_the_sha_and_the_round_id(self):
         self.assertEqual(review_mod.round_key(consolidation()), ("a" * 12, "r" * 32))
         self.assertEqual(review_mod.round_key(consolidation(round_id="")), ("a" * 12, ""))
-
-    def test_the_measured_side_is_not_part_of_the_key(self):
-        """A --surrounding pair reads one freeze twice and is one round."""
-        self.assertEqual(
-            review_mod.round_key(consolidation(surrounding="none")),
-            review_mod.round_key(consolidation(surrounding="enclosing")),
-        )
 
     def test_a_report_with_no_sha_has_no_key(self):
         self.assertEqual(review_mod.round_key(consolidation(sha=None)), ("", ""))
@@ -1663,12 +1753,6 @@ class TestRoundArchive(IsolatedCase):
         review_mod.save_consolidation(self.workspace, consolidation(sha="b" * 64))
         review_mod.save_consolidation(self.workspace, consolidation(round_id="s" * 32))
         self.assertEqual(len(self.archived()), 3)
-
-    def test_the_second_run_of_a_pair_replaces_the_first(self):
-        review_mod.save_consolidation(self.workspace, consolidation(surrounding="none"))
-        review_mod.save_consolidation(self.workspace, consolidation(surrounding="enclosing"))
-        self.assertEqual(len(self.archived()), 1)
-        self.assertEqual(ws.read_json(self.archived()[0])["measurement"]["surrounding"], "enclosing")
 
     def test_a_report_with_no_sha_is_not_archived(self):
         """Nothing was frozen, so there is no round it could belong to."""
@@ -1776,7 +1860,7 @@ class TestCarriedFindings(IsolatedCase):
 
 
 class TestTriageIsAllOrNothing(IsolatedCase):
-    """``review triage`` sets each id on the report in memory before it saves;
+    """``triage`` sets each id on the report in memory before it saves;
     an unknown id further along must leave the saved report as it was."""
 
     def setUp(self):
@@ -1819,8 +1903,6 @@ class TestTriageIsAllOrNothing(IsolatedCase):
             self.assertEqual(handle.read(), before)
 
 
-# Moved from test_review_decisions.py, which left with 1.x (#461).
-
 DECISIONS_PLAN = """# Plan
 
 ## Goal
@@ -1862,6 +1944,18 @@ def capture_prompts(case):
 
     case.enterContext(mock.patch.object(MockProvider, "run", recording))
     return prompts
+
+
+class TestPlanFences(unittest.TestCase):
+    def test_inline_code_in_three_backticks_opens_no_fence(self):
+        lines = ["```npm test``` runs the tests.", "## Units"]
+        self.assertEqual([each.part for each in plan_text.fenced_lines(lines)], [plan_text.OUTSIDE] * 2)
+
+    def test_a_line_with_more_than_the_marker_closes_no_fence(self):
+        lines = ["```yaml", "```python", "## Units", "```", "after"]
+        parts = [plan_text.OPEN, plan_text.INSIDE, plan_text.INSIDE, plan_text.CLOSE, plan_text.OUTSIDE]
+        self.assertEqual([each.part for each in plan_text.fenced_lines(lines)], parts)
+        self.assertEqual({each.info for each in list(plan_text.fenced_lines(lines))[:4]}, {"yaml"})
 
 
 class PlanSectionTest(unittest.TestCase):
@@ -1916,7 +2010,7 @@ class PlanSectionTest(unittest.TestCase):
         self.assertEqual(plan_section(nested, "Risks"), "Main.\n\n### Risks\n\nSub.")
 
     def test_added_in_revision_levels(self):
-        """The levels the former ``ADDED_HEADING_RE`` took (2 and 3), and only those."""
+        """A heading of level 2 or 3, and only those."""
         for hashes, expected in (("#", None), ("##", "- Flag."), ("###", "- Flag."), ("####", None)):
             with self.subTest(level=hashes):
                 plan = "# P\n\n%s Added in this revision\n\n- Flag.\n" % hashes
@@ -1957,9 +2051,6 @@ class FanoutWiringTest(IsolatedCase):
         options = review_mod.FanoutOptions(parallel=False, decisions=self.SECTION, prompt_for=built)
         review_mod.run_reviews([self.seat("r1")], self.workspace, options)
         self.assertEqual(self.prompts, ["OWN PROMPT for r1"])
-
-
-# Moved from test_review_loop.py, which left with 1.x (#461).
 
 
 class TestScopeRecorded(IsolatedCase):

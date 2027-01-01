@@ -1,4 +1,4 @@
-"""What a Project's tasks cost: the refresh after each command, the budget warnings, both figures (T7)."""
+"""What a Project's tasks cost: the refresh after each command, the budget warnings, both figures."""
 
 from __future__ import annotations
 
@@ -13,11 +13,11 @@ from helpers import has_git, remove_tree, run_cli
 from test_drive import wait_until
 from test_project_accept import AcceptCase
 from test_project_commands import NOTE
-from test_project_file import DEFINITION, changed
+from test_project_file import DEFINITION, changed, without_report
 from test_project_start import APART
 from test_stages_build import BuildCase
 
-from orchestra import home_state, metrics, pipeline, project_cost, project_store
+from orchestra import home_state, pipeline, project_cost, project_store
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 from orchestra.providers import MODE_IMPLEMENT, RunResult, get_provider
@@ -147,6 +147,28 @@ class TestFigures(CostCase):
         self.assertEqual(after["cost"]["total_usd"], 3.0)
         self.assertIn("(gone)", run_cli("project", "show")[1])
 
+    def test_the_judge_and_the_approver_are_part_of_the_cost(self):
+        self.confirmed(APART)
+        workspace = self.started()
+        spend(workspace, 3.0)
+        state = workspace.read_state()
+        for stage, usd in ((pipeline.JUDGE_EVENT, 2.0), (pipeline.APPROVER_EVENT, 1.0)):
+            state["events"].append(dict(state["events"][-1], stage=stage, usage={"cost_usd": usd}))
+        workspace.write_state(state)
+        self.assertEqual(self.shown("report")["cost"]["total_usd"], 6.0)
+
+    def test_a_task_taken_out_of_the_definition_still_counts(self):
+        self.confirmed(APART)
+        workspace = self.started()
+        spend(workspace, 3.0)
+        self.rejected(workspace.root)
+        os.chdir(self.project)
+        self.save(without_report())
+        found = self.ok("project", "show")
+        self.assertEqual([task["id"] for task in found["tasks"]], ["orders.schema"])
+        self.assertEqual((found["cost"]["total_usd"], found["cost"]["removed"]), (3.0, ["orders.report"]))
+        self.assertIn("orders.report, no longer in the definition", run_cli("project", "show")[1])
+
     def test_follow_up_fix_linked(self):
         """After the merge a follow-up raises the total and the warning, not the figure through merge."""
         self.confirmed(changed("    issue: 463\n", "    issue: 463\n    budget_usd: 6\n", APART))
@@ -173,7 +195,7 @@ class TestFigures(CostCase):
         self.assertEqual(task["state"], "merged")
         self.assertEqual((task["cost"]["through_merge_usd"], task["cost"]["total_usd"]), (5.0, 8.0))
         out = run_cli("project", "show")[1]
-        self.assertIn("$5.0000 through merge (target %s)" % ws.fmt_usd(metrics.TARGET_USD), out)
+        self.assertIn("$5.0000 through merge", out)
 
     def test_what_cannot_be_read_or_attributed_makes_a_floor(self):
         self.confirmed(APART)

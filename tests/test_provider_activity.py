@@ -7,7 +7,7 @@ import os
 import unittest
 from typing import Any, Dict, List
 
-from helpers import IsolatedCase, fixture_text
+from helpers import IsolatedCase, fixture_text, sink_lines
 
 from orchestra import activity
 from orchestra.providers.agy import AgyProvider
@@ -280,20 +280,20 @@ class TestOtherAdapters(IsolatedCase):
     def test_mock_reports_its_lines_before_failing(self):
         os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|rev-a=>Read only-a.py|rev-b=>Read only-b.py"
         os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "rev-a"
-        seen: List[str] = []
-        with activity.recording(activity.Sink(echo=seen.append)):
+        path = os.path.join(self.tmp, "run.activity")
+        with activity.recording(activity.Sink(path)):
             result = MockProvider().run("review for rev-a", "review", self.project)
         self.assertFalse(result.ok)
-        self.assertEqual(seen, ["Read a.py", "Read only-a.py"])
+        self.assertEqual(sink_lines(path), ["Read a.py", "Read only-a.py"])
 
     def test_mock_without_a_sink_or_the_variable_reports_nothing(self):
         os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py"
         self.assertTrue(MockProvider().run("prompt", "review", self.project).ok)
         os.environ.pop("DEV_ORCHESTRA2_MOCK_ACTIVITY")
-        seen: List[str] = []
-        with activity.recording(activity.Sink(echo=seen.append)):
+        path = os.path.join(self.tmp, "run.activity")
+        with activity.recording(activity.Sink(path)):
             MockProvider().run("prompt", "review", self.project)
-        self.assertEqual(seen, [])
+        self.assertEqual(sink_lines(path), [])
 
 
 if __name__ == "__main__":

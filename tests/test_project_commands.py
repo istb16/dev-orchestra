@@ -1,4 +1,4 @@
-"""``project save``, ``project show`` and ``task confirm`` through the CLI (T7)."""
+"""``project save``, ``project show`` and ``task confirm`` through the CLI."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from unittest import mock
 from helpers import CliCase, has_git, make_dir_link, present, read_file, run_cli
 from test_project_file import DEFINITION, changed, without_report
 
-from orchestra import home_state, metrics, project_store
+from orchestra import home_state, project_store
 from orchestra import workspace as ws
 
 NOTE = "Yes, go ahead with both."
@@ -495,7 +495,6 @@ class TestShow(ProjectCase):
         found = self.ok("project", "show", "orders")
         self.assertEqual((found["project"], found["ready"]), ("orders", ["orders.schema"]))
         self.assertEqual((found["counts"]["ready"], found["counts"]["confirmed"]), (1, 1))
-        self.assertEqual(found["target_usd"], metrics.TARGET_USD)
         self.assertEqual(found["tasks"][1]["waiting_for"], ["orders.schema"])
         code, out, _err = run_cli("project", "show")
         self.assertEqual(code, 0)

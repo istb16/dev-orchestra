@@ -21,10 +21,6 @@ def spawn_kwargs() -> Dict[str, Any]:
     return {"start_new_session": True}
 
 
-#: The name the tests have always used.
-_spawn_kwargs = spawn_kwargs
-
-
 # --------------------------------------------------------------------------- launching on Windows
 
 #: What Windows starts through cmd.exe rather than as a program of its own.

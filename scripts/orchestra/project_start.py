@@ -1,4 +1,4 @@
-"""``start --task <project>.<task>``: a Project's task started in the current worktree (T7).
+"""``start --task <project>.<task>``: a Project's task started in the current worktree.
 
 ``commands.dispatch`` calls :func:`prepare` for every ``start``, before the
 context is opened: which task it is, whether it may start here, and the files
@@ -25,9 +25,18 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from . import acceptance as acceptance_mod
 from . import config as config_mod
-from . import config_paths, containment, home_state, host, peers, project_file, project_store, worktrees
+from . import (
+    config_paths,
+    containment,
+    git_pointers,
+    home_state,
+    host,
+    peers,
+    project_file,
+    project_store,
+    worktrees,
+)
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_common import is_valid_id
@@ -127,7 +136,7 @@ def find_task(start: str, root: str, store: home_state.Store, task_arg: Optional
     project_id, dot, _task = text.partition(".")
     if not dot or not is_valid_id(text) or project_file.id_problem(project_id, "project"):
         return None
-    if os.path.basename(home_state.common_dir(root)) != ".git":
+    if git_pointers.main_of(home_state.common_dir(root)) is None:
         return None  # no main checkout, so no Project
     place = project_store.locate(root)
     if not project_store.is_project(place, project_id):
@@ -310,7 +319,7 @@ def _dependencies(found: TaskStart) -> None:
         raise ProjectError(
             "%s waits for what it depends on to be accepted: %s" % (found.name, ", ".join(waiting))
         )
-    head = acceptance_mod.head_commit(found.root) or ""
+    head = ws.head_commit(found.root) or ""
     for needed, accept in found.accepts.items():
         # The accepting workflow's own records are no part of the change (``acceptance.outside_workspace``).
         inside, workflow = ws.inside_root(place.container, place.root), str(accept.get("workflow") or "")
@@ -392,12 +401,15 @@ def claim(found: TaskStart) -> None:
             "container": found.container,
             "branch": branch,
             "kind": found.kind,
-            "base_sha": acceptance_mod.head_commit(found.root),
+            "base_sha": ws.head_commit(found.root),
             "started_at": ws.utcnow(),
             "snapshot": None,
         }
         entry = project_store.ensure_entry(project, found.task.id)
-        entry["runs"] = [*project_store.items(project.record, found.task.id, "runs"), run]
+        earlier = project_store.items(project.record, found.task.id, "runs")
+        if earlier and not found.follow_up:
+            project_store.note_commits(place, earlier[-1])
+        entry["runs"] = [*earlier, run]
         if not found.follow_up:
             own = (project.id, found.task.id)
             found.previous = [e for e in home_state.worktrees(store) if (e["project"], e["task"]) == own]

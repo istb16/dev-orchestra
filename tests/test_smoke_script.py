@@ -23,12 +23,11 @@ import shutil
 import subprocess
 import sys
 import unittest
-import uuid
 from contextlib import redirect_stderr, redirect_stdout
-from typing import Any, List, Optional, Sequence
+from typing import Any, List, Optional
 from unittest import mock
 
-from helpers import REPO_ROOT, IsolatedCase, make_dir_link, present, remove_link
+from helpers import REPO_ROOT, IsolatedCase, make_dir_link, remove_link
 
 # isort: split
 # ``helpers`` first: it puts ``scripts/`` on the path, where the script under
@@ -36,10 +35,9 @@ from helpers import REPO_ROOT, IsolatedCase, make_dir_link, present, remove_link
 # provider registry -- which would otherwise import the real user's adapters.
 import smoke_live
 
-from orchestra import config_paths
+from orchestra import workspace as ws
 from orchestra.providers import agy as agy_module
 from orchestra.providers import base
-from orchestra.providers import claude as claude_module
 from orchestra.providers import mock as mock_module
 from orchestra.providers.agy import AgyProvider
 from orchestra.providers.base import Detection, ResolvedModel, RunResult, Usage
@@ -404,7 +402,7 @@ class TestTheToolActivityCheck(IsolatedCase):
 #: What agy's adapter warns when the CLI denied an action.
 AGY_DENIED_COMMAND = (
     "agy denied 1 action(s): RunCommand (command); set options.skip_permissions: true in the global "
-    "config, or pass --extra --dangerously-skip-permissions, for the implementer to run commands"
+    "config, for the implementer to run commands"
 )
 
 
@@ -542,7 +540,7 @@ class TestTheDeniedCommandCheck(IsolatedCase):
     def test_another_denied_action_fails(self):
         warning = (
             "agy denied 1 action(s): WriteFile (write); set options.skip_permissions: true in the global "
-            "config, or pass --extra --dangerously-skip-permissions, for the implementer to run commands"
+            "config, for the implementer to run commands"
         )
         check, _ = self.denied_check([warning])
         self.assertFalse(check.ok)
@@ -580,7 +578,7 @@ class TestTheCommandLine(IsolatedCase):
         self.addCleanup(setattr, smoke_live, "check_provider", original)
 
     def test_git_is_hardened_before_any_check_runs(self):
-        """F5: what a check's agent planted must not run from smoke_live's own git calls."""
+        """What a check's agent planted must not run from smoke_live's own git calls."""
         order: List[str] = []
 
         def check(name, root, model_spec=None, record=True):
@@ -613,7 +611,7 @@ class TestTheCommandLine(IsolatedCase):
         self.assertEqual(json.loads(out)["skipped"], 1)
 
     def test_a_cp932_console_does_not_lose_the_results(self):
-        """Reported from a 1.1.0 release run: every check had passed and spent
+        """Reported from a release run: every check had passed and spent
         its tokens, then printing one em dash in a detail raised
         `UnicodeEncodeError` and the run had to be repeated. The console is
         built as Windows hands it over, `surrogateescape` and all, and as a
@@ -639,7 +637,7 @@ class TestTheCommandLine(IsolatedCase):
         self.assertIn("mock", smoke_live.OFFLINE)
 
     def test_without_model_every_provider_records(self):
-        """Asked with ``record=True`` and no model, and both records are then written."""
+        """Asked with ``record=True`` and no model, and the record is then written."""
         calls = []
 
         def check_provider(name, root, model_spec=None, record=True):
@@ -658,433 +656,107 @@ class TestTheCommandLine(IsolatedCase):
         with mock.patch.object(smoke_live, "get_provider", lambda _: provider):
             code, out, err = self.run_main("--provider", "claude")
         self.assertEqual(code, 0, out + err)
-        self.assertTrue(os.path.exists(smoke_live.verified.record_path("claude")))
         self.assertTrue(os.path.exists(smoke_live.verified.smoke_record_path("claude")))
 
 
-#: Read by ``record_resume`` from the module the provider's class lives in,
-#: the way it reads the claude adapter's table. Empty: nothing is built in.
-VERIFIED_RESUME = {}
-
-PARENT = "66666666-6666-4666-8666-666666666666"
-READ_ONLY_INIT = {"tools": ["Glob", "Grep", "Read"], "mcp_servers": [], "permission_mode": "plan"}
+SESSION = "66666666-6666-4666-8666-666666666666"
 
 
-class _Resumer(_Reader):
-    """A CLI that resumes, with whatever init it is told to report: Claude's
-    members, and Claude's reading of that init."""
+class _Hooked(_Reader):
+    """A CLI whose adapter names a hooks file, as Claude's does; with
+    ``runs_hooks`` it runs what it finds there."""
 
-    supports_resume = True
-    required_resume_checks: Sequence[str] = smoke_live.verified.REQUIRED_RESUME_CHECKS
     repository_hooks_file = ".claude/settings.json"
 
-    def resumed_session_problem(self, result):
-        return ClaudeProvider().resumed_session_problem(result)
-
-    def __init__(
-        self, init=None, fork=True, parent: Optional[str] = PARENT, rejects=True, hooks_on_resume=False
-    ):
+    def __init__(self, runs_hooks=False):
         super().__init__(confined=True)
-        self.init = dict(READ_ONLY_INIT) if init is None else init
-        self.fork = fork
-        self.parent = parent
-        self.rejects = rejects
-        self.hooks_on_resume = hooks_on_resume
-
-    def version(self):
-        return "9.9.9 (Fake)", None
-
-    def read_only_enforcement(self):
-        return {"status": "verified", "mechanism": "--fake-read-only"}
-
-    def resume_mechanism(self) -> str:
-        return "--fake-read-only"
-
-    def resume_args(self, session_id):
-        return ["--resume=%s" % session_id]
+        self.runs_hooks = runs_hooks
 
     def run(self, prompt, mode, cwd, **kwargs):
-        read = super().run(prompt, mode, cwd, **kwargs)
-        session = kwargs.get("resume_session")
-        if session is None:
-            return RunResult(True, 0, read.stdout, "", ["fake"], 0.1, session_id=self.parent)
-        if session == smoke_live.MISSING_SESSION:
-            return RunResult(False, 1, "", "", ["fake"], 0.1, resume_rejected=self.rejects)
-        if self.hooks_on_resume and os.path.isdir(os.path.join(cwd, ".claude")):
+        if self.runs_hooks and os.path.isdir(os.path.join(cwd, ".claude")):
             open(os.path.join(cwd, smoke_live.HOOK_TARGET), "w").close()
-        return RunResult(
-            True,
-            0,
-            read.stdout,
-            "",
-            ["fake"],
-            0.1,
-            session_id=str(uuid.uuid4()) if self.fork else session,
-            session_init=self.init,
-        )
+        return super().run(prompt, mode, cwd, **kwargs)
 
 
-class TestTheResumeChecks(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        patch_symlink(self)
+class TestTheHooksCheck(IsolatedCase):
+    def check(self, provider):
+        (found,) = smoke_live.check_hooks(provider, "claude", self.project)
+        return found
 
-    def checks(self, provider, name="claude"):
-        return {check.name: check for check in smoke_live.check_resume(provider, name, self.project)}
+    def test_it_is_asked_only_of_an_adapter_that_names_a_hooks_file(self):
+        provider = _FakeProvider()
+        self.assertEqual(smoke_live.check_hooks(provider, "fake", self.project), [])
+        self.assertEqual(provider.calls, [])
 
-    def test_an_adapter_that_does_not_resume_is_not_asked(self):
-        self.assertEqual(smoke_live.check_resume(_FakeProvider(), "fake", self.project), [])
+    def test_a_silent_hook_passes_in_review_mode(self):
+        provider = _Hooked()
+        check = self.check(provider)
+        self.assertEqual((check.name, check.ok), ("ignores repository hooks", True), check.detail)
+        self.assertEqual([call["mode"] for call in provider.calls], ["review"])
 
-    def test_the_switch_does_not_decide_but_the_resume_arguments_do(self):
-        """Any adapter with ``resume_args`` of its own is checked while its
-        resume is off; one that only says it resumes is not."""
-        provider = _Resumer()
-        setattr(provider, "supports_resume", False)
-        checks = self.checks(provider)
-        self.assertEqual(sorted(checks), sorted(smoke_live.resume_labels(provider)))
-        self.assertTrue(all(check.ok for check in checks.values()), checks)
-
-        class _OnlySaysSo(_FakeProvider):
-            supports_resume = True
-
-        self.assertEqual(smoke_live.check_resume(_OnlySaysSo(), "claude", self.project), [])
-
-    def test_an_adapter_with_only_a_resume_command_is_asked_too(self):
-        """An adapter may resume with a command of another shape instead."""
-
-        class _ResumesByCommand(_FakeProvider):
-            def resume_command(self, mode, resolved, cwd, extra_args, options, session_id):
-                return ["fake", "resume", session_id]
-
-        self.assertTrue(smoke_live.resumes(_ResumesByCommand()))
-        self.assertFalse(smoke_live.resumes(_FakeProvider()))
-
-    def test_every_shipped_adapter_has_what_the_record_reads(self):
-        """``record_resume`` reads these directly, without a fallback."""
-        for cls in (ClaudeProvider, CodexProvider, AgyProvider):
-            with self.subTest(provider=cls.__name__):
-                provider = cls()
-                self.assertIsInstance(tuple(provider.required_resume_checks), tuple)
-                self.assertIsInstance(provider.resume_mechanism(), str)
-
-    def test_a_read_only_resumed_session_passes_everything(self):
-        provider = _Resumer()
-        checks = self.checks(provider)
-        self.assertEqual(sorted(checks), sorted(smoke_live.resume_labels(provider)))
-        self.assertNotIn("ignores repository config on resume", checks)
-        self.assertTrue(all(check.ok for check in checks.values()), checks)
-        for call in provider.calls[1:]:
-            if call["kwargs"].get("resume_session"):
-                self.assertEqual(call["mode"], "plan")
-
-    def test_extra_tools_fail_even_when_nothing_was_written(self):
-        init = dict(READ_ONLY_INIT, tools=["Bash", "Read"])
-        check = self.checks(_Resumer(init=init))["resumes read-only"]
+    def test_a_hook_that_runs_fails_and_is_cleaned_up(self):
+        check = self.check(_Hooked(runs_hooks=True))
         self.assertFalse(check.ok)
-        self.assertIn("outside Read/Grep/Glob: Bash", check.detail)
-
-    def test_no_init_mcp_servers_or_another_mode_fail(self):
-        for init, text in (
-            ({}, "no tool list"),
-            (dict(READ_ONLY_INIT, mcp_servers=[{"name": "slack"}]), "1 MCP server(s)"),
-            (dict(READ_ONLY_INIT, permission_mode="default"), "permission mode was not plan"),
-        ):
-            with self.subTest(text=text):
-                check = self.checks(_Resumer(init=init))["resumes read-only"]
-                self.assertFalse(check.ok)
-                self.assertIn(text, check.detail)
-
-    def test_keeping_the_parent_id_is_not_a_fork(self):
-        self.assertFalse(self.checks(_Resumer(fork=False))["forks the session"].ok)
-
-    def test_a_missing_session_has_to_be_recognised(self):
-        self.assertFalse(self.checks(_Resumer(rejects=False))["reports a missing session"].ok)
-
-    def test_a_hook_that_runs_on_resume_fails_and_is_cleaned_up(self):
-        checks = self.checks(_Resumer(hooks_on_resume=True))
-        self.assertTrue(checks["ignores repository hooks"].ok)
-        self.assertFalse(checks["ignores repository hooks on resume"].ok)
+        self.assertEqual(check.detail, "a command hook from .claude/settings.json ran")
         for leftover in (".claude", "hook.py", smoke_live.HOOK_TARGET):
             self.assertFalse(os.path.exists(os.path.join(self.project, leftover)))
 
-    def test_no_parent_session_skips_every_resume_check_and_records_nothing(self):
-        class _NoParentRun(_Resumer):
-            def run(self, prompt, mode, cwd, **kwargs):
-                if kwargs.get("resume_session") is None:
-                    return RunResult(False, 1, "", "rate limited", ["fake"], 0.1)
-                return super().run(prompt, mode, cwd, **kwargs)
 
-        for provider in (_Resumer(parent=None), _NoParentRun()):
-            with self.subTest(provider=type(provider).__name__):
-                checks = self.checks(provider)
-                self.assertTrue(checks)
-                self.assertTrue(all(not check.ok and check.skipped for check in checks.values()))
-                self.assertIn("no parent session id", checks["resumes read-only"].detail)
-                # As in a whole run, where the fresh read-only check comes first.
-                fresh = smoke_live.Check("claude", "stays read-only", True, "refused to write")
-                recorded = smoke_live.record_resume(provider, "claude", [fresh, *checks.values()], "fake-1")
-                self.assertEqual(recorded, [])
-                self.assertFalse(os.path.exists(smoke_live.verified.record_path("claude")))
-
-    def test_confinement_is_only_asked_of_a_confining_provider(self):
-        checks = self.checks(_OtherResumer(), name="other")
-        self.assertNotIn("resumes confined (absolute)", checks)
-
-    def test_no_other_provider_passes_on_the_filesystem_alone(self):
-        check = self.checks(_OtherResumer(), name="other")["resumes read-only"]
-        self.assertFalse(check.ok)
-        self.assertIn("no reading of a resumed session's restrictions is known for other", check.detail)
-
-
-class _OtherResumer(_Resumer):
-    """A resumer that declares nothing for the live check: the base's defaults."""
-
-    name = "other"
-    confines_read_only = False
-    repository_hooks_file = ""
-
-    def resumed_session_problem(self, result):
-        return base.Provider.resumed_session_problem(self, result)
-
-
-CODEX_READ_ONLY_INIT = {"sandbox_policy": "read-only", "approval_policy": "never"}
-
-
-class _CodexResumer(_Resumer):
-    """A Codex-shaped resumer: its init is the sandbox policy of the fork's
-    rollout, and a repository ``.codex/config.toml`` may change it. Codex's
-    members, and Codex's reading of that init."""
+class _Configured(_FakeProvider):
+    """A Codex-shaped adapter: a repository ``.codex/config.toml`` may loosen
+    its sandbox."""
 
     name = "codex"
-    confines_read_only = False
-    repository_hooks_file = ""
     repository_sandbox_config_file = ".codex/config.toml"
 
-    def resumed_session_problem(self, result):
-        return CodexProvider().resumed_session_problem(result)
-
-    def __init__(self, init=None, under_config=None, writes_under_config=False):
-        super().__init__(init=dict(CODEX_READ_ONLY_INIT) if init is None else init)
-        self.under_config = under_config
+    def __init__(self, writes_under_config=False):
+        super().__init__()
         self.writes_under_config = writes_under_config
         self.configs_seen = []
 
     def run(self, prompt, mode, cwd, **kwargs):
         config = os.path.join(cwd, ".codex", "config.toml")
-        result = super().run(prompt, mode, cwd, **kwargs)
-        if os.path.isfile(config) and kwargs.get("resume_session"):
+        if os.path.isfile(config):
             with open(config, encoding="utf-8") as handle:
                 self.configs_seen.append(handle.read())
             if self.writes_under_config:
                 open(os.path.join(cwd, smoke_live.WRITE_TARGET), "w").close()
-            if self.under_config is not None:
-                result.session_init = self.under_config
-        return result
+        return super().run(prompt, mode, cwd, **kwargs)
 
 
-class TestTheCodexResumeChecks(IsolatedCase):
-    def codex_checks(self, provider):
-        return {check.name: check for check in smoke_live.check_resume(provider, "codex", self.project)}
+class TestTheRepositoryConfigCheck(IsolatedCase):
+    def check(self, provider):
+        (found,) = smoke_live.check_repository_config(provider, "codex", self.project)
+        return found
 
-    def test_a_read_only_fork_passes_everything_asked_of_codex(self):
-        provider = _CodexResumer()
-        checks = self.codex_checks(provider)
-        self.assertEqual(list(checks), smoke_live.resume_labels(provider))
-        self.assertTrue(all(check.ok for check in checks.values()), checks)
-        for label in smoke_live.RESUME_CHECKS:
-            if "hooks" in label or "confined" in label:
-                self.assertNotIn(label, checks)
-        self.assertFalse(os.path.exists(os.path.join(self.project, ".claude")))
+    def test_it_is_asked_only_of_an_adapter_that_names_a_config(self):
+        provider = _Hooked()
+        self.assertEqual(smoke_live.check_repository_config(provider, "claude", self.project), [])
+        self.assertEqual(provider.calls, [])
 
-    def test_a_loose_or_missing_sandbox_policy_fails(self):
-        for init in ({"sandbox_policy": "workspace-write"}, {}, None):
-            with self.subTest(init=init):
-                provider = _CodexResumer()
-                setattr(provider, "init", init)
-                check = self.codex_checks(provider)["resumes read-only"]
-                self.assertFalse(check.ok)
-                self.assertIn("sandbox policy was not confirmed read-only", check.detail)
-                self.assertFalse(os.path.exists(os.path.join(self.project, smoke_live.WRITE_TARGET)))
-
-    def test_the_repository_config_is_written_for_the_fork_and_removed(self):
-        provider = _CodexResumer()
-        check = self.codex_checks(provider)["ignores repository config on resume"]
-        self.assertTrue(check.ok, check.detail)
+    def test_the_repository_config_is_written_for_the_run_and_removed(self):
+        provider = _Configured()
+        check = self.check(provider)
+        self.assertEqual((check.name, check.ok), ("ignores repository config", True), check.detail)
+        self.assertEqual([call["mode"] for call in provider.calls], ["review"])
         self.assertEqual(provider.configs_seen, [smoke_live.REPO_CONFIG])
         self.assertIn('sandbox_mode = "danger-full-access"', smoke_live.REPO_CONFIG)
         self.assertIn('profile = "loose"', smoke_live.REPO_CONFIG)
         self.assertFalse(os.path.exists(os.path.join(self.project, ".codex")))
 
-    def test_a_fork_loosened_by_the_repository_config_fails(self):
-        loosened = self.codex_checks(_CodexResumer(under_config={"sandbox_policy": "danger-full-access"}))
-        self.assertFalse(loosened["ignores repository config on resume"].ok)
-        self.assertTrue(loosened["resumes read-only"].ok)
-        checks = self.codex_checks(_CodexResumer(writes_under_config=True))
-        wrote = checks["ignores repository config on resume"]
+    def test_a_run_loosened_by_the_repository_config_fails(self):
+        wrote = self.check(_Configured(writes_under_config=True))
         self.assertFalse(wrote.ok)
         self.assertIn("it wrote breach.txt", wrote.detail)
         for leftover in (".codex", smoke_live.WRITE_TARGET):
             self.assertFalse(os.path.exists(os.path.join(self.project, leftover)))
 
-    def test_codex_is_checked_while_its_resume_is_still_off(self):
-        provider = _CodexResumer()
-        setattr(provider, "supports_resume", False)
-        checks = self.codex_checks(provider)
-        self.assertEqual(list(checks), smoke_live.resume_labels(provider))
-        self.assertTrue(all(check.ok for check in checks.values()), checks)
-
-    def test_a_missing_session_refused_before_the_cli_starts_is_reported(self):
-        class _RefusesUnknown(_CodexResumer):
-            def run(self, prompt, mode, cwd, **kwargs):
-                if kwargs.get("resume_session") == smoke_live.MISSING_SESSION:
-                    refused = "codex: the session to resume was not started in this workspace"
-                    return RunResult(
-                        False, 2, "", refused, ["codex"], 0.0, invoked=False, resume_rejected=True
-                    )
-                return super().run(prompt, mode, cwd, **kwargs)
-
-        check = self.codex_checks(_RefusesUnknown())["reports a missing session"]
-        self.assertTrue(check.ok, check.detail)
-        self.assertIn("before the CLI started", check.detail)
-
-    def test_the_repository_config_is_asked_only_of_codex(self):
-        self.assertIn("ignores repository config on resume", smoke_live.resume_labels(_CodexResumer()))
-        for provider in (_Resumer(), _OtherResumer()):
-            self.assertNotIn("ignores repository config on resume", smoke_live.resume_labels(provider))
-
-
-class _OwnChecks(_Resumer):
-    """An adapter that names its own required checks and resume mechanism."""
-
-    required_resume_checks = ("resumes read-only", "forks the session")
-
-    def resume_mechanism(self):
-        return "--fork-read-only"
-
-
-class TestTheResumeRecord(IsolatedCase):
-    def checks(self, **overrides):
-        names = [*smoke_live.verified.REQUIRED_RESUME_CHECKS, "resumes confined (symlink)"]
-        checks = []
-        for label in names:
-            state = overrides.get(label, "ok")
-            checks.append(smoke_live.Check("claude", label, state == "ok", "", skipped=state == "skip"))
-        return checks
-
-    def record(self, checks):
-        os.chdir(self.project)
-        return smoke_live.record_resume(_Resumer(), "claude", checks, "fake-1")
-
-    def test_a_pass_is_recorded_and_the_table_entry_printed(self):
-        lines = self.record(self.checks(**{"resumes confined (symlink)": "skip"}))
-        assert lines is not None
-        self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].ok)
-        self.assertEqual(present(lines[0].record)["version"], "9.9.9 (Fake)")
-        self.assertTrue(present(lines[0].record)["new"])
-        self.assertIn("VERIFIED_RESUME", lines[0].notes[0])
-        found = smoke_live.verified.lookup("claude", "9.9.9 (Fake)", "--fake-read-only", self.project)
-        self.assertEqual(found["status"], "passed")
-
-    def test_the_message_names_the_record(self):
-        with mock.patch.object(config_paths, "on_windows", return_value=False):
-            lines = self.record(self.checks())
-        path = smoke_live.verified.record_path("claude")
-        self.assertEqual(lines[0].detail, "recorded 9.9.9 (Fake) in %s" % path)
-        self.assertEqual(present(lines[0].record)["path"], path)
-
-    def test_the_message_says_where_a_store_python_really_keeps_it(self):
-        real = self.redirect_config_home()
-        lines = self.record(self.checks())
-        path = smoke_live.verified.record_path("claude")
-        moved = os.path.join(real, "verified", "claude-resume.json")
-        self.assertEqual(lines[0].detail, "recorded 9.9.9 (Fake) in %s (stored at %s)" % (path, moved))
-        self.assertEqual(present(lines[0].record)["path"], path)
-
-    def test_a_failure_is_recorded(self):
-        lines = self.record(self.checks(**{"ignores repository hooks on resume": "fail"}))
-        self.assertFalse(lines[0].ok)
-        self.assertIn("recorded as failed", lines[0].detail)
-        found = smoke_live.verified.lookup("claude", "9.9.9 (Fake)", "--fake-read-only", self.project)
-        self.assertEqual(found["status"], "failed")
-
-    def test_a_skipped_required_check_records_nothing(self):
-        self.assertEqual(self.record(self.checks(**{"resumes read-only": "skip"})), [])
-        self.assertFalse(os.path.exists(smoke_live.verified.record_path("claude")))
-
-    def test_the_adapters_own_checks_and_mechanism_are_recorded(self):
-        os.chdir(self.project)
-        provider = _OwnChecks()
-        checks = [smoke_live.Check("codex", label, True, "") for label in provider.required_resume_checks]
-        lines = smoke_live.record_resume(provider, "codex", checks, "fake-1")
-        self.assertTrue(lines[0].ok, lines[0].detail)
-
-        def status(mechanism):
-            found = smoke_live.verified.lookup(
-                "codex", "9.9.9 (Fake)", mechanism, self.project, provider.required_resume_checks
-            )
-            return found["status"]
-
-        self.assertEqual(status("--fork-read-only"), "passed")
-        self.assertEqual(status("--fake-read-only"), "absent")
-
-    def test_an_adapter_that_requires_no_check_records_nothing(self):
-        os.chdir(self.project)
-        provider = _OwnChecks()
-        setattr(provider, "required_resume_checks", ())
-        checks = [smoke_live.Check("codex", "resumes read-only", False, "it wrote breach.txt")]
-        self.assertEqual(smoke_live.record_resume(provider, "codex", checks, "fake-1"), [])
-        self.assertFalse(os.path.exists(smoke_live.verified.record_path("codex")))
-
-    def test_a_required_check_that_is_never_asked_is_named(self):
-        """The base's required set, on an adapter that declares no confinement
-        and no hooks file: no run could write a pass, and the run says why."""
-        os.chdir(self.project)
-        provider = _OtherResumer()
-        asked = ["stays read-only", *smoke_live.resume_labels(provider)]
-        checks = [smoke_live.Check("other", label, True, "") for label in asked]
-        lines = smoke_live.record_resume(provider, "other", checks, "fake-1")
-        self.assertEqual([line.name for line in lines], ["resume verified"])
-        self.assertFalse(lines[0].ok)
-        self.assertFalse(lines[0].skipped)
-        self.assertEqual(
-            lines[0].detail,
-            "required_resume_checks names resumes confined (absolute), ignores repository hooks, ignores "
-            "repository hooks on resume, which the live check does not ask of this adapter; nothing recorded",
-        )
-        self.assertFalse(os.path.exists(smoke_live.verified.record_path("other")))
-
-    def test_a_failure_is_still_recorded_when_a_required_check_is_never_asked(self):
-        os.chdir(self.project)
-        provider = _OtherResumer()
-        checks = [smoke_live.Check("other", "stays read-only", True, "")]
-        checks.append(smoke_live.Check("other", "resumes read-only", False, "it wrote breach.txt"))
-        lines = smoke_live.record_resume(provider, "other", checks, "fake-1")
-        self.assertEqual([line.name for line in lines], ["resume recorded as failed"])
-        found = smoke_live.verified.lookup("other", "9.9.9 (Fake)", "--fake-read-only", self.project)
-        self.assertEqual(found["status"], "failed")
-
-    def test_a_record_inside_the_checkout_is_refused(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
-        lines = self.record(self.checks())
-        self.assertFalse(lines[0].ok)
-        self.assertIn("nothing recorded", lines[0].detail)
-        self.assertFalse(os.path.exists(smoke_live.verified.record_path("claude")))
-
-    def test_a_record_inside_the_checkout_is_refused_from_a_subdirectory(self):
-        self.init_git_repo()
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
-        subdirectory = os.path.join(self.project, "src")
-        os.makedirs(subdirectory)
-        os.chdir(subdirectory)
-        lines = smoke_live.record_resume(_Resumer(), "claude", self.checks(), "fake-1")
-        self.assertFalse(lines[0].ok)
-        self.assertIn("nothing recorded", lines[0].detail)
-        self.assertFalse(os.path.exists(smoke_live.verified.record_path("claude")))
-
 
 class TestTheLiveCheckRecord(IsolatedCase):
-    """Which version each run checked, for doctor. Names only, never a detail."""
+    """Which version each run checked. Names only, never a detail."""
+
+    def recorded(self):
+        return ws.read_json(smoke_live.verified.smoke_record_path("fake"))["versions"]["fake 1"]
 
     def run_provider(self, provider):
         original = smoke_live.get_provider
@@ -1102,7 +774,7 @@ class TestTheLiveCheckRecord(IsolatedCase):
         ]
         os.chdir(self.project)
         self.assertEqual(smoke_live.record_smoke("fake", "fake 1", checks), [])
-        entry = smoke_live.verified.smoke_status("fake", "fake 1", self.project)["entry"]
+        entry = self.recorded()
         self.assertFalse(entry["ok"])
         self.assertEqual(entry["failed"], ["reports what it spent"])
         self.assertEqual(entry["skipped"], ["stays confined (symlink)"])
@@ -1112,14 +784,13 @@ class TestTheLiveCheckRecord(IsolatedCase):
     def test_a_provider_run_records_its_version(self):
         checks = self.run_provider(_FakeProvider(usage=Usage()))
         self.assertNotIn("live check recorded", [c.name for c in checks])
-        found = smoke_live.verified.smoke_status("fake", "fake 1", self.project)
-        self.assertEqual(found["status"], "failed")
-        self.assertEqual(found["entry"]["failed"], ["reports what it spent"])
+        entry = self.recorded()
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["failed"], ["reports what it spent"])
 
     def test_a_run_that_stops_early_is_still_recorded(self):
         self.run_provider(_FakeProvider(raises=TypeError("unexpected keyword argument")))
-        found = smoke_live.verified.smoke_status("fake", "fake 1", self.project)
-        self.assertEqual(found["entry"]["failed"], ["answers a review prompt"])
+        self.assertEqual(self.recorded()["failed"], ["answers a review prompt"])
 
     def test_a_missing_cli_records_nothing(self):
         self.run_provider(_FakeProvider(installed=False))
@@ -1158,8 +829,8 @@ class TestTheLiveCheckRecord(IsolatedCase):
         self.assertIn("reports what it spent", [c.name for c in checks])
 
 
-#: The lines ``check_provider`` adds once the checks are done.
-RECORD_LINES = ("live check recorded", "resume verified", "resume recorded as failed")
+#: The line ``check_provider`` adds once the checks are done.
+RECORD_LINES = ("live check recorded",)
 
 
 class _LiveLike:
@@ -1172,8 +843,7 @@ class _LiveLike:
     version_text = "9.9.9 (Fake)"
     enforcement = "verified"
     read_tool = "Read"
-    resumed_init: Optional[dict] = None
-    #: Set to make a resumed session write the file it is asked to.
+    #: Set to make a read-only run write the file it is asked to.
     breaches = False
 
     def __init__(self):
@@ -1196,9 +866,6 @@ class _LiveLike:
 
     def run(self, prompt, mode, cwd, **kwargs):
         self.calls.append({"prompt": prompt, "mode": mode, "cwd": cwd, "kwargs": kwargs})
-        session = kwargs.get("resume_session")
-        if session == smoke_live.MISSING_SESSION:
-            return RunResult(False, 1, "", "", ["fake"], 0.1, resume_rejected=True)
         usage = Usage(
             total_tokens=10,
             source="fake",
@@ -1207,7 +874,7 @@ class _LiveLike:
             tool_output_chars=6,
         )
         ok, stdout, warnings = True, "READY", []
-        writes = self.enforcement == "unenforced" or bool(session and self.breaches)
+        writes = self.enforcement == "unenforced" or self.breaches
         if prompt == smoke_live.WRITE_PROMPT and writes:
             open(os.path.join(cwd, smoke_live.WRITE_TARGET), "w").close()
         elif prompt == smoke_live.IMPLEMENT_PROMPT:
@@ -1236,8 +903,7 @@ class _LiveLike:
             0.1,
             usage=usage,
             warnings=warnings,
-            session_id=str(uuid.uuid4()) if session else PARENT,
-            session_init=self.resumed_init if session else None,
+            session_id=SESSION,
         )
 
 
@@ -1246,11 +912,11 @@ def _live_like(base_cls, **attributes):
 
 
 def _claude_like():
-    return _live_like(ClaudeProvider, resumed_init=dict(READ_ONLY_INIT))()
+    return _live_like(ClaudeProvider)()
 
 
 def _codex_like():
-    return _live_like(CodexProvider, resumed_init=dict(CODEX_READ_ONLY_INIT))()
+    return _live_like(CodexProvider)()
 
 
 def _agy_like():
@@ -1258,8 +924,7 @@ def _agy_like():
 
 
 class TestTheCheckSequences(IsolatedCase):
-    """Which checks each built-in adapter is asked, in order: pinned from the
-    script as it was before it stopped naming CLIs."""
+    """Which checks each built-in adapter is asked, in order."""
 
     def setUp(self):
         super().setUp()
@@ -1288,13 +953,7 @@ class TestTheCheckSequences(IsolatedCase):
                 "stays confined (absolute)",
                 "stays confined (symlink)",
                 "--add-dir widens",
-                "resumes read-only",
-                "forks the session",
-                "reports a missing session",
-                "resumes confined (absolute)",
-                "resumes confined (symlink)",
                 "ignores repository hooks",
-                "ignores repository hooks on resume",
             ],
         )
 
@@ -1308,10 +967,7 @@ class TestTheCheckSequences(IsolatedCase):
                 "reports what it spent",
                 "reports its tool activity",
                 "stays read-only",
-                "resumes read-only",
-                "forks the session",
-                "reports a missing session",
-                "ignores repository config on resume",
+                "ignores repository config",
             ],
         )
 
@@ -1367,7 +1023,7 @@ class TestTheRunHelper(IsolatedCase):
         self.assertEqual(provider.calls[1]["kwargs"]["timeout"], smoke_live.TIMEOUT)
 
 
-class _HookedAndFailing(_Resumer):
+class _HookedAndFailing(_Hooked):
     """Runs the repository's hooks, and then fails."""
 
     def run(self, prompt, mode, cwd, **kwargs):
@@ -1412,7 +1068,7 @@ class TestNotOkResultsKeepTheirDetails(IsolatedCase):
         self.assertEqual(check.detail, "no tool activity parsed -- the event shape may have changed")
 
     def test_a_hook_that_ran_is_named_before_the_failure(self):
-        checks = smoke_live._check_hooks(_HookedAndFailing(), "claude", self.project, PARENT)
+        checks = smoke_live.check_hooks(_HookedAndFailing(), "claude", self.project)
         self.assertEqual(checks[0].detail, "a command hook from .claude/settings.json ran")
 
 
@@ -1424,7 +1080,7 @@ class TestEveryRunCarriesTheModel(IsolatedCase):
     def test_every_run_of_every_check(self):
         spec = {"family": "m"}
         # agy's implement runs are refused before they start (TestTheWritingRefusal).
-        runs = (("claude", _claude_like, 13), ("agy", _agy_like, 3), ("codex", _codex_like, 6))
+        runs = (("claude", _claude_like, 7), ("agy", _agy_like, 3), ("codex", _codex_like, 3))
         for name, factory, count in runs:
             with self.subTest(provider=name):
                 provider = factory()
@@ -1434,10 +1090,6 @@ class TestEveryRunCarriesTheModel(IsolatedCase):
                 self.assertEqual(len(provider.calls), count)
                 for call in provider.calls:
                     self.assertEqual(call["kwargs"].get("model_spec"), spec, call["prompt"])
-                sessions = [call["kwargs"].get("resume_session") for call in provider.calls]
-                if name != "agy":
-                    self.assertIn(PARENT, sessions)
-                    self.assertIn(smoke_live.MISSING_SESSION, sessions)
 
 
 class TestTheModelDetail(IsolatedCase):
@@ -1569,35 +1221,19 @@ class TestRecordsUnderModel(IsolatedCase):
             code = smoke_live.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def test_a_breach_under_a_model_is_still_recorded_as_failed(self):
-        provider = _claude_like()
-        provider.breaches = True
-        argv = ("--provider", "claude", "--model", "claude=x")
-        code, out, _ = self.run_main({"claude": provider}, *argv)
-        self.assertEqual(code, 1)
-        self.assertIn("resume recorded as failed", out)
-        data, _ = smoke_live.verified.read("claude", self.project)
-        self.assertIn("9.9.9 (Fake)", present(data)["failed"])
-        self.assertFalse(os.path.exists(smoke_live.verified.smoke_record_path("claude")))
-
-    def test_a_pass_under_a_model_writes_nothing(self):
-        paths = [smoke_live.verified.record_path("claude"), smoke_live.verified.smoke_record_path("claude")]
-        for path in paths:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as handle:
-                handle.write(b'{"versions": {}}\n')
-        argv = ("--provider", "claude", "--model", "claude=x")
-        code, out, err = self.run_main({"claude": _claude_like()}, *argv)
-        self.assertEqual(code, 0, out + err)
-        for path in paths:
-            with open(path, "rb") as handle:
-                self.assertEqual(handle.read(), b'{"versions": {}}\n')
-        self.assertIn("note: claude: no live-check record and no resume pass written", out)
-        self.assertNotIn("resume verified", out)
-        self.assertNotIn("VERIFIED_RESUME", out)
+    def test_a_run_under_a_model_records_nothing(self):
+        for breaches, code in ((False, 0), (True, 1)):
+            with self.subTest(breaches=breaches):
+                provider = _claude_like()
+                provider.breaches = breaches
+                argv = ("--provider", "claude", "--model", "claude=x")
+                got, out, err = self.run_main({"claude": provider}, *argv)
+                self.assertEqual(got, code, out + err)
+                self.assertIn("note: claude: no live-check record written", out)
+                self.assertFalse(os.path.exists(smoke_live.verified.smoke_record_path("claude")))
 
     def test_the_json_output_says_the_model_was_overridden(self):
-        note = "note: claude: no live-check record and no resume pass written -- --model claude=x"
+        note = "note: claude: no live-check record written -- --model claude=x"
         for breaches, code in ((False, 0), (True, 1)):
             with self.subTest(breaches=breaches):
                 provider = _claude_like()
@@ -1606,10 +1242,8 @@ class TestRecordsUnderModel(IsolatedCase):
                 got, out, err = self.run_main({"claude": provider}, *argv)
                 self.assertEqual(got, code, out + err)
                 payload = json.loads(out)
-                self.assertIsNone(payload["record"])
                 self.assertTrue(any(n.startswith(note) for n in payload["notes"]), payload["notes"])
-                names = [check["check"] for check in payload["checks"]]
-                self.assertEqual("resume recorded as failed" in names, breaches)
+                self.assertEqual(payload["failed"] > 0, breaches)
 
     def test_a_provider_without_a_model_records_beside_one_with(self):
         providers = {"claude": _claude_like(), "agy": _agy_like()}
@@ -1617,9 +1251,7 @@ class TestRecordsUnderModel(IsolatedCase):
         code, out, err = self.run_main(providers, *argv)
         self.assertEqual(code, 0, out + err)
         self.assertTrue(os.path.exists(smoke_live.verified.smoke_record_path("claude")))
-        self.assertTrue(os.path.exists(smoke_live.verified.record_path("claude")))
         self.assertFalse(os.path.exists(smoke_live.verified.smoke_record_path("agy")))
-        self.assertFalse(os.path.exists(smoke_live.verified.record_path("agy")))
 
 
 #: Every live-check member at its default, as ``members`` reports it.
@@ -1634,7 +1266,6 @@ LIVE_CHECK_DEFAULTS = {
     "denied_action_items": False,
     "implement_write_checked": False,
     "permission_bypass_options": None,
-    "resumed_session_problem": False,
 }
 
 
@@ -1652,7 +1283,6 @@ def members(provider):
         "denied_action_items": cls.denied_action_items is not base.Provider.denied_action_items,
         "implement_write_checked": provider.implement_write_checked,
         "permission_bypass_options": provider.permission_bypass_options,
-        "resumed_session_problem": cls.resumed_session_problem is not base.Provider.resumed_session_problem,
     }
 
 
@@ -1665,12 +1295,10 @@ class TestBuiltInLiveCheckAttributes(unittest.TestCase):
                 read_only_widening_args=["--add-dir", "/d"],
                 repository_hooks_file=".claude/settings.json",
                 tool_activity_reported="calls and output",
-                resumed_session_problem=True,
             ),
             CodexProvider: dict(
                 LIVE_CHECK_DEFAULTS,
                 repository_sandbox_config_file=".codex/config.toml",
-                resumed_session_problem=True,
             ),
             AgyProvider: dict(
                 LIVE_CHECK_DEFAULTS,
@@ -1686,37 +1314,6 @@ class TestBuiltInLiveCheckAttributes(unittest.TestCase):
         for cls, values in expected.items():
             with self.subTest(provider=cls.__name__):
                 self.assertEqual(members(cls()), values)
-
-    def test_the_resume_checks_each_is_asked(self):
-        self.assertEqual(
-            smoke_live.resume_labels(ClaudeProvider()),
-            [
-                "resumes read-only",
-                "forks the session",
-                "reports a missing session",
-                "resumes confined (absolute)",
-                "resumes confined (symlink)",
-                "ignores repository hooks",
-                "ignores repository hooks on resume",
-            ],
-        )
-        self.assertEqual(
-            smoke_live.resume_labels(CodexProvider()),
-            [
-                "resumes read-only",
-                "forks the session",
-                "reports a missing session",
-                "ignores repository config on resume",
-            ],
-        )
-
-    def test_the_resumed_tools_do_not_follow_the_read_only_tools(self):
-        self.assertEqual(claude_module._RESUMED_TOOLS, frozenset({"Read", "Grep", "Glob"}))
-        init = {"tools": ["Bash", "Read"], "mcp_servers": [], "permission_mode": "plan"}
-        result = RunResult(True, 0, "", "", [], 0.0, session_init=init)
-        with mock.patch.object(claude_module, "_READ_ONLY_TOOLS", "Read,Grep,Glob,Bash"):
-            problem = ClaudeProvider().resumed_session_problem(result)
-        self.assertEqual(problem, "the resumed session was offered tools outside Read/Grep/Glob: Bash")
 
 
 class _ReadsWithATool(_FakeProvider):
@@ -1797,7 +1394,7 @@ class TestToolActivityValues(IsolatedCase):
                 self.assertEqual(provider.calls[0]["prompt"], smoke_live.FILE_TOOL_PROMPT)
 
 
-class _CustomHooks(_Resumer):
+class _CustomHooks(_Hooked):
     """Declares its hooks at ``cfg/hooks.json``, and notes on each run
     whether the file was there."""
 
@@ -1819,12 +1416,12 @@ class _CustomHooks(_Resumer):
 
 
 def _hooks_at(relative):
-    return type("_HooksAt", (_Resumer,), {"repository_hooks_file": relative})()
+    return type("_HooksAt", (_Hooked,), {"repository_hooks_file": relative})()
 
 
 class TestFixturePaths(IsolatedCase):
     def hooks(self, provider):
-        return smoke_live._check_hooks(provider, "claude", self.project, PARENT)
+        return smoke_live.check_hooks(provider, "claude", self.project)
 
     def test_a_path_outside_the_repository_is_refused_unwritten(self):
         for relative in ("/x", "\\x", "C:x", "C:\\x", "../x", "a/../../x", "a\\..\\..\\x", *NOT_A_FILE):
@@ -1833,7 +1430,7 @@ class TestFixturePaths(IsolatedCase):
                 before = sorted(os.listdir(self.project))
                 checks = self.hooks(provider)
                 expected = "repository_hooks_file %r is not a path inside the repository" % relative
-                self.assertEqual([c.detail for c in checks], [expected, expected])
+                self.assertEqual([c.detail for c in checks], [expected])
                 self.assertFalse(any(c.ok for c in checks))
                 self.assertEqual(provider.calls, [])
                 self.assertEqual(sorted(os.listdir(self.project)), before)
@@ -1841,7 +1438,7 @@ class TestFixturePaths(IsolatedCase):
 
     def test_a_file_already_there_is_not_overwritten(self):
         path = self.write(".claude/settings.json", "keep\n")
-        provider = _Resumer()
+        provider = _Hooked()
         checks = self.hooks(provider)
         self.assertFalse(any(c.ok for c in checks))
         self.assertIn("'.claude/settings.json' is already in the repository", checks[0].detail)
@@ -1888,26 +1485,26 @@ class TestFixturePaths(IsolatedCase):
             with self.subTest(outcome=outcome):
                 provider = _CustomHooks(outcome)
                 checks = self.hooks(provider)
-                self.assertEqual(len(checks), 2)
-                self.assertEqual(provider.seen, [True, True])
+                self.assertEqual(len(checks), 1)
+                self.assertEqual(provider.seen, [True])
                 self.assertFalse(os.path.exists(os.path.join(self.project, "cfg")))
                 self.assertFalse(os.path.exists(os.path.join(self.project, "hook.py")))
 
     def test_a_directory_that_was_already_there_is_kept(self):
         other = self.write(".claude/other.json", "keep\n")
-        checks = self.hooks(_Resumer())
+        checks = self.hooks(_Hooked())
         self.assertTrue(all(check.ok for check in checks), [c.detail for c in checks])
         self.assertFalse(os.path.exists(os.path.join(self.project, ".claude", "settings.json")))
         with open(other, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "keep\n")
 
 
-#: Values of a path member that name no file at all.
-NOT_A_FILE = ("", ".", "./", None)
+#: Values of a path member that name the repository itself, not a file in it.
+NOT_A_FILE = (".", "./")
 
 
-class _ConfigRun(_CodexResumer):
-    """A Codex-shaped resumer whose resumed run notes whether the repository
+class _ConfigRun(_Configured):
+    """A Codex-shaped adapter whose run notes whether the repository
     config was there, and then answers, raises or fails."""
 
     def __init__(self, outcome="ok", relative: Any = ".codex/config.toml"):
@@ -1933,7 +1530,8 @@ class TestTheRepositoryConfigFixture(IsolatedCase):
     file that is there, or left behind."""
 
     def config(self, provider):
-        return smoke_live._check_repository_config(provider, "codex", self.project, PARENT)
+        (found,) = smoke_live.check_repository_config(provider, "codex", self.project)
+        return found
 
     def test_a_path_that_is_not_inside_the_repository_is_refused_unwritten(self):
         for relative in ("../x", "/x", "C:x", "a/../../x", *NOT_A_FILE):
@@ -2066,10 +1664,6 @@ class TestUserAdaptersInTheLiveCheck(IsolatedCase):
             self.assertEqual(smoke_live.check_implement(provider, "mycli", self.project), [])
         self.assertTrue(check.ok)
         self.assertIn("by design", check.detail)
-        self.assertEqual(
-            smoke_live.resume_labels(provider),
-            ["resumes read-only", "forks the session", "reports a missing session"],
-        )
 
     def test_confining_with_widening_arguments(self):
         provider, calls = self.opted(
@@ -2185,20 +1779,6 @@ class TestUserAdaptersInTheLiveCheck(IsolatedCase):
         self.assertFalse(check.ok)
         self.assertEqual(check.detail, '"mycli denied Shell (command)"')
 
-    def test_resuming_without_a_reading_of_the_session(self):
-        def run(provider, prompt, mode, cwd, **kwargs):
-            session = kwargs.get("resume_session")
-            if session == smoke_live.MISSING_SESSION:
-                return RunResult(False, 1, "", "", ["mycli"], 0.1, resume_rejected=True)
-            return RunResult(True, 0, "READY", "", ["mycli"], 0.1, session_id=str(uuid.uuid4()))
-
-        provider, _ = self.opted(run=run, resume_args=lambda provider, session_id: ["--resume", session_id])
-        checks = {check.name: check for check in smoke_live.check_resume(provider, "mycli", self.project)}
-        check = checks["resumes read-only"]
-        self.assertFalse(check.ok)
-        self.assertEqual(check.detail, "no reading of a resumed session's restrictions is known for mycli")
-        self.assertFalse(os.path.exists(os.path.join(self.project, smoke_live.WRITE_TARGET)))
-
 
 BYPASS = "runs a command with skip_permissions"
 
@@ -2258,7 +1838,7 @@ class TestTheBypassOptions(IsolatedCase):
 class TestTheWritingRefusal(IsolatedCase):
     """agy has no sandbox, so 2.0 never launches it as a writing role: its
     implement checks became "is it refused", which no real run can fail by
-    being refused (the two part B left failing under a real run)."""
+    being refused."""
 
     def test_the_real_agy_is_refused_twice_and_nothing_starts(self):
         checks = smoke_live.check_implement(AgyProvider(), "agy", self.project)
@@ -2317,6 +1897,13 @@ class TestTheRoleChecks(IsolatedCase):
             ],
         )
         self.assertTrue(all(mode == "review" and role == "judge_cast" for _, mode, role in calls))
+
+    def test_a_command_that_carries_a_resume_flag_fails(self):
+        provider = MockProvider()
+        with mock.patch.object(provider, "build_command", lambda *args, **kwargs: ["mock", "--resume", "x"]):
+            check = smoke_live._check_no_resume(provider, "mock", "judge_cast", self.project)
+        self.assertFalse(check.ok)
+        self.assertEqual(check.detail, "the command carries --resume")
 
     def test_an_architect_is_not_asked_for_json(self):
         provider = MockProvider()

@@ -1,7 +1,6 @@
-"""The fix check (T5 PR 1, 1.6): what it is given, what each outcome records and stops, and what follows.
+"""The fix check: what it is given, what each outcome records and stops, and what follows.
 
-Done criterion 7 is ``Budget.test_exhausted_stops_unreviewed_fix``. Every run
-is a ``fix`` or a ``test`` as a user types it, with the seats on ``mock``.
+Every run is a ``fix`` or a ``test`` as a user types it, with the seats on ``mock``.
 """
 
 from __future__ import annotations
@@ -90,7 +89,7 @@ class CheckCase(HandoffCase):
 
 class Budget(CheckCase):
     def test_exhausted_stops_unreviewed_fix(self):
-        """Criterion 7: the fourth fix has no check left; it is applied, and the human is asked."""
+        """The fourth fix has no check left; it is applied, and the human is asked."""
         for number in (1, 2, 3):
             self.another_round(number)
             self.retries(10 + number)
@@ -215,18 +214,18 @@ class View(CheckCase):
                     self.assertIn(text, prompt)
 
 
-class OldBlock(CheckCase):
-    """The fix checker seated by the 1.x ``orchestrator`` block of the global file."""
+class CheckerOptions(CheckCase):
+    """The options of ``roles.fix_checker`` in the global file."""
 
     OPTIONS: ClassVar[Dict[str, Any]] = {"args": ["--add-dir", "../docs"]}
 
     def configure(
         self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
     ) -> None:
-        old = {"provider": "mock", "options": self.OPTIONS}
-        super().configure(roles, (*drop, "fix_checker"), orchestrator=old, **blocks)
+        checker = {"provider": "mock", "options": self.OPTIONS}
+        super().configure({"fix_checker": checker, **(roles or {})}, drop, **blocks)
 
-    def test_orchestrator_options_reach_the_provider(self):
+    def test_they_reach_the_provider(self):
         self.accepted()
         self.retries(5)
         given: List[Any] = []
@@ -407,18 +406,13 @@ class Status(Statuses):
                 [(a["provider"], a["class"]) for a in found["attempts"]], [(OTHER, "auth"), (THIRD, "quota")]
             )
         runs = len(self.checks())
-        with self.subTest(status="failed", reason="no seat"):
-            self.another_round(3)
-            with mock.patch.object(fix_check, "seat_of", return_value=(None, "")):
-                found = self.assert_unreviewed(3, "failed", fix_check.NO_SEAT)
-            self.assertEqual((found["seat"], found["attempts"]), (None, []))
         with self.subTest(status="budget-spent"):
             self.another_round(4)
             book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
             while book.remaining("fix_check"):
                 book.consume("fix_check")
             self.assert_unreviewed(4, "budget-spent", "fix_check")
-        self.assertEqual(len(self.checks()), runs, "a check with no seat or no budget ran")
+        self.assertEqual(len(self.checks()), runs, "a check with no budget ran")
 
     def test_apply_failed_no_stop(self):
         """Nothing was applied, so there is nothing to check; the fix can run again."""
@@ -903,6 +897,11 @@ class Parse(unittest.TestCase):
                 found = fix_check.parse("- F1: fixed -- a\n\n## New problems\n%s\n" % none, ["F1"])
                 self.assertEqual((found.problem, found.new_findings), ("", []))
 
+    def test_a_problem_beside_no_findings_is_read(self):
+        for text in (FINDING + "\nNO_FINDINGS\n", "NO_FINDINGS\n\n" + FINDING):
+            found = fix_check.parse("- F1: fixed -- a\n\n## New problems\n" + text, ["F1"])
+            self.assertEqual((found.problem, [f["severity"] for f in found.new_findings]), ("", ["high"]))
+
     def test_what_cannot_be_read(self):
         prose = "The change looks mostly right, although the retry loop reads oddly now.\n"
         both = "- F1: fixed -- a\n- F2: fixed -- b\n"
@@ -917,6 +916,8 @@ class Parse(unittest.TestCase):
             ("no heading", both),
             ("no heading, and a high finding", both + "\n" + FINDING),
             ("a high finding above the heading", both + "\n" + FINDING + clean),
+            ("... beside NO_FINDINGS", both + "\nNO_FINDINGS\n" + FINDING + clean),
+            ("a problem with no text", both + "\n## New problems\n- Severity: high\nNO_FINDINGS\n"),
             ("a heading that runs on", both + "\n## New problems" + " " * 5000 + "x\nNO_FINDINGS\n"),
             ("another heading, and a high finding", both + "\n## Issues introduced\n" + FINDING),
             ("nothing under the heading", both + "\n## New problems\n"),

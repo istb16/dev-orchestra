@@ -1,4 +1,4 @@
-"""What the Epic measures, per task: ``report metrics`` (T3 plan, sections 6 and 7).
+"""What the Epic measures, per task: ``report metrics``.
 
 Why a module of its own. The Epic's targets are per *task* -- an issue --
 and a task can take several workflows: one accepted, another started after
@@ -27,8 +27,8 @@ the design are ``pre_design``, runs after the merge are listed apart, and
 the difference from the ledger is ``unattributed``. A run with no price
 (Codex prices none) makes the total a ``floor``.
 
-The reviewer scorecard is ``scorecard.reviewer_scorecard`` over the same
-inputs 1.x's ``cli_state._scorecard_inputs`` built, with each reviewer id
+The reviewer scorecard is ``scorecard.reviewer_scorecard`` over
+``run_log.scorecard_inputs``, with each reviewer id
 (``<provider>-<perspective>``) re-keyed by its perspective: a seat is a
 perspective whichever vendor filled it, and the per-model rows the scorecard
 already keeps say which model ran it.
@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import (
+    casting,
     home_state,
     interventions,
     ledger,
@@ -69,14 +70,6 @@ SCHEMA = 1
 
 #: Said at the top of every report: the records are not out of the host's reach.
 ADVISORY = "these records sit where the host can write (design 7.1)"
-
-#: The Epic's targets: cost per issue through merge at most 1.5 times 1.6.0's
-#: mean, and at most half of 1.6.0's 22 real bugs in a release sweep (design.md).
-BASELINE_USD = 4.30
-COST_FACTOR = 1.5
-TARGET_USD = round(BASELINE_USD * COST_FACTOR, 2)
-REAL_BUGS_TARGET = 11
-BASELINE_DOC = "docs/v2/baseline-1.6.0.md"
 
 #: A task's state.
 MERGED = "merged"
@@ -459,8 +452,7 @@ def cache_holds(root: str, cached: Dict[str, Any], main: str) -> bool:
 
     ``report metrics`` never rechecks a cached finding; ``doctor`` does.
     """
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", str(cached["merged_sha"]), main], root)
-    return code == 0
+    return ws.is_ancestor(root, str(cached["merged_sha"]), main)
 
 
 def write_cache(store: home_state.Store, task: str, merged: Dict[str, Any], ref: Optional[str]) -> bool:
@@ -604,7 +596,7 @@ def _reanchored_at(workspace: ws.Workspace) -> Optional[str]:
     """The ``ts`` of the newest ``reanchor`` node of the journal: nothing before it is verified."""
     found: Optional[str] = None
     text = ws.read_text(workspace.chain_path, "")
-    for line in text.splitlines():
+    for line in text.split("\n"):
         try:
             node = json.loads(line)
         except ValueError:
@@ -711,7 +703,7 @@ def cast_overrides(group: Sequence[Member]) -> Dict[str, Any]:
 
 
 def real_bugs(container: str, root: str) -> Dict[str, Any]:
-    """The real bugs each release sweep found, from ``<container>/releases/*/sweep.json`` (T5).
+    """The real bugs each release sweep found, from ``<container>/releases/*/sweep.json``.
 
     ``root`` is the repository's, which the reason names the container
     relative to.
@@ -737,7 +729,7 @@ def real_bugs(container: str, root: str) -> Dict[str, Any]:
         except ValueError:  # another drive
             shown_container = container
         where = os.path.join(shown_container, "releases", "*", "sweep.json")
-        return {"status": "not-measured", "reason": "no %s (T5)" % where.replace(os.sep, "/"), "releases": []}
+        return {"status": "not-measured", "reason": "no %s" % where.replace(os.sep, "/"), "releases": []}
     return {"status": "not-measured", "reason": "no sweep.json holds a real_bugs count", "releases": []}
 
 
@@ -809,7 +801,7 @@ def task_entry(
             "interventions_verified": verified,
         }
     )
-    # Said in the text, beside the state; not a key of tasks[] (section 7).
+    # Said in the text, beside the state; not a key of tasks[].
     entry["_reason"] = merged["reason"]
     entry["_uncached"] = bool(merged.get("uncached"))
     # A key of tasks[], not prose: the search stopped at its cap, so "unmerged" is not known.
@@ -851,8 +843,6 @@ def _cost_per_issue(tasks: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "merged_tasks": len(compared),
         "mean_usd": mean,
-        "target_usd": TARGET_USD,
-        "within_target": None if mean is None else mean <= TARGET_USD,
         "floor": any(task["cost_label"] == "floor" for task in compared),
     }
 
@@ -881,13 +871,6 @@ def build(
         "schema": SCHEMA,
         "advisory": ADVISORY,
         "main": {"ref": ref, "sha": main},
-        "targets": {
-            "cost_per_issue_usd": TARGET_USD,
-            "baseline_usd": BASELINE_USD,
-            "factor": COST_FACTOR,
-            "real_bugs": REAL_BUGS_TARGET,
-            "baseline": BASELINE_DOC,
-        },
         "tasks": tasks,
         "interventions": _per_accepted(tasks),
         "cost_per_issue": _cost_per_issue(tasks),
@@ -912,10 +895,6 @@ def public(report: Dict[str, Any]) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- the text
 
 
-def _usd(value: Any) -> str:
-    return "$%.2f" % float(value or 0.0)
-
-
 def _state_text(task: Dict[str, Any]) -> str:
     if task["state"] == MERGED:
         day = str(task["merged_at"] or "")[:10] or "?"
@@ -929,18 +908,18 @@ def _state_text(task: Dict[str, Any]) -> str:
 
 
 def _cost_text(task: Dict[str, Any]) -> str:
-    text = _usd(task["cost_usd"])
+    text = casting.usd_text(task["cost_usd"])
     notes: List[str] = []
     if task["cost_label"] == NO_DESIGN_RUN:
         notes.append("no design run recorded, so no window to count")
     if task["cost_label"] == "floor":
         notes.append("a floor: %d of %d runs priced" % (task["priced_runs"], task["runs"]))
     if task["pre_design_usd"]:
-        notes.append("pre-design %s" % _usd(task["pre_design_usd"]))
+        notes.append("pre-design %s" % casting.usd_text(task["pre_design_usd"]))
     if task["after_merge"]:
         notes.append("%d run(s) after the merge, not counted" % len(task["after_merge"]))
     if abs(task["unattributed"]) >= 0.005:
-        notes.append("%s unattributed" % _usd(task["unattributed"]))
+        notes.append("%s unattributed" % casting.usd_text(task["unattributed"]))
     if notes:
         text += " (%s)" % "; ".join(notes)
     if not task["in_comparison"]:
@@ -992,19 +971,17 @@ def render(report: Dict[str, Any]) -> List[str]:
     else:
         lines.append("Manual interventions per accepted task: no task accepted yet")
     cost = report["cost_per_issue"]
-    target = "target <= $%.2f = %s x $%.2f" % (TARGET_USD, COST_FACTOR, BASELINE_USD)
     if cost["merged_tasks"]:
         lines.append(
-            "Cost per issue through merge: %s, mean %s%s (%s)"
+            "Cost per issue through merge: %s, mean %s%s"
             % (
                 ws.plural(cost["merged_tasks"], "merged task"),
-                _usd(cost["mean_usd"]),
+                casting.usd_text(cost["mean_usd"]),
                 ", a floor" if cost["floor"] else "",
-                target,
             )
         )
     else:
-        lines.append("Cost per issue through merge: no merged task yet (%s)" % target)
+        lines.append("Cost per issue through merge: no merged task yet")
     bugs = report["real_bugs"]
     if bugs["status"] == "measured":
         shown = ", ".join(
@@ -1012,18 +989,13 @@ def render(report: Dict[str, Any]) -> List[str]:
             % (
                 entry["real_bugs"],
                 entry["release"],
-                "" if entry["cost_usd"] is None else " (sweep %s)" % _usd(entry["cost_usd"]),
+                "" if entry["cost_usd"] is None else " (sweep %s)" % casting.usd_text(entry["cost_usd"]),
             )
             for entry in bugs["releases"]
         )
-        lines.append(
-            "Real bugs in the release sweep: %s; target <= %d (%s)" % (shown, REAL_BUGS_TARGET, BASELINE_DOC)
-        )
+        lines.append("Real bugs in the release sweep: %s" % shown)
     else:
-        lines.append(
-            "Real bugs in the release sweep: not measured -- %s; target <= %d (%s)"
-            % (bugs["reason"], REAL_BUGS_TARGET, BASELINE_DOC)
-        )
+        lines.append("Real bugs in the release sweep: not measured -- %s" % bugs["reason"])
     lines.extend(scorecard_render.rows(report["perspectives"]))
     rates = report["kept_rates"]
     if rates:

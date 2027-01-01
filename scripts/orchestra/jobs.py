@@ -6,7 +6,7 @@ orchestrator is itself an agent in a session, a thirty-minute block is
 indistinguishable from a crash, and nothing it might do about the situation is
 reachable.
 
-Detaching removes that structurally: ``run --detach`` starts the work in its own
+Detaching removes that structurally: a stage's ``--detach`` starts the work in its own
 process and returns a job id immediately. ``jobs wait`` then polls with a
 deadline *it* controls, so the worst case is a bounded wait and a clear status
 rather than an open-ended block.
@@ -51,9 +51,6 @@ EXIT_STILL_RUNNING = 4
 #: its job path as provider arguments, claiming nothing and reading nothing.
 PROMPT_FILE = "{prompt_file}"
 JOB_FILE = "{job_file}"
-#: The prompt a resumed architect run sends, copied like the fresh one so the
-#: worker reads what the parent checked, not the file as it is later.
-RESUME_PROMPT_FILE = "{resume_prompt_file}"
 
 #: How long a job recorded without a pid still counts as starting: see
 #: :func:`may_still_run`.
@@ -66,10 +63,6 @@ def jobs_dir(workspace: ws.Workspace) -> str:
 
 def job_path(workspace: ws.Workspace, job_id: str) -> str:
     return os.path.join(jobs_dir(workspace), "%s.json" % job_id)
-
-
-def _same_path(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
 def _containers_of(root: str) -> List[str]:
@@ -91,43 +84,24 @@ def workspace_of(job_file: str, job: Dict[str, Any], root: str) -> Optional[ws.W
     ``root`` itself has, its default ``.ai`` or the ``workspace.dir`` its
     configuration resolves to (:func:`_containers_of`). A record that names
     another container, as a job of another repository does, is refused, and
-    so is one without a container (written before it was kept) when its file
-    is not in such a container. A record without a container is tried in
-    each of them. The workflow is the recorded one, or for an old record the
-    one its directory names. Only ``<id>.json`` directly in that workspace's
-    :func:`jobs_dir`, with the id the record holds, is a job of it.
+    so is one without a container or a workflow: :func:`start` records both.
+    Only ``<id>.json`` directly in that workspace's :func:`jobs_dir`, with
+    the id the record holds, is a job of it.
     """
     if not job_file or not job_file.endswith(".json"):
         return None
     if os.path.basename(job_file) != "%s.json" % job.get("id"):
         return None
-    directory = os.path.dirname(os.path.abspath(job_file))
-    allowed = _containers_of(root)
-    container = job.get("container")
-    if container is None:
-        for each in allowed:
-            found = _workspace_in(directory, job, root, each)
-            if found is not None:
-                return found
-        return None
+    container, workflow = job.get("container"), job.get("workflow")
     if not isinstance(container, str) or not os.path.isabs(container):
         return None
-    if not any(_same_path(container, each) for each in allowed):
+    if not any(ws.same_path(container, each) for each in _containers_of(root)):
         return None
-    return _workspace_in(directory, job, root, container)
-
-
-def _workspace_in(directory: str, job: Dict[str, Any], root: str, container: str) -> Optional[ws.Workspace]:
-    """The workspace of ``root`` in ``container`` whose jobs directory is ``directory``, or None."""
-    workflow = job.get("workflow")
-    if workflow is None:
-        parent = os.path.dirname(directory)
-        in_workflows = _same_path(os.path.dirname(parent), os.path.join(container, ws.WORKFLOWS))
-        workflow = os.path.basename(parent) if in_workflows else ""
     if not isinstance(workflow, str) or workflow in (".", "..") or os.path.basename(workflow) != workflow:
         return None
     candidate = ws.Workspace(root, container, workflow)
-    return candidate if _same_path(directory, jobs_dir(candidate)) else None
+    directory = os.path.dirname(os.path.abspath(job_file))
+    return candidate if ws.same_path(directory, jobs_dir(candidate)) else None
 
 
 def placement_refusal(root: str, cwd: Any, worktree: Any) -> str:
@@ -141,26 +115,17 @@ def placement_refusal(root: str, cwd: Any, worktree: Any) -> str:
     """
     allowed: List[str] = [root]
     if isinstance(worktree, str) and worktree:
-        if not _in_units_dir(worktree, root):
+        units = worktrees.units_dir(root)
+        if ws.same_path(worktree, units) or not ws.within(units, worktree):
             return "the job's worktree %s is not under %s, where this repository's units are made" % (
                 worktree,
-                worktrees.units_dir(root),
+                units,
             )
         allowed.append(worktree)
     absolute = isinstance(cwd, str) and os.path.isabs(cwd)
-    if not absolute or not any(_same_path(str(cwd), place) for place in allowed):
+    if not absolute or not any(ws.same_path(str(cwd), place) for place in allowed):
         return "the job's cwd is neither the workspace root nor the job's worktree"
     return ""
-
-
-def _in_units_dir(path: str, root: str) -> bool:
-    """Whether ``path`` resolves to a directory below the units directory of ``root``."""
-    base = os.path.normcase(os.path.realpath(worktrees.units_dir(root)))
-    real = os.path.normcase(os.path.realpath(path))
-    try:
-        return real != base and os.path.commonpath([real, base]) == base
-    except ValueError:  # another drive
-        return False
 
 
 def stop_note_path(job_file: str) -> str:
@@ -185,23 +150,19 @@ def read_activity(
 
     ``quiet_seconds`` is how long the running job has shown no new tool line,
     None once it has finished: from the last line's wall-clock ``t``, else
-    from its ``s`` for a file written before ``t`` existed, else the whole
-    run when no line has come yet. ``may_be_stuck`` says it has reached
+    the whole run when no line has come yet. ``may_be_stuck`` says it has reached
     ``quiet_notice_seconds``, which 0 turns off.
     """
     act = activity.read(activity_path(job_path(workspace, str(job.get("id")))), since, latest)
     if act is None:
         return None
     last_at = act.pop("last_at")
-    last_s = act.pop("last_s")
     elapsed = elapsed_seconds(job)
     act["elapsed_seconds"] = elapsed
     quiet: Optional[int] = None
     if job.get("status") not in FINISHED:
         if last_at is not None:
             quiet = max(int(time.time() - last_at), 0)
-        elif last_s is not None and elapsed is not None:
-            quiet = max(int(elapsed - last_s), 0)
         else:
             quiet = elapsed
     act["quiet_seconds"] = quiet
@@ -252,13 +213,13 @@ def checked_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str
     recorded = str(job.get("output_file") or "")
     # Compared resolved: the record and this reader may spell the workspace
     # differently (macOS /var and /private/var, a Windows 8.3 name).
-    if os.path.normcase(os.path.realpath(recorded)) != os.path.normcase(os.path.realpath(expected)):
+    if not ws.same_path(recorded, expected):
         return None
-    real_dir = os.path.normcase(os.path.realpath(jobs_dir(workspace)))
+    real_dir = ws.real_key(jobs_dir(workspace))
     own_dir = os.path.normcase(os.path.join(os.path.realpath(workspace.dir), "jobs"))
     if real_dir != own_dir:
         return None
-    if os.path.dirname(os.path.normcase(os.path.realpath(expected))) != real_dir:
+    if os.path.dirname(ws.real_key(expected)) != real_dir:
         return None
     return expected
 
@@ -407,7 +368,7 @@ def may_still_run(record: Dict[str, Any], now: Optional[float] = None) -> bool:
     if record.get("status") in FINISHED:
         return False
     pid = record.get("pid")
-    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+    if ws.is_pid(pid):
         return _worker_alive(pid, record) is not False
     begun = ws.epoch_of(record.get("started_at"))
     if begun is None:
@@ -417,25 +378,8 @@ def may_still_run(record: Dict[str, Any], now: Optional[float] = None) -> bool:
 
 def _worker_alive(pid: int, job: Dict[str, Any]) -> Optional[bool]:
     """Whether ``pid`` is the job's worker and still running; None when it is
-    running but nothing recorded says whose it is.
-
-    A pid is reused once its process is gone, and a worker that vanished
-    without a word -- with a reboot, say -- leaves one that may be anyone's.
-    So the pid is checked against the start time recorded with it, and a
-    different start is a different process: the worker is gone. A record
-    without one (written before it was kept, or on macOS, where none can be
-    read) is None, and so is a live pid whose start cannot be read now (on
-    Windows, when opening the process is denied).
-    """
-    if not execution_tree.pid_alive(pid):
-        return False
-    started = job.get("pid_started")
-    if not started:
-        return None
-    now = execution_tree.process_started(pid)
-    if now is None:
-        return None
-    return now == started
+    running but nothing says whose it is (``execution_tree.same_process``)."""
+    return execution_tree.same_process(pid, job.get("pid_started"))
 
 
 def _record_pid(job: Dict[str, Any], pid: int, started: Optional[str]) -> None:
@@ -453,8 +397,6 @@ def start(
     argv: Sequence[str],
     prompt: str = "",
     timeout: Optional[float] = None,
-    resume_prompt: Optional[str] = None,
-    force: bool = False,
     unit: str = "",
     worktree: Optional[str] = None,
     cwd: Optional[str] = None,
@@ -472,9 +414,7 @@ def start(
     the worker never reads a job without them. They cannot replace a key
     this function writes.
 
-    ``force`` is whether the user passed ``--force``: the worker is always
-    started with it, so it cannot tell from its own argv. ``unit`` and
-    ``worktree`` are the work unit it runs and where (None: in place), kept so
+    ``unit`` and ``worktree`` are the work unit it runs and where (None: in place), kept so
     ``jobs cancel`` can remove the worktree. ``cwd`` is where the worker runs
     its provider, recorded as an absolute path (the workspace root when unset)
     so the worker is bound to the directory its job names: ``ValueError``
@@ -491,8 +431,6 @@ def start(
             "the worker argv must carry %s and %s for start() to fill in; missing: %s"
             % (PROMPT_FILE, JOB_FILE, ", ".join(missing))
         )
-    if (resume_prompt is not None) != (RESUME_PROMPT_FILE in argv):
-        raise ValueError("%s and resume_prompt go together, or not at all" % RESUME_PROMPT_FILE)
     run_in = os.path.abspath(cwd if cwd is not None else workspace.root)
     refused = placement_refusal(workspace.root, run_in, worktree if unit else None)
     if refused:
@@ -507,11 +445,6 @@ def start(
     prompt_file = os.path.join(jobs_dir(workspace), "%s.prompt" % job_id)
     ws.write_text(prompt_file, prompt)
     filled = {PROMPT_FILE: prompt_file, JOB_FILE: job_path(workspace, job_id)}
-    resume_prompt_file = None
-    if resume_prompt is not None:
-        resume_prompt_file = os.path.join(jobs_dir(workspace), "%s.resume-prompt" % job_id)
-        ws.write_text(resume_prompt_file, resume_prompt)
-        filled[RESUME_PROMPT_FILE] = resume_prompt_file
     argv = [filled.get(arg, arg) for arg in argv]
 
     job = {
@@ -525,13 +458,11 @@ def start(
         "output": "",
         "prompt_file": prompt_file,
         "output_file": output_path(workspace, job_id),
-        "force": bool(force),
+        "force": False,
         "cwd": run_in,
         "container": workspace.container,
         "workflow": workspace.workflow,
     }
-    if resume_prompt_file is not None:
-        job["resume_prompt_file"] = resume_prompt_file
     if unit:
         job["unit"] = unit
         job["worktree"] = worktree
@@ -579,7 +510,7 @@ def entry_point() -> str:
 
 # --------------------------------------------------------------------------- deadlines and exits
 
-#: The job key a detached 2.0 stage records its whole-job bound under (``stages_design.job_seconds``);
+#: The job key a detached 2.0 stage records its whole-job bound under (``stage_detach.job_seconds``);
 #: ``timeout_seconds`` stays the run timeout a single-run worker enforces.
 DEADLINE_KEY = "deadline_seconds"
 
@@ -594,7 +525,7 @@ FALLBACK_RUN_SECONDS = 3600.0
 
 
 def _positive(value: Any) -> Optional[float]:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+    if ws.is_number(value, finite=False) and value > 0:
         return float(value)
     return None
 
@@ -604,7 +535,7 @@ def job_deadline(loaded: Any, job: Dict[str, Any]) -> float:
 
     The job's own :data:`DEADLINE_KEY` when it has one: a 2.0 stage's
     ``--detach`` records the bound of every run it may make in series
-    (``stages_design.job_seconds``). A single-run job's ``timeout_seconds``
+    (``stage_detach.job_seconds``). A single-run job's ``timeout_seconds``
     is the run timeout its worker enforces: that plus
     :data:`DEADLINE_SLACK_SECONDS`, so the wait outlasts the run being ended.
     A job with neither gets a bound from its stage's run deadline
@@ -645,10 +576,8 @@ def job_exit(job: Dict[str, Any]) -> int:
     if job.get("waited_out") or job.get("status") not in FINISHED:
         return EXIT_STILL_RUNNING
     code = job.get("stage_exit")
-    if isinstance(code, int) and not isinstance(code, bool):
+    if ws.is_int(code):
         return code
-    if job.get("output_written") is False:
-        return 1
     return 0 if job.get("status") == "succeeded" else 1
 
 
@@ -755,20 +684,8 @@ def cancel_reporting(workspace: ws.Workspace, job_id: str) -> Tuple[Dict[str, An
     if not killed and alive is not False and execution_tree.pid_alive(pid):
         # The pid is still there and was not confirmed stopped, and nothing
         # says it is someone else's: the worker may be running, so the job is
-        # not finished. Leaving it as it is keeps what reads it (``workflow
-        # remove``) from taking it for done.
-
-        def withdrawn(current: Dict[str, Any]) -> None:
-            # The request did not end the worker: left on the record, a later
-            # death of its own would read as this cancel's.
-            if (
-                current.get("status") not in FINISHED
-                and int(current.get("pid") or 0) == pid
-                and current.get(CANCEL_REQUESTED) == pid
-            ):
-                del current[CANCEL_REQUESTED]
-
-        update(job_path(workspace, job_id), withdrawn, default=job)
+        # not finished, and nothing that reads it may take it for done.
+        _withdraw(job_path(workspace, job_id), job, pid)
         job = dict(job)
         if alive is True:
             job["not_stopped"] = (
@@ -796,11 +713,7 @@ def cancel_reporting(workspace: ws.Workspace, job_id: str) -> Tuple[Dict[str, An
         # get here; only the one whose token is written reports the end.
         if current.get(CANCEL_ENDED_BY):
             return
-        by_request = (
-            current.get("status") == "cancelled"
-            and int(current.get("pid") or 0) == pid
-            and current.get(CANCEL_REQUESTED) == pid
-        )
+        by_request = current.get("status") == "cancelled" and _requested_by(current, pid)
         if current.get("status") in FINISHED and not by_request:
             return
         current["status"] = "cancelled"
@@ -813,6 +726,24 @@ def cancel_reporting(workspace: ws.Workspace, job_id: str) -> Tuple[Dict[str, An
     request = uuid.uuid4().hex
     ended: List[bool] = []
     return update(job_path(workspace, job_id), cancelled, default=job), bool(ended)
+
+
+def _requested_by(record: Dict[str, Any], pid: int) -> bool:
+    """Whether ``record`` is still of the worker ``pid``, with a cancel's request to end it."""
+    return int(record.get("pid") or 0) == pid and record.get(CANCEL_REQUESTED) == pid
+
+
+def _withdraw(job_file: str, job: Dict[str, Any], pid: int) -> None:
+    """Take back the request of a cancel that did not end the worker ``pid``.
+
+    Left on the record, a later death of its own would read as that cancel's.
+    """
+
+    def withdrawn(current: Dict[str, Any]) -> None:
+        if current.get("status") not in FINISHED and _requested_by(current, pid):
+            del current[CANCEL_REQUESTED]
+
+    update(job_file, withdrawn, default=job)
 
 
 def _read_stop_note(path: str) -> List[str]:
@@ -834,9 +765,9 @@ def update(
 ) -> Dict[str, Any]:
     """Apply ``change`` to the job record on disk, under the job's lock.
 
-    The parent and its worker both write the one file, and each used to read
-    it, edit its copy and write the copy back -- so whichever wrote second
-    undid the other. ``default`` stands in for a record that is not there.
+    The parent and its worker both write the one file: with no lock, whichever
+    wrote its edited copy back second would undo the other. ``default``
+    stands in for a record that is not there.
     A ``change`` that raises leaves the file as it was: the write follows it,
     and the exception reaches the caller.
     """
@@ -887,13 +818,7 @@ def _not_mine(job: Dict[str, Any], me: int) -> str:
     if job.get("status") in FINISHED:
         return "the job has already finished (%s)" % job.get("status")
     holder = job.get("pid")
-    if (
-        isinstance(holder, int)
-        and not isinstance(holder, bool)
-        and holder != me
-        and job.get("claimed_at")
-        and execution_tree.pid_alive(holder)
-    ):
+    if ws.is_pid(holder) and holder != me and job.get("claimed_at") and execution_tree.pid_alive(holder):
         return "worker pid %d already holds the job" % holder
     return ""
 
@@ -922,12 +847,6 @@ def refuse(job_file: str, error: str, detail: Optional[Dict[str, Any]] = None) -
     except ClaimRefused as exc:
         return str(exc)
     return ""
-
-
-def user_forced(job_file: str) -> bool:
-    """Called by the worker: whether the user passed ``--force``, which its own argv cannot say."""
-    job = ws.read_json(job_file, {})
-    return isinstance(job, dict) and bool(job.get("force"))
 
 
 #: What a finished job's record says when its output was not written.
@@ -997,13 +916,6 @@ def render(job: Dict[str, Any], act: Optional[Dict[str, Any]] = None, several: b
         lines.append("  error:    %s" % job["error"])
     if job.get("output_file") and os.path.isfile(str(job["output_file"])):
         lines.append("  output:   %s" % job["output_file"])
-    # A refused ``--output`` write is otherwise invisible for a detached run:
-    # the worker's stderr went nowhere, and the target looks merely unchanged.
-    if job.get("output_written") is False:
-        why = "writing it failed" if job.get("write_failed") else "nothing usable to write"
-        lines.append("  note:     %s was not updated (%s)" % (job.get("output_target"), why))
-        if job.get("rejected_file"):
-            lines.append("  rejected: %s" % job["rejected_file"])
     if job.get("waited_out"):
         lines.append("  note:     still running when the wait timed out")
     if job.get("not_stopped"):

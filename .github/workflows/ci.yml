@@ -92,15 +92,12 @@ jobs:
           git config --global user.email "ci@example.invalid"
           git config --global user.name "CI"
           git config --global init.defaultBranch main
-      - name: Fetch the 1.x release the accounting test reads
-        # tests/test_port_accounting.py fails rather than skips without it under CI.
-        run: git fetch --depth=1 origin +refs/tags/v1.6.0:refs/tags/v1.6.0
       - name: Run tests
         # The 2.0 suite. No AI CLI is installed here on purpose: the suite must
         # pass without claude or codex on PATH, and must never invoke a real
         # CLI. The tests hide them and refuse to start one themselves
-        # (tests/cli_guard), which also blocks any import of the 1.x package
-        # `orchestrator`, so that holds whatever the runner image has installed.
+        # (tests/cli_guard), so that holds
+        # whatever the runner image has installed.
         # The runner is the same discover, one test class per worker process,
         # and checks that the parts together cover every test once.
         # On a push, Windows leaves out the slow classes no OS changes (PORTABLE_CLASSES):
@@ -119,25 +116,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: test "${{ needs.test.result }}" = success
-
-  port-accounting:
-    # Every test that left main with 1.x is accounted for against the release
-    # it came from: removed only with its subject, or retargeted.
-    name: Port accounting
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Fetch the release tags
-        run: git fetch --tags --force origin
-      - name: Removed tests are accounted for
-        run: python tests/port_accounting.py --against v1.6.0 --report
-      - name: The 1.6.0 baseline holds against the release tags
-        run: python scripts/check_baseline.py
 
   entry:
     # The 2.0 entry runs from a clean checkout, directly and through the wrapper,

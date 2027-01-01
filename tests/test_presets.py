@@ -9,7 +9,7 @@ from typing import Any, List, Tuple
 from helpers import IsolatedCase, user_adapter_source
 
 from orchestra import config as config_mod
-from orchestra import config_keys, presets
+from orchestra import presets
 from orchestra import providers as providers_mod
 from orchestra.providers import get_provider
 
@@ -143,7 +143,7 @@ for _name in ("standard", "fast"):
 MATRIX_ENVIRONMENTS = {**ENVIRONMENTS, "agy": ["agy"]}
 
 #: Claude family per role as the preset is written, in the order of
-#: ``presets.FITTED_ROLES``: fix checker, architect, implementer, review_fixer.
+#: ``presets.FITTED_ROLES``: fix checker, architect, implementer, fixer.
 ROLE_FAMILIES = {
     "quality": ("opus", "opus", "opus", "opus"),
     "standard": ("sonnet", "opus", "opus", "opus"),
@@ -180,12 +180,12 @@ class TestExpansion(unittest.TestCase):
         self.assertEqual(design_panel(rotated), DESIGN_PANELS[("quality", "both")])
         self.assertEqual(rotated.notes, [])
 
-    def test_presets_write_no_removed_key(self):
+    def test_presets_write_no_unknown_key(self):
         """A seat's placement flags stay inside the module: they are never written out."""
         for name in presets.NAMES:
             for env, installed in MATRIX_ENVIRONMENTS.items():
                 with self.subTest(preset=name, environment=env):
-                    self.assertEqual(config_keys.removed_in(presets.expand(name, installed).values), [])
+                    self.assertEqual(config_mod.unknown_keys(presets.expand(name, installed).values), [])
 
     def test_roles_go_to_the_first_installed_cli(self):
         for name in presets.NAMES:
@@ -197,9 +197,9 @@ class TestExpansion(unittest.TestCase):
                         provider = "codex" if env == "codex" else "claude"
                         model = {"family": family, "version": "latest"}
                         if provider == "codex":
-                            effort = EFFORTS[name][role == config_mod.FIX_CHECKER_KEY]
+                            effort = EFFORTS[name][role == config_mod.role_key("fix_checker")]
                             model = {"family": SOL, "version": "latest", "effort": effort}
-                        elif name == "quality" and role != config_mod.FIX_CHECKER_KEY:
+                        elif name == "quality" and role != config_mod.role_key("fix_checker"):
                             model["effort"] = "high"
                         self.assertEqual(
                             config_mod.get_path(values, role), {"provider": provider, "model": model}
@@ -254,7 +254,7 @@ class TestExpansion(unittest.TestCase):
         for name, expected in (("quality", True), ("standard", True), ("fast", False)):
             with self.subTest(preset=name):
                 data, _, _, _ = config_mod.compose({"preset": name}, {}, BOTH)
-                loaded = config_mod.LoadedConfig(data, None, None, True)
+                loaded = config_mod.LoadedConfig(data, None, None)
                 self.assertIs(loaded.whole_change_recheck(), expected)
 
     def test_quality_design_review_on(self):
@@ -290,11 +290,6 @@ class TestExpansion(unittest.TestCase):
             presets.PRESETS["quality"].seats[5], Seat("test", "opus", "always", held=True, vendor="claude")
         )
 
-    def test_the_governed_keys_are_what_an_expansion_sets(self):
-        values = presets.expand("quality", BOTH).values
-        for dotted in presets.GOVERNED:
-            self.assertIsNot(config_mod.get_path(values, dotted, None), None, dotted)
-
 
 class TestNotes(unittest.TestCase):
     def test_two_clis_and_none_need_no_notes(self):
@@ -324,7 +319,6 @@ class TestNotes(unittest.TestCase):
             "codex-general",
             fit.notes,
         )
-        self.assertEqual(len(fit.notes), len(fit.subjects))
 
     def test_codex_alone_takes_no_cheap_seat_and_keeps_the_other_ids(self):
         fit = presets.expand("standard", ["codex"])
@@ -338,7 +332,7 @@ class TestNotes(unittest.TestCase):
                 "model named offline",
             ],
         )
-        subjects = [fit.subjects[fit.notes.index(note)] for note in skipped]
+        subjects = [dict(fit.noted)[note] for note in skipped]
         self.assertEqual(subjects, ["reviewers", "review.design.reviewers"])
         self.assertEqual([seat[0] for seat in panel(fit)], ["codex-general", "codex-security"])
 
@@ -357,7 +351,7 @@ class TestNotes(unittest.TestCase):
         fit = presets.expand("quality", ["claude"])
         reason = "it is a second vendor's opinion and nothing installed stands in for one"
         self.assertEqual(
-            list(zip(fit.notes, fit.subjects, strict=True)),
+            fit.noted,
             [
                 ("codex not found on PATH: reviewer seat 2 (general) was not added; " + reason, "reviewers"),
                 ("codex not found on PATH: reviewer seat 4 (security) was not added; " + reason, "reviewers"),
@@ -388,11 +382,6 @@ class TestNotes(unittest.TestCase):
             "agy cannot be held to reading",
             fit.notes,
         )
-
-    def test_render_notes(self):
-        self.assertEqual(presets.render_notes(presets.expand("standard", BOTH)), "")
-        rendered = presets.render_notes(presets.expand("fast", ["claude"]))
-        self.assertTrue(rendered.startswith("note: codex not found on PATH: reviewer seat 1 (general)"))
 
 
 class TestEveryExpansionWorks(IsolatedCase):
@@ -433,31 +422,9 @@ class TestInstalledProviders(IsolatedCase):
         setattr(cls, "which", lambda self: "mycli")
         self.assertEqual(presets.installed_providers(), [])
         loaded = config_mod.load(self.project, validate_result=False)
-        self.assertNotIn("mycli", config_mod.referenced_providers(loaded.data))
-
-
-class TestPresetHelpers(IsolatedCase):
-    """From test_suggest_roles.py, which left with 1.x (#461): the helpers are presets'."""
-
-    def test_suggestion_provider(self):
-        self.assertEqual(presets.suggestion_provider(["claude", "codex"]), "claude")
-        self.assertEqual(presets.suggestion_provider(["codex"]), "codex")
-        self.assertIsNone(presets.suggestion_provider(["agy"]))
-        self.assertIsNone(presets.suggestion_provider([]))
-
-    def test_a_user_adapter_that_may_take_a_seat(self):
-        declared = 'preset_family = "big"'
-        self.write_user_provider("seated", user_adapter_source("seated", declared, "verified"))
-        self.write_user_provider("writer", user_adapter_source("writer", declared))
-        self.load_user_providers()
-        self.assertEqual(presets.suggestion_provider(["agy", "writer", "seated"]), "seated")
-        self.assertIsNone(presets.suggestion_provider(["writer"]))
-        self.assertEqual(presets.cheap_family("seated"), "big")
-
-    def test_cheap_family(self):
-        self.assertEqual(presets.cheap_family("claude"), "sonnet")
-        self.assertEqual(presets.cheap_family("codex"), "sol")
-        self.assertEqual(presets.cheap_family("nobody"), config_mod.default_reviewer_family("nobody"))
+        roles = [config_mod.get_path(loaded.data, role) for role in presets.FITTED_ROLES]
+        seats = [*roles, *loaded.reviewers(), *loaded.design_reviewers()]
+        self.assertNotIn("mycli", [seat["provider"] for seat in seats])
 
 
 #: A declaration that opts in, with the family the minimal adapter resolves.
@@ -501,15 +468,15 @@ class TestUserAdaptersInPresets(IsolatedCase):
         for preset in presets.NAMES:
             with self.subTest(preset=preset):
                 fit = presets.expand(preset, [name])
-                for role in ("implementer", "review_fixer"):
-                    self.assertEqual(fit.values[role]["provider"], name)
-                    self.assertEqual(fit.values[role]["model"]["family"], family)
+                for role in ("roles.implementer", "roles.fixer"):
+                    seat = config_mod.get_path(fit.values, role)
+                    self.assertEqual((seat["provider"], seat["model"]["family"]), (name, family))
                     self.assertIn(
                         "claude, codex, agy not found on PATH: %s went to %s (%s)" % (role, name, family),
                         fit.notes,
                     )
                 as_written = presets.expand(preset, [])
-                for role in (config_mod.FIX_CHECKER_KEY, "architect"):
+                for role in ("roles.fix_checker", "roles.architect"):
                     self.assertEqual(
                         config_mod.get_path(fit.values, role), config_mod.get_path(as_written.values, role)
                     )
@@ -534,7 +501,9 @@ class TestUserAdaptersInPresets(IsolatedCase):
                 for role in presets.FITTED_ROLES:
                     self.assertEqual(config_mod.get_path(fit.values, role), expected)
                 self.assertEqual({seat[1] for seat in panel(fit)}, {"mycli"})
-                self.assertIn("claude, codex not found on PATH: architect went to mycli (default)", fit.notes)
+                self.assertIn(
+                    "claude, codex not found on PATH: roles.architect went to mycli (default)", fit.notes
+                )
                 self.assertIn(
                     "claude, codex not found on PATH: reviewer seat 1 (general) went to mycli as "
                     "mycli-general (default)",
@@ -555,7 +524,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def test_verified_is_as_good_as_partial(self):
         self.adapter(enforcement="verified")
         fit = presets.expand("quality", presets.installed_providers())
-        self.assertEqual(fit.values["architect"]["provider"], "mycli")
+        self.assertEqual(fit.values["roles"]["architect"]["provider"], "mycli")
         self.assertEqual({seat[1] for seat in panel(fit)}, {"mycli"})
 
     def test_a_status_below_the_bar_takes_the_write_roles_only(self):
@@ -609,7 +578,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.adapter(attributes)
         self.assertTrue(presets.user_fit(get_provider("mycli")).seats)
         fit = presets.expand("quality", presets.installed_providers())
-        self.assertEqual(fit.values["architect"]["provider"], "mycli")
+        self.assertEqual(fit.values["roles"]["architect"]["provider"], "mycli")
         _, lines = self.fit_line()
         self.assertIn("(read-only is verified)", lines[0])
 
@@ -660,7 +629,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.adapter('preset_family = " default "\n', "partial")
         self.assertEqual(presets.user_fit(get_provider("mycli")).family, "default")
         fit = presets.expand("standard", presets.installed_providers())
-        self.assertEqual(fit.values["architect"]["model"]["family"], "default")
+        self.assertEqual(fit.values["roles"]["architect"]["model"]["family"], "default")
 
     def test_a_name_that_is_not_registered_is_not_fitted(self):
         for preset in presets.NAMES:
@@ -677,7 +646,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
                 in_order = presets.expand(preset, ["alpha", "beta"])
                 self.assertEqual(presets.expand(preset, ["beta", "alpha"]), in_order)
         fit = presets.expand("standard", ["beta", "alpha"])
-        self.assertEqual(fit.values["architect"]["provider"], "alpha")
+        self.assertEqual(fit.values["roles"]["architect"]["provider"], "alpha")
         self.assertEqual([seat[1] for seat in panel(fit)], ["alpha", "beta", "alpha"])
 
     def test_an_eligible_adapter_takes_every_full_seat_and_no_cheap_one(self):
@@ -724,7 +693,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def test_a_project_implementer_rotates_the_panel_between_eligible_adapters(self):
         """The one influence a project file has, as between Claude and Codex."""
         self.adapters(("alpha", OPTED_IN, "partial"), ("beta", OPTED_IN, "partial"))
-        project = {"implementer": {"provider": "beta"}}
+        project = {"roles": {"implementer": {"provider": "beta"}}}
         first = {"standard": "beta", "fast": "alpha"}
         for preset, expected in first.items():
             with self.subTest(preset=preset):
@@ -735,13 +704,13 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def test_a_seat_a_file_sets_keeps_no_note_naming_the_adapter(self):
         self.adapter(enforcement="partial")
         installed = presets.installed_providers()
-        notes = config_mod.compose({"architect": {"provider": "mock"}}, {}, installed)[1].notes
+        notes = config_mod.compose({"roles": {"architect": {"provider": "mock"}}}, {}, installed)[1].notes
         self.assertFalse([note for note in notes if "architect went to mycli" in note], notes)
         self.assertIn("claude, codex not found on PATH: roles.fix_checker went to mycli (default)", notes)
         reviewers = [{"id": "m1", "provider": "mock", "role": "general"}]
         notes = config_mod.compose({"reviewers": reviewers}, {}, installed)[1].notes
         self.assertFalse([note for note in notes if "reviewer seat" in note], notes)
-        self.assertIn("claude, codex not found on PATH: architect went to mycli (default)", notes)
+        self.assertIn("claude, codex not found on PATH: roles.architect went to mycli (default)", notes)
 
     def test_with_claude_installed_the_adapter_takes_nothing(self):
         self.adapter(enforcement="partial")
@@ -776,10 +745,10 @@ class TestUserAdaptersInPresets(IsolatedCase):
         for preset in presets.NAMES:
             with self.subTest(preset=preset):
                 fit = presets.expand(preset, ["agy", "mycli"])
-                self.assertEqual(fit.values["implementer"]["provider"], "agy")
-                self.assertEqual(fit.values["review_fixer"]["provider"], "agy")
+                self.assertEqual(fit.values["roles"]["implementer"]["provider"], "agy")
+                self.assertEqual(fit.values["roles"]["fixer"]["provider"], "agy")
                 self.assertEqual(fit.values["roles"]["fix_checker"]["provider"], "mycli")
-                self.assertEqual(fit.values["architect"]["provider"], "mycli")
+                self.assertEqual(fit.values["roles"]["architect"]["provider"], "mycli")
                 self.assertEqual({seat[1] for seat in panel(fit)}, {"mycli"})
 
     def test_write_only_adapter_and_agy_leave_everything_to_agy(self):
@@ -812,8 +781,8 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.fake_clis(claude=True)
         installed = presets.installed_providers()
         self.assertEqual(installed, ["claude"])
-        data = config_mod.compose({}, {"implementer": {"provider": "mycli"}}, installed)[0]
-        for role in (config_mod.FIX_CHECKER_KEY, "architect"):
+        data = config_mod.compose({}, {"roles": {"implementer": {"provider": "mycli"}}}, installed)[0]
+        for role in ("roles.fix_checker", "roles.architect"):
             self.assertEqual(config_mod.get_path(data, role)["provider"], "claude")
         self.assertEqual({r["provider"] for r in data["reviewers"]}, {"claude"})
 
@@ -826,68 +795,6 @@ class TestUserAdaptersInPresets(IsolatedCase):
                     self.assertEqual(presets.expand(preset, [*installed, "mycli"]), without)
 
 
-class TestWithPreset(unittest.TestCase):
-    def test_a_fresh_layer_is_only_the_name(self):
-        # A new file is stamped with the version writers write (2 from T1 PR 2).
-        self.assertEqual(presets.with_preset(None, "fast"), {"version": 2, "preset": "fast"})
-
-    def test_what_a_preset_governs_goes_and_the_rest_stays(self):
-        layer = {
-            "version": 1,
-            "preset": "quality",
-            "implementer": {"provider": "claude"},
-            "reviewers": [],
-            "review": {"parallel": False, "design": {"enabled": False}},
-            "optimization": {"level": "quality"},
-        }
-        self.assertEqual(
-            presets.with_preset(layer, "fast"),
-            {"version": 1, "preset": "fast", "review": {"parallel": False}},
-        )
-        self.assertEqual(layer["preset"], "quality")
-
-    def test_the_fix_checker_and_the_cap_go_in_either_spelling(self):
-        """Its 1.x block keeps the options, which the new key cannot hold."""
-        seat = {"provider": "claude", "model": {"family": "opus"}}
-        fresh = {"version": 2, "preset": "fast"}
-        for layer, left in (
-            ({"roles": {"fix_checker": seat}, "review": {"max_findings": 9}}, {}),
-            ({"orchestrator": seat, "optimization": {"level": "quality"}}, {}),
-            (
-                {"orchestrator": {**seat, "options": {"args": ["--x"]}}},
-                {"orchestrator": {"options": {"args": ["--x"]}}},
-            ),
-        ):
-            with self.subTest(layer=layer):
-                self.assertEqual(presets.with_preset({"version": 2, **layer}, "fast"), {**fresh, **left})
-
-    def test_a_roles_options_stay_and_only_its_provider_and_model_go(self):
-        options = {"permission_mode": "acceptEdits"}
-        layer = {
-            "version": 1,
-            "implementer": {"provider": "claude", "model": {"family": "opus"}, "options": options},
-        }
-        self.assertEqual(
-            presets.with_preset(layer, "fast"),
-            {"version": 1, "preset": "fast", "implementer": {"options": options}},
-        )
-
-    def test_with_preset_strips_design_list_keeps_design_extras(self):
-        extra = config_mod.make_reviewer("x", "claude", "opus", "security")
-        layer = {
-            "version": 1,
-            "review": {"design": {"reviewers": [extra], "reviewers_extra": [extra], "max_iterations": 3}},
-        }
-        self.assertEqual(
-            presets.with_preset(layer, "quality"),
-            {
-                "version": 1,
-                "preset": "quality",
-                "review": {"design": {"reviewers_extra": [extra], "max_iterations": 3}},
-            },
-        )
-
-
 class TestComposingTheFitDesignPanel(unittest.TestCase):
     def test_file_reviewers_drop_fit_design_panel_and_notes(self):
         reviewers = [config_mod.make_reviewer("m1", "mock", None)]
@@ -895,7 +802,7 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
             with self.subTest(layers=layers):
                 data, fit, _, _ = config_mod.compose(*layers, ["codex"])
                 self.assertIsNone(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers))
-                self.assertNotIn("review.design.reviewers", fit.subjects)
+                self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
                 self.assertNotIn("reviewers", (fit.values.get("review") or {}).get("design") or {})
                 self.assertEqual(fit.design_origins, ())
 
@@ -914,8 +821,8 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         layer = {"review": {"design": {"reviewers": listed}}}
         data, fit, _, _ = config_mod.compose(layer, {}, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
-        self.assertNotIn("review.design.reviewers", fit.subjects)
-        self.assertIn("reviewers", fit.subjects)
+        self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
+        self.assertIn("reviewers", dict(fit.noted).values())
         self.assertEqual([o.label() for o in fit.design_origins], ["global design"])
 
     def test_design_extras_join_fit_design_panel(self):
@@ -927,7 +834,7 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         labels = [o.label() for o in fit.design_origins]
         self.assertEqual(labels, ["fit design", "fit design", "global design extra"])
         # The fit is still the base, so its notes still apply.
-        self.assertIn("review.design.reviewers", fit.subjects)
+        self.assertIn("review.design.reviewers", dict(fit.noted).values())
 
     def loaded(self, global_layer, project_layer, installed):
         data, fit, _, _ = config_mod.compose(global_layer, project_layer, installed)
@@ -935,7 +842,6 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
             data,
             None,
             None,
-            False,
             global_layer,
             project_layer,
             design_reviewer_origins=fit.design_origins,
@@ -945,12 +851,11 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
     def test_a_project_design_list_over_a_global_preset(self):
         listed = [config_mod.make_reviewer("d1", "codex", "recommended-coding")]
         project = {"review": {"design": {"reviewers": listed}}}
-        data, fit, loaded = self.loaded({}, project, ["codex"])
+        data, fit, _ = self.loaded({}, project, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
-        self.assertNotIn("review.design.reviewers", fit.subjects)
-        self.assertIn("reviewers", fit.subjects)
+        self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
+        self.assertIn("reviewers", dict(fit.noted).values())
         self.assertEqual([o.label() for o in fit.design_origins], ["project design"])
-        self.assertEqual(loaded.design_panel_source, "project")
         # What the fit contributed: its design list went, as for a listed code panel.
         self.assertIsNone(config_mod.get_path(fit.values, config_mod.DESIGN_PANEL.reviewers))
 
@@ -958,13 +863,12 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         listed = [config_mod.make_reviewer("d1", "codex", "recommended-coding")]
         reviewers = [config_mod.make_reviewer("m1", "mock", None)]
         global_layer = {"review": {"design": {"reviewers": listed}}}
-        data, fit, loaded = self.loaded(global_layer, {"reviewers": reviewers}, ["codex"])
+        data, fit, _ = self.loaded(global_layer, {"reviewers": reviewers}, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
         self.assertEqual(data["reviewers"], reviewers)
-        self.assertNotIn("review.design.reviewers", fit.subjects)
-        self.assertNotIn("reviewers", fit.subjects)
+        self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
+        self.assertNotIn("reviewers", dict(fit.noted).values())
         self.assertEqual([o.label() for o in fit.design_origins], ["global design"])
-        self.assertEqual(loaded.design_panel_source, "global")
 
     def test_the_one_rule_for_following_the_fit(self):
         reviewers = [config_mod.make_reviewer("m1", "mock", None)]
@@ -1006,7 +910,7 @@ class TestPopPath(unittest.TestCase):
     def test_a_path_that_is_not_there_is_left_alone(self):
         data = {"review": ["not", "a", "mapping"]}
         config_mod.pop_path(data, "review.design.reviewers")
-        config_mod.pop_path(data, "optimization.level")
+        config_mod.pop_path(data, "optimization.high_risk_paths")
         self.assertEqual(data, {"review": ["not", "a", "mapping"]})
 
 
@@ -1014,7 +918,7 @@ class TestTheImplementersVendor(unittest.TestCase):
     def test_the_panel_is_dealt_around_the_implementer_a_file_set(self):
         layer = {
             "preset": "fast",
-            "implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}},
+            "roles": {"implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}}},
         }
         reviewers = config_mod.compose(layer, {}, BOTH)[0]["reviewers"]
         dealt = [(r["provider"], r["role"]) for r in reviewers]
@@ -1022,7 +926,8 @@ class TestTheImplementersVendor(unittest.TestCase):
         self.assertEqual(dealt, [("claude", "general"), ("codex", "security"), ("codex", "test")])
 
     def test_the_cheap_seats_stay_on_claude_when_the_full_ones_rotate(self):
-        implementer = {"implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}}}
+        seat = {"provider": "codex", "model": {"family": SOL, "version": "latest"}}
+        implementer = {"roles": {"implementer": seat}}
         expected = {
             "standard": [
                 ("codex-general", "codex", SOL, "general"),

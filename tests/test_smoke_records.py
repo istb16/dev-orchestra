@@ -1,11 +1,11 @@
-"""The committed live smoke records (T1 plan section 7a, N19).
+"""The committed live smoke records.
 
 ``tests/fixtures/smoke_records/<provider>.json`` vouches for the current
 code only while every launched role passed on a declared supported platform
 and each ``LaunchSpec`` hash is still what the code computes from the
 recorded inputs and help text. While a provider's record is absent its test
 skips, saying how to make one -- and fails on CI (``CI`` set), where a skip
-would leave N19 checking nothing. Every way a record can fail is checked here on
+would leave the check checking nothing. Every way a record can fail is checked here on
 synthetic records in temporary directories; nothing launches a CLI.
 """
 
@@ -42,7 +42,7 @@ def missing_records_fail(environ: Optional[Dict[str, str]] = None) -> bool:
 
 
 class TestTheCommittedRecords(unittest.TestCase):
-    """N19 on the records the live runs committed."""
+    """The records the live runs committed."""
 
     def check(self, provider: str) -> None:
         path = smoke_records.record_path(provider)
@@ -52,7 +52,7 @@ class TestTheCommittedRecords(unittest.TestCase):
                 "--role all --write-record` on Linux or macOS and commit what it writes"
                 % (provider, path, provider)
             )
-            # On CI a missing record fails: N19 is the backstop of the
+            # On CI a missing record fails: this is the backstop of the
             # unconfirmed flags and keys, and a skip there checks nothing.
             if missing_records_fail():
                 self.fail(message)
@@ -208,7 +208,7 @@ class TestTheWriter(RecordCase):
 
 
 class TestEveryFailure(RecordCase):
-    """N19's refusals, one at a time, on a record that otherwise passes."""
+    """Refusals, one at a time, on a record that otherwise passes."""
 
     def setUp(self) -> None:
         super().setUp()

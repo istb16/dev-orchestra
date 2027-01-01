@@ -1,9 +1,9 @@
-"""The stage worker: a detached stage runs only as the stage the foreground let start (T2-N11).
+"""The stage worker: a detached stage runs only as the stage the foreground let start.
 
 Each detached command is started through the CLI with the spawn replaced, and
 the worker it would have started is run in this process on the job's own argv.
 A refusal marks the job failed with ``stage_exit`` and runs no seat; a stage
-that ran records its own exit, and ``jobs wait`` exits with it (P9).
+that ran records its own exit, and ``jobs wait`` exits with it.
 """
 
 from __future__ import annotations
@@ -21,7 +21,16 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import cast as cast_mod
-from orchestra import casting, home_state, pipeline, stage_context, stages_design, worker
+from orchestra import (
+    casting,
+    home_state,
+    pipeline,
+    proposal_view,
+    stage_context,
+    stage_detach,
+    stages_design,
+    worker,
+)
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 
@@ -138,13 +147,13 @@ class TestItRunsTheStage(StageWorkerCase):
         self.assertEqual([line.get("role") for line in self.traced()][-2:], ["design_reviewer"] * 2, out)
 
     def test_review_deadline_counts_the_bench_security_seat(self):
-        """T6, with ``review.parallel: false``: the round may add the seat, so the job has time for it."""
+        """With ``review.parallel: false``: the round may add the seat, so the job has time for it."""
         ctx = stage_context.open_context(self.project, self.workspace().workflow)
         store = home_state.open_store(self.project)
         self.assertIs(ctx.loaded.review_settings()["parallel"], False)
 
         def seats_timed() -> float:
-            bound = stages_design.job_seconds(ctx, "review", {})
+            bound = stage_detach.job_seconds(ctx, "review", {})
             one = pipeline.run_seconds(ctx.loaded, "review")
             assert bound is not None and one is not None
             return (bound - jobs_mod.DEADLINE_SLACK_SECONDS) / (one * pipeline.RUNS_PER_SEAT)
@@ -164,8 +173,6 @@ class TestItRunsTheStage(StageWorkerCase):
 
 
 class TestRefusals(StageWorkerCase):
-    """T2-N11 (worker)."""
-
     def test_a_writing_mode_and_role_on_the_single_run_route_is_still_refused(self):
         workspace = self.workspace()
         argv = [
@@ -211,7 +218,7 @@ class TestRefusals(StageWorkerCase):
     def test_a_cast_edited_after_the_detach(self):
         job = self.detach("questions", "ask")
         path = cast_mod.cast_path(self.workspace())
-        ws.write_json(path, dict(ws.read_json(path, {}), tier="edited"))
+        ws.write_json(path, dict(ws.read_json(path, {}), written_by="edited"))
         self.assert_refused(job, "cast.json")
 
     def test_the_plan_edited_between_the_detach_and_the_worker(self):
@@ -241,7 +248,7 @@ class TestRefusals(StageWorkerCase):
         self.assert_refused(job, "bad stage worker arguments")
 
     def test_a_stage_that_does_not_run_detached(self):
-        """F30: ``--stage accept``, though the job's own argv says so, is refused."""
+        """``--stage accept``, though the job's own argv says so, is refused."""
         job = self.detach("questions", "ask")
         argv = [worker.COMMAND, worker.STAGE_FLAG, "accept", *job["command"][3:]]
         self.edit_job(job, command=argv)
@@ -249,13 +256,12 @@ class TestRefusals(StageWorkerCase):
 
 
 class TestForgedRecordsOnBothRoutes(StageWorkerCase):
-    """T2-N11: the same forged job records are refused by the stage route and the single-run route.
+    """The same forged job records are refused by the stage route and the single-run route.
 
-    ``worker.check_job`` is what both routes check first (T2 plan, 4b): a
-    record whose command is not the worker's argv, whose prompt file is not
-    the one its argv names, whose output file is outside its own jobs
-    directory, or whose cwd is neither the root nor its worktree runs nothing
-    on either route.
+    ``worker.check_job`` is what both routes check first: a record whose
+    command is not the worker's argv, whose prompt file is not the one its argv
+    names, whose output file is outside its own jobs directory, or whose cwd is
+    neither the root nor its worktree runs nothing on either route.
     """
 
     FORGERIES = (
@@ -319,7 +325,7 @@ class TestForgedRecordsOnBothRoutes(StageWorkerCase):
 
 
 class TestHowTheStageEnded(StageWorkerCase):
-    """F30: the outcomes that are not a refusal are recorded on the job, never left running."""
+    """The outcomes that are not a refusal are recorded on the job, never left running."""
 
     def run_with(self, handler) -> Tuple[int, Dict[str, Any]]:
         job = self.detach("questions", "ask")
@@ -337,6 +343,19 @@ class TestHowTheStageEnded(StageWorkerCase):
         self.assertEqual((record["status"], record["stage_exit"]), ("failed", 1))
         self.assertEqual(record["error"], "RuntimeError: boom")
         self.assertEqual(run_cli("jobs", "wait", str(record["id"]))[0], 1)
+
+    def test_a_view_that_cannot_be_built_proposes_nothing(self):
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                run_cli("design")
+                job = self.detach("design", "review")
+                failing = mock.patch.object(proposal_view, "proposal_view", side_effect=OSError("locked"))
+                with failing if broken else contextlib.nullcontext():
+                    code, said = self.run_worker(job)
+                self.assertEqual((code, "locked" in said), (0, broken))
+                allowed = ws.read_json(self.workspace().next_path, {})["allowed"]
+                self.assertEqual(bool(allowed), not broken)
+                self.reply("architect", PLAN + "More.\n")
 
     def test_a_non_zero_exit_carries_its_stderr(self):
         def spent(ctx, detach):

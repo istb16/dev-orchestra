@@ -1,9 +1,9 @@
-"""``doctor`` (``health``): the configuration, the home, the hooks and the records (T3 PR 2).
+"""``doctor`` (``health``): the configuration, the home, the hooks and the records.
 
-P14: exit 0 on a clean workflow, exit 1 on a broken chain, a gate with no
+Exit 0 on a clean workflow, exit 1 on a broken chain, a gate with no
 ``approvals.jsonl`` line, or a home inside the workspace; a cached merge that
-main no longer holds. P14b: under a scope stop ``doctor`` still runs, skips
-the merged check and makes no git call (the T2 git shim counts them), while
+main no longer holds. Under a scope stop ``doctor`` still runs, skips
+the merged check and makes no git call (the git shim counts them), while
 ``report metrics`` exits 10 and ``intervene`` records.
 """
 
@@ -17,27 +17,17 @@ import sys
 import tempfile
 import types
 import unittest
-from typing import Any, Dict, Iterator
+from typing import Any, Dict
 from unittest import mock
 
-from helpers import CliCase, git_shim, run_cli
+from helpers import CliCase, git_shim, journaled, run_cli
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import claude_hooks, health, home_state, metrics, records, stage_context, stage_runner
+from orchestra import config as config_mod
 from orchestra import tasks as tasks_mod
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
-
-
-@contextlib.contextmanager
-def journaled() -> Iterator[None]:
-    """The writes of a fixture that stands for a CLI command, journaled as the CLI's are."""
-    previous = ws.write_hook()
-    records.install()
-    try:
-        yield
-    finally:
-        ws.set_write_hook(previous)
 
 
 class DoctorCase(CliCase):
@@ -85,9 +75,7 @@ class DoctorCase(CliCase):
 
 
 class TestDoctor(DoctorCase):
-    """P14."""
-
-    def test_p14_a_clean_workflow_exits_0(self):
+    def test_a_clean_workflow_exits_0(self):
         out = self.doctor(0)
         self.assertIn("ok      home:", out)
         self.assertIn("ok      workflow %s: the records verify (task 1)" % self.workspace().workflow, out)
@@ -97,13 +85,13 @@ class TestDoctor(DoctorCase):
         data = json.loads(out)
         self.assertEqual((data["ok"], data["problems"]), (True, 0))
 
-    def test_p14_a_broken_chain_exits_1(self):
+    def test_a_broken_chain_exits_1(self):
         self.break_the_chain()
         out = self.doctor(1)
         self.assertIn("problem workflow %s: the chain is broken" % self.workspace().workflow, out)
         self.assertIn("doctor: 1 problem", out)
 
-    def test_p14_a_gate_with_no_approvals_line_exits_1(self):
+    def test_a_gate_with_no_approvals_line_exits_1(self):
         workspace = self.workspace()
         with journaled():
             state = workspace.read_state()
@@ -112,12 +100,12 @@ class TestDoctor(DoctorCase):
         out = self.doctor(1)
         self.assertIn("design_approval is recorded with no design_approve line in approvals.jsonl", out)
 
-    def test_p14_a_home_inside_the_workspace_exits_1(self):
+    def test_a_home_inside_the_workspace_exits_1(self):
         os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".home")
         out = self.doctor(1)
         self.assertIn("problem home:", out)
 
-    def test_p14_a_cached_merge_main_no_longer_holds_exits_1(self):
+    def test_a_cached_merge_main_no_longer_holds_exits_1(self):
         base = self.commit_on_main()
         gone = self.git("rev-parse", "HEAD").stdout.strip()
         tree = self.head_tree()
@@ -174,15 +162,11 @@ class TestDoctor(DoctorCase):
 
     def test_doctor_lists_setting_warnings(self):
         """The same lines as ``start``'s, each a note: the exit stays 0."""
-        self.configure(budgets={"implementor": 1}, review={"max_review_iterations": 3})
-        self.write(
-            ".dev-orchestra.yaml", "version: 1\nreview:\n  design:\n    enabled: auto\n  max_findings: 1\n"
-        )
+        self.configure()
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  max_findings: 1\ntests:\n  guard: false\n")
         out = self.doctor(0)
         for said in (
-            "budgets.implementor in the global file: unknown key",
-            "review.max_review_iterations in the global file: renamed review.code.max_iterations",
-            "review.design.enabled in the project file: auto reads as true",
+            "tests.guard: false is set in the project config",
             "review.max_findings: the project config (.dev-orchestra.yaml)",
         ):
             with self.subTest(said=said):
@@ -221,12 +205,35 @@ class TestDoctor(DoctorCase):
         self.assertIn("doctor: 1 problem", out)
 
     def test_stale_hooks_are_a_problem(self):
-        for state in (claude_hooks.STATUS_STALE, claude_hooks.STATUS_UNREADABLE):
-            reported = {"status": state}
-            with self.subTest(state=state), mock.patch.object(claude_hooks, "status", return_value=reported):
-                out = self.doctor(1)
-                self.assertIn("problem hooks: the reply-language hooks are %s:" % state, out)
-                self.assertIn("run `hooks install`", out)
+        reported = {"status": claude_hooks.STATUS_STALE}
+        with mock.patch.object(claude_hooks, "status", return_value=reported):
+            out = self.doctor(1)
+        self.assertIn("problem hooks: the reply-language hooks are stale: run `hooks install`", out)
+
+    def test_unreadable_claude_settings_are_a_problem_with_the_reason(self):
+        reported = {"status": claude_hooks.STATUS_UNREADABLE, "error": "settings.json is not valid JSON"}
+        with mock.patch.object(claude_hooks, "status", return_value=reported):
+            out = self.doctor(1)
+        self.assertIn("the reply-language hooks cannot be checked: settings.json is not valid JSON", out)
+        self.assertNotIn("run `hooks install`", out)
+
+    def test_a_configuration_file_that_is_not_utf_8_or_cannot_be_opened_is_named(self):
+        path = self.write(".dev-orchestra.yaml", "")
+        for encoding in ("utf-16", "cp932"):
+            with open(path, "wb") as handle:
+                handle.write("instructions:\n  architect: \u65e5\u672c\u8a9e\n".encode(encoding))
+            with self.subTest(encoding=encoding):
+                code, out, _err = run_cli("doctor")
+                self.assertEqual(code, 1)
+                self.assertIn("problem config: %s: cannot be read: it is not UTF-8" % path, out)
+                code, _out, err = run_cli("config", "show")
+                self.assertEqual(code, 2)
+                self.assertIn(path, err)
+        with (
+            mock.patch("builtins.open", side_effect=PermissionError(13, "denied")),
+            self.assertRaisesRegex(config_mod.ConfigError, "cannot be read: denied"),
+        ):
+            config_mod.read_config_file(path)
 
     def test_a_reanchored_chain_is_a_note(self):
         every = {self.workspace().workflow: {"reanchored": True, "verified": True}}
@@ -253,8 +260,28 @@ class TestDoctor(DoctorCase):
         self.assertIn("bad \\x1b[2J line\\x0aforged", out)
 
 
+class TestTheAdapters(DoctorCase):
+    def test_one_that_was_not_loaded_is_named_with_its_reason(self):
+        ran = os.path.join(self.tmp, "ran")
+        source = "with open(%r, 'a') as handle:\n    handle.write('x')\n" % ran
+        source += "raise RuntimeError('the\\x1b[31m reason')\n"
+        path = self.write_user_provider("broken", source)
+        self.load_user_providers()
+        said = self.doctor(1)
+        self.assertIn("problem adapters: %s was not loaded: RuntimeError: the" % path, said)
+        self.assertNotIn("\x1b", said)
+        self.assertNotIn("Traceback", said)
+        with open(ran, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "x")  # doctor reads the report of the load, and loads nothing
+
+    def test_one_that_loads_is_not_mentioned(self):
+        self.write_user_provider("mycli")
+        self.load_user_providers()
+        self.assertNotIn("adapters", self.doctor(0))
+
+
 class TestTheHome(DoctorCase):
-    """F4: ``health._home_problem``, which ``open_store`` does not do: can the home be made and written."""
+    """``health._home_problem``, which ``open_store`` does not do: can the home be made and written."""
 
     def found_for(self, home: str) -> health.Findings:
         """What the home check says of a store whose home is ``home``."""
@@ -296,7 +323,7 @@ class TestTheHome(DoctorCase):
 
 
 class TestWhenNoContextOpens(DoctorCase):
-    """F5: the check ``doctor`` names, from ``ContextError.check``, whichever raise site it came from."""
+    """The check ``doctor`` names, from ``ContextError.check``, whichever raise site it came from."""
 
     def said(self, check: str, message: str = "the message") -> Dict[str, Any]:
         out = io.StringIO()
@@ -339,14 +366,12 @@ class TestWhenNoContextOpens(DoctorCase):
 
 
 class TestDoctorUnderAStop(DoctorCase):
-    """P14b."""
-
     def stop(self) -> None:
         store = home_state.open_store(self.project)
         with journaled():
             stage_runner.record_scope_stop(self.workspace(), store, "ref", ["x"])
 
-    def test_p14b_doctor_runs_with_no_git_call(self):
+    def test_doctor_runs_with_no_git_call(self):
         self.stop()
         with git_shim(self) as log:
             clean = run_cli("doctor")
@@ -359,7 +384,7 @@ class TestDoctorUnderAStop(DoctorCase):
         self.assertIn(health.MERGED_SKIPPED, broken[1])
         self.assertEqual(calls, [], "git ran under the stop")
 
-    def test_p14b_report_metrics_exits_10_and_intervene_records(self):
+    def test_report_metrics_exits_10_and_intervene_records(self):
         self.stop()
         with git_shim(self) as log:
             self.assertEqual(run_cli("report", "metrics")[0], 10)

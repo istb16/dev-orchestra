@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Callable, List, Optional, Tuple, cast
 
-from .execution_common import _POLL_SECONDS
+from .execution_common import POLL_SECONDS
 
 #: Stdout lines waiting for ``on_line`` before further ones are dropped.
 _LINE_QUEUE_SIZE = 1000
@@ -19,7 +19,7 @@ _LINE_QUEUE_SIZE = 1000
 _READ_CHUNK = 65536
 
 
-class _Drain:
+class Drain:
     """Reads one stream, remembering when the last byte arrived.
 
     ``on_line`` sees each line after it is recorded, on a thread of its own
@@ -157,7 +157,7 @@ class _Drain:
         on_line = cast(Callable[[str], None], self._on_line)
         while not self._abandoned:
             try:
-                recorded, line = self._lines.get(timeout=_POLL_SECONDS)
+                recorded, line = self._lines.get(timeout=POLL_SECONDS)
             except queue.Empty:
                 # ``_closed`` is set only after the last put, so a closed
                 # drain with an empty queue has nothing more coming.
@@ -170,7 +170,7 @@ class _Drain:
                 limit = self._limit
             if limit is not None and recorded > limit:
                 # Past the mark: whether it is the run's is not known yet.
-                while not self._settled.wait(_POLL_SECONDS):
+                while not self._settled.wait(POLL_SECONDS):
                     if self._abandoned:
                         return
                 with self._lock:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Iterator, NamedTuple
 
-FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 
 #: Where a line stands against the code fences, as ``fenced_lines`` says.
 OUTSIDE = ""
@@ -33,25 +33,38 @@ class FencedLine(NamedTuple):
     info: str
 
 
+def opened_fence(line: str) -> str:
+    """The fence ``line`` opens, or "". A backtick fence's info string holds no backtick: a line that
+    opens and closes inline code with three of them opens no fence."""
+    marker = FENCE_RE.match(line)
+    return "" if marker is None or ("`" in marker.group(1) and "`" in marker.group(2)) else marker.group(1)
+
+
+def closes_fence(line: str, fence: str) -> bool:
+    """Whether ``line`` closes ``fence``: the same character, at least as many, nothing else on the line."""
+    marker = FENCE_RE.match(line)
+    return marker is not None and marker.group(1).startswith(fence) and not marker.group(2).strip()
+
+
 def fenced_lines(lines: Iterable[str]) -> Iterator[FencedLine]:
     """Each line with where it stands against the code fences.
 
     A fence opens on three or more backticks or tildes and closes on a run
-    of the same character at least as long; one left open runs to the end.
+    of the same character at least as long, alone on its line; one left open
+    runs to the end.
     """
     fence = ""
     info = ""
     for index, line in enumerate(lines):
-        marker = FENCE_RE.match(line)
         if fence:
-            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+            if closes_fence(line, fence):
                 fence = ""
                 yield FencedLine(index, line, CLOSE, info)
             else:
                 yield FencedLine(index, line, INSIDE, info)
-        elif marker:
-            fence = marker.group(1)
-            info = line[marker.end() :].strip()
+        elif opened_fence(line):
+            fence = opened_fence(line)
+            info = line.strip()[len(fence) :].strip()
             yield FencedLine(index, line, OPEN, info)
         else:
             yield FencedLine(index, line, OUTSIDE, "")

@@ -1,4 +1,4 @@
-"""The clearance of the writing roles in ``verified`` (T1 plan section 6, N10).
+"""The clearance of the writing roles in ``verified``.
 
 A record is written only inside ``verified.probing()``, as the smoke harness
 writes it; each test then changes one thing it is bound to and expects the
@@ -132,20 +132,9 @@ class TestTheRecord(ClearanceCase):
         self.assert_refused(self.clearance(version=newer), "role implementer was not probed")
         self.assertTrue(self.clearance(role="fixer", version=newer).cleared)
 
-    def test_invalidation(self):
-        self.record(role="implementer")
-        self.record(role="fixer")
-        self.assertTrue(verified.invalidate_roles_clearance("claude", ["fixer"]))
-        self.assert_refused(self.clearance(role="fixer"), "role fixer was not probed")
-        self.assertTrue(self.clearance().cleared)
-        self.assertTrue(verified.invalidate_roles_clearance("claude"))
-        self.assert_refused(self.clearance(), "was not probed")
-        self.assertFalse(verified.invalidate_roles_clearance("claude"))
-        self.assertFalse(verified.invalidate_roles_clearance("codex"))
-
 
 class TestEachRefusal(ClearanceCase):
-    """N10: each of these refuses, and says why."""
+    """Each of these refuses, and says why."""
 
     def test_no_record(self):
         self.assert_refused(self.clearance(), "no role clearance record for claude")

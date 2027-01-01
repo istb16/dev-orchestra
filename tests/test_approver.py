@@ -1,4 +1,4 @@
-"""``design delegate`` and its approver (T8 plan, sections 2, 3, 5 and 10): what it records, what it refuses.
+"""``design delegate`` and its approver: what it records, what it refuses.
 
 Every seat is on the mock: ``approver.txt`` is what the approver answers.
 The rules' own conditions are in ``test_delegation``.
@@ -26,20 +26,22 @@ from test_stages_build import NOTE, units_plan
 from orchestra import (
     approval,
     approver,
+    cast_judge,
     casting,
     config_policy,
     delegated_history,
     delegation,
+    design_recheck,
     drive,
     execution_tree,
     home_state,
     next_steps,
+    proposal_view,
     questions,
     stage_context,
     stage_gate,
     stage_runner,
-    stages_design,
-    status,
+    stages_delegate,
     tasks,
 )
 from orchestra import cast as cast_mod
@@ -167,7 +169,7 @@ class TestTheAnswer(unittest.TestCase):
     """``approver.parse``: strict, and nothing is filled in, dropped or converted."""
 
     def refused(self, text: str, said: str) -> None:
-        with self.assertRaises(approver.AnswerError) as caught:
+        with self.assertRaises(cast_judge.ReplyError) as caught:
             approver.parse(text)
         self.assertIn(said, str(caught.exception))
 
@@ -430,7 +432,7 @@ class TestLeftToTheHuman(DelegateCase):
         digest = approval.read_plan(self.workspace())[1]
 
         def launched_elsewhere() -> None:
-            self.assertTrue(stages_design._note_delegation(self.context(), digest, launched=True))
+            self.assertTrue(stages_delegate._note_delegation(self.context(), digest, launched=True))
 
         with self.around_the_bar(1, launched_elsewhere):
             self.assertIn("already ran", self.left()["approver"])
@@ -521,7 +523,7 @@ class TestLeftToTheHuman(DelegateCase):
         self.triage_design("accepted")
         self.reply("architect", PLAN + "\nThe word is `changed`.\n")
         self.ok("design")
-        self.assertEqual(self.proposed(), ["design review", "design delegate"])
+        self.assertEqual(self.proposed(), ["design delegate"])
         found = drive.choose(ws.read_json(self.workspace().next_path), lambda: [])
         self.assertEqual(found, drive.Pick("design delegate", {}))
         code, said = self.drive()
@@ -704,7 +706,7 @@ class TestNextAndDrive(DelegateCase):
         for level, expected in (("A", "design approve"), ("B", "design approve"), ("C", "design delegate")):
             with self.subTest(level=level):
                 self.configure(gates={"level": level})
-                view = status.proposal_view(self.context(), "design review", 0)
+                view = proposal_view.proposal_view(self.context(), "design review", 0)
                 allowed = next_steps.propose(view, {"command": "design review", "args": {}, "exit": 0})
                 self.assertEqual(allowed[0]["command"], expected)
                 self.assertIs(allowed[0].get("gate", False), level != "C")
@@ -772,7 +774,7 @@ class TestNextAndDrive(DelegateCase):
         then ``implement``; nothing is run or charged twice."""
         self.designed(PLAN)
         proposing = ws.read_json(self.workspace().next_path)
-        killed = mock.patch.object(stages_design, "mirror_approval", side_effect=KeyboardInterrupt)
+        killed = mock.patch.object(stages_delegate, "mirror_approval", side_effect=KeyboardInterrupt)
         with killed, contextlib.suppress(KeyboardInterrupt):
             run_cli("design", "delegate")
         # A killed process leaves ``next.json`` as it was; a detached start had left it empty.
@@ -870,17 +872,11 @@ class TestTheSeat(DelegateCase):
         rows = ("design_reviewer", "questioner", "implementer", "code_reviewer", "fixer")
         every: Dict[str, Any] = {row: {"provider": "mock", "model": small} for row in ("architect", *rows)}
         checker = {"provider": "mock", "model": large}
-        blocks: Dict[str, Any] = {"orchestrator": checker}
-        for name, configure in (
-            ("roles.fix_checker", lambda: self.configure({**every, "fix_checker": checker})),
-            ("orchestrator", lambda: self.configure(every, ("fix_checker",), **blocks)),
-        ):
-            with self.subTest(spelling=name):
-                configure()
-                loaded = config_mod.load(self.project)
-                self.assertEqual(loaded.data["roles"]["fix_checker"]["model"], large)
-                seat = self.restarted()
-                self.assertEqual((seat["model"], seat["same_as_architect"]), (small, True))
+        self.configure({**every, "fix_checker": checker})
+        loaded = config_mod.load(self.project)
+        self.assertEqual(loaded.data["roles"]["fix_checker"]["model"], large)
+        seat = self.restarted()
+        self.assertEqual((seat["model"], seat["same_as_architect"]), (small, True))
 
     def workspace_seat(self) -> Dict[str, Any]:
         return cast_mod.approver_seat(cast_mod.load(self.workspace(), self.store))
@@ -977,7 +973,7 @@ class TestTheHistory(DelegateCase):
     def set_failed(self) -> None:
         """The re-check of the approval in force as a forbidden path would have left it."""
         value = dict(self.recheck(), status="failed", matched=[{"path": CONFIG, "why": "matches *config*"}])
-        stages_design.write_recheck(self.context(), value)
+        design_recheck.write(self.context(), value)
 
     def test_a_delegated_approval_replaces_another(self):
         self.designed_anew(PLAN)

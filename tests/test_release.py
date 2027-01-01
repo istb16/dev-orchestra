@@ -1,8 +1,8 @@
-"""``release sweep|check|defer|fix-check`` (T5 PR 2, 2.5 to 2.7).
+"""``release sweep|check|defer|fix-check``.
 
-Done criteria 5 (``RealBugs``) and 6 (``Check``). A sweep here is a real one,
-its ten seats on ``mock`` and ``othermock``; the class tables put the findings
-into a chunk's report themselves, since ``refresh`` reads them from there.
+A sweep here is a real one, its ten seats on ``mock`` and ``othermock``; the
+class tables put the findings into a chunk's report themselves, since
+``refresh`` reads them from there.
 """
 
 from __future__ import annotations
@@ -25,10 +25,12 @@ from orchestra import (
     fix_states,
     home_state,
     interventions,
+    project_store,
     range_review,
     release,
     stage_context,
     stop_kinds,
+    sweep_file,
     worktrees,
 )
 from orchestra import workflow as workflow_mod
@@ -68,10 +70,14 @@ class ReleaseCase(RangeCase):
         self.assertEqual(code, 0, out + err)
         data = json.loads(out)
         assert isinstance(data, dict)
+        self.latest = str(data["release"])
         return data
 
-    def written(self) -> Dict[str, Any]:
-        data = ws.read_json(release.sweep_path(self.container(), "after-v1"), {})
+    #: The name of the last :meth:`sweep`.
+    latest = "after-v1"
+
+    def written(self, name: str = "") -> Dict[str, Any]:
+        data = ws.read_json(release.sweep_path(self.container(), name or self.latest), {})
         assert isinstance(data, dict)
         return data
 
@@ -242,7 +248,7 @@ class Sweep(ReleaseCase):
     def test_what_the_users_own_exclude_withheld_is_said(self):
         self.save({"app.py": "print(1)\n"}, "change app")
         self.panel(("mock", OTHER), review={"exclude": ["app.py"]})
-        said = "not reviewed, withheld by your review.exclude: app.py (app.py)"
+        said = "not reviewed, withheld (your review.exclude, or not read): app.py (app.py)"
         code, out, err = run_cli("release", "sweep", "--since", "v1")
         self.assertEqual(code, 0, out + err)
         self.assertIn(said, out)
@@ -251,6 +257,28 @@ class Sweep(ReleaseCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn(said, out)
         self.assertEqual(self.check()[1]["withheld"], ["app.py (app.py)"])
+
+    def test_a_release_of_withheld_files_alone_can_be_checked(self):
+        self.git("tag", "-f", "v1")
+        self.save({"package-lock.json": "{}\n"}, "bump")
+        prompts: List[str] = []
+        with self.looking(lambda _cwd, prompt: prompts.append(prompt)):
+            self.sweep()
+        self.assertTrue(any("package-lock.json" in prompt for prompt in prompts))
+        (chunk, _cross) = self.written()["chunks"]
+        self.assertEqual((chunk["module"], chunk["coverage"]), (range_review.ALL_WITHHELD, "withheld"))
+        self.assert_ready()
+        self.assertEqual(self.check()[1]["withheld"], ["package-lock.json (package-lock.json)"])
+
+    def test_a_signed_commit_is_listed_whatever_git_shows_of_signatures(self):
+        self.git("config", "log.showSignature", "true")
+        plain = self.git("cat-file", "commit", "HEAD").stdout
+        head, body = plain.split("\n\n", 1)
+        block = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----"
+        self.write("signed", "%s\n%s\n\n%s" % (head, block, body))
+        commit = self.git("hash-object", "-t", "commit", "-w", "signed").stdout.strip()
+        (found,) = release.pull_requests(self.project, self.sha("v1"), commit)
+        self.assertEqual((found["merge_sha"], found["files"]), (commit, ["lib.py"]))
 
     def test_an_inventory_over_the_limit_is_handed_over_inside_the_worktree(self):
         self.panel(("mock", OTHER), review={"context": {"max_chars": 100000, "inline_chars": 20}})
@@ -381,8 +409,6 @@ class Sweep(ReleaseCase):
 
 
 class RealBugs(ReleaseCase):
-    """Criterion 5."""
-
     def counted(
         self, findings: Sequence[Dict[str, Any]], pre_existing: Sequence[Dict[str, Any]] = ()
     ) -> Tuple[Dict[str, int], int]:
@@ -470,15 +496,18 @@ class Triage(ReleaseCase):
         self.assertIn("after-v1: 1 real bug(s) so far", err)
         self.assertIn("c01/F2: the line was last written", err)
 
-    def test_an_older_sweep_proposes_no_release_command(self):
-        """``release defer`` and ``fix-check`` act on the latest sweep's findings only."""
+    def test_an_older_sweep_proposes_its_findings_by_its_name(self):
+        """``release defer`` and ``fix-check`` take a key with no name for the latest sweep's."""
 
-        def allowed(workflow: str) -> List[str]:
+        def allowed(workflow: str) -> List[Tuple[str, Any]]:
             code, out, err = run_cli("status", "--workflow", workflow, "--json")
             self.assertEqual(code, 0, out + err)
-            return [str(entry["command"]) for entry in json.loads(out)["next"]["allowed"]]
+            return [(entry["command"], entry["args"]) for entry in json.loads(out)["next"]["allowed"]]
 
-        both = ["release fix-check", "release defer"]
+        def both_of(key: str) -> List[Tuple[str, Any]]:
+            return [("release fix-check", {"ids": [key]}), ("release defer", {"ids": [key]})]
+
+        both, named = both_of("c01/F1"), both_of("after-v1:c01/F1")
         self.sweep(finding())
         older = self.chunk().workflow
         self.triage("accepted", "F1")
@@ -487,10 +516,10 @@ class Triage(ReleaseCase):
         self.triage("accepted", "F1", workflow=newer)
         self.assertEqual(allowed(newer), both)
         with self.subTest(next="written before the newer sweep"):
-            self.assertEqual(allowed(older), [])
+            self.assertEqual(allowed(older), named)
         self.triage("accepted", "F1", workflow=older)
         with self.subTest(next="written after it"):
-            self.assertEqual((ws.read_json(self.made(older).next_path, {}) or {})["allowed"], [])
+            self.assertEqual(allowed(older), named)
 
     def test_the_sweep_of_another_tag_is_reached_with_since(self):
         older = str(self.sweep(finding(), name="a-first")["chunks"][0]["workflow"])
@@ -524,8 +553,86 @@ class Triage(ReleaseCase):
             self.assertIn("no sweep since v2", err)
 
 
+class SweptAgain(ReleaseCase):
+    """What an earlier sweep from the same commit left open."""
+
+    OPEN = "after-v1:c01/F1 (accepted)"
+
+    def again(self, *found: str) -> Dict[str, Any]:
+        """A sweep with an accepted high finding, an unrelated commit, and a second sweep."""
+        self.sweep(finding())
+        self.triage("accepted", "F1")
+        self.head = self.save({"other.py": "X = 1\n"}, "unrelated")
+        return self.sweep(*found)
+
+    def test_it_still_blocks_and_keeps_its_count(self):
+        data = self.again()
+        self.assertEqual((data["release"], data["real_bugs"]), ("after-v1-2", 0))
+        self.assertEqual(self.written("after-v1")["real_bugs"], 1)
+        self.assertEqual(self.assert_fails("open-blocking"), [self.OPEN])
+        self.defer("after-v1:c01/F1")
+        self.assert_ready()
+
+    def test_its_fix_is_checked_by_its_name(self):
+        self.again()
+        commit = self.fix_on("fix", FIXED_LIB)
+        self.sweep()
+        self.assertEqual(self.assert_fails("open-blocking"), [self.OPEN])
+        self.reply("fix_checker", answer())
+        code, out, err = run_cli("release", "fix-check", commit, "--finding", "after-v1:c01/F1")
+        self.assertEqual(code, 0, out + err)
+        older = str(self.written("after-v1")["chunks"][0]["workflow"])
+        self.assertEqual(ws.read_jsonl(self.made(older).interventions_path), [])
+        self.assert_ready()
+
+    def test_its_fix_may_come_after_the_later_sweep(self):
+        self.again()
+        commit = self.fix_on("fix", FIXED_LIB)
+        self.reply("fix_checker", answer())
+        code, out, err = run_cli("release", "fix-check", commit, "--finding", "after-v1:c01/F1")
+        self.assertEqual(code, 0, out + err)
+        self.assert_ready()
+
+    def test_a_name_is_taken_once_a_sweep_has_it(self):
+        container = self.workspace().container
+        self.assertEqual(sweep_file.reserve(container, "r"), "r")
+        self.assertEqual(sweep_file.reserve(container, "r"), "r-2")
+
+    def test_one_found_again_is_held_once(self):
+        data = self.again(finding())
+        self.triage("accepted", "F1", workflow=str(data["chunks"][0]["workflow"]))
+        self.assertEqual(self.assert_fails("open-blocking"), ["c01/F1 (accepted)"])
+        self.defer("c01/F1")
+        self.assert_ready()
+
+    def test_an_untriaged_one_blocks_too(self):
+        self.sweep(finding())
+        self.sweep()
+        (line,) = self.assert_fails("open-blocking")
+        self.assertTrue(line.startswith("after-v1:c01/F1 ("), line)
+
+    def test_a_sweep_that_is_not_of_the_candidate_is_said_and_blocks_nothing(self):
+        self.sweep(finding())
+        self.git("checkout", "-q", "-b", "side", "v1")
+        self.head = self.save({"side.py": "X = 1\n"}, "beside the first sweep")
+        self.sweep()
+        code, data = self.check()
+        self.assertEqual(code, 0, data)
+        self.assertEqual(len(data["earlier"]), 1)
+        self.assertIn("it left open c01/F1", data["earlier"][0])
+        self.assertIn(data["earlier"][0], "".join(run_cli("release", "check")[1:]))
+
+    def test_the_findings_of_two_sweeps_are_not_taken_together(self):
+        self.again(finding())
+        code, out, err = run_cli("release", "defer", "c01/F1", "after-v1:c01/F1", "--note", NOTE)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("several sweeps", err)
+        code, out, err = run_cli("release", "defer", "nowhere:c01/F1", "--note", NOTE)
+        self.assertEqual(code, 2, out + err)
+
+
 class Check(ReleaseCase):
-    """Criterion 6, and each precondition of the five steps."""
+    """Each precondition of the five steps."""
 
     def test_a_scope_stop_refuses_it_before_git(self):
         home_state.record_stop(self.store(), "ref", "w", ["HEAD moved"])
@@ -588,7 +695,7 @@ class Check(ReleaseCase):
         self.assert_ready()
         path = release.sweep_path(self.container(), "after-v1")
         os.remove(release.sweep_path(self.container(), "second"))
-        data = self.written()
+        data = self.written("after-v1")
         one, cross = data["chunks"]
         self.assertEqual((one["workflow"], cross["id"]), (first["chunks"][0]["workflow"], "x"))
         for name, chunks in (
@@ -885,6 +992,29 @@ class Check(ReleaseCase):
         self.assertEqual(code, 0, out + err)
         self.assert_ready()
 
+    def test_a_fix_stop_in_a_tasks_worktree_counts(self):
+        """A Project's tasks keep their workflows in worktrees of their own."""
+        self.sweep()
+        root = os.path.join(self.tmp, "task")
+        self.git("worktree", "add", "-q", "-b", "task", root, self.head)
+        apart = ws.Workspace(root, workflow="orders.schema-1")
+        apart.write_state({"fix_stop": {"kind": "fix-check", "report": "x/fix-check.md", "round": 1}})
+        run = {"workflow": apart.workflow, "root": root, "container": apart.container}
+        record = {"schema": project_store.SCHEMA, "id": "orders", "tasks": {"schema": {"runs": [run]}}}
+        ws.write_json(project_store.locate(self.project).record_path("orders"), record)
+        lines = self.assert_fails("open-fix-check")
+        self.assertIn("orders.schema-1 (in ", lines[0])
+        with mock.patch.object(project_store, "locate", side_effect=project_store.ProjectError("no config")):
+            self.assertEqual(
+                self.assert_fails("open-fix-check"), ["the Projects could not be read: no config"]
+            )
+        path = project_store.locate(self.project).record_path("orders")
+        ws.write_text(path, "{")
+        self.assertIn("is damaged", self.assert_fails("open-fix-check")[0])
+        ws.write_json(path, record)
+        apart.write_state({})
+        self.assert_ready()
+
     def test_a_fix_stop_taken_out_of_the_state_still_counts(self):
         """Its pin in the home is left: ``drive status`` and ``release check`` name it alike."""
         self.sweep()
@@ -1075,7 +1205,7 @@ class FixCheck(ReleaseCase):
         events = [e for e in workspace.read_state()["events"] if e.get("stage") == "fix_check"]
         self.assertEqual(len(events), 1)
         path = os.path.join(workspace.execution_dir, "fix-checks", "%s.json" % commit[:12])
-        self.assertEqual(events[0]["record_sha256"], release._file_sha256(path))
+        self.assertEqual(events[0]["record_sha256"], home_state.file_sha256(path))
         record = ws.read_json(path, {}) or {}
         self.assertEqual(record["budget"], {"used": 1, "limit": 50})
         seat = cast_mod.seats(cast_mod.load(workspace, self.store()), "fix_check")[0]

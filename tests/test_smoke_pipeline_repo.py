@@ -1,4 +1,4 @@
-"""``scripts/smoke_pipeline_repo.py``: the live run's throwaway repository (T2 plan, section 9).
+"""``scripts/smoke_pipeline_repo.py``: the live run's throwaway repository.
 
 Real git, in a temp directory only.
 """
@@ -124,7 +124,7 @@ class TestTheRepository(IsolatedCase):
         self.assertEqual(git(other, "diff", "--cached", "--name-only").stdout, "")
 
     def test_git_config_variables_naming_another_file_are_ignored(self):
-        """F5: ``GIT_CONFIG`` at another repository's config: that file is not changed."""
+        """``GIT_CONFIG`` at another repository's config: that file is not changed."""
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
         subprocess.run(["git", "init", "-q"], cwd=other, check=True, env=smoke._git_env())
@@ -157,14 +157,14 @@ class TestTheRepository(IsolatedCase):
         self.assertEqual(mine.stdout.strip(), "false")
 
     def test_a_target_under_a_missing_parent_is_made_with_it(self):
-        """F12: a missing directory is made (``check_target``), its missing parents too."""
+        """A missing directory is made (``check_target``), its missing parents too."""
         target = os.path.join(self.tmp, "missing", "child")
         code, _out, err = self.run_main(target)
         self.assertEqual(code, 0, err)
         self.assertTrue(os.path.isdir(os.path.join(target, ".git")))
 
     def test_a_tilde_target_is_expanded_to_the_home(self):
-        """F12: ``~/x`` is the home's ``x``, never a directory named ``~``."""
+        """``~/x`` is the home's ``x``, never a directory named ``~``."""
         home = os.path.join(self.tmp, "home")
         os.makedirs(home)
         with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):

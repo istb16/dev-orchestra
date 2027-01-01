@@ -1,4 +1,4 @@
-"""The protected paths: the one list the guard's baseline and every change-set check read (T4 plan, 1.1).
+"""The protected paths: the one list the guard's baseline and every change-set check read.
 
 A path is protected when a role writing it could change what the CLI, the
 host or git does on the user's behalf, or what the next role is told:
@@ -18,12 +18,11 @@ Names are compared case-folded: on a filesystem that folds case (Windows,
 macOS) ``.CLAUDE/x`` written in a worktree lands in the main tree's
 ``.claude/``.
 
-:data:`TEST_INFRA` is skill rule (g)'s list of the files a test run executes
+:func:`is_test_infra` is skill rule (g)'s list of the files a test run executes
 before any test: ``conftest.py`` and ``Makefile`` anywhere, the build and test
 runner configs, ``**/fixtures/**`` and the repository files ``tests.commands``
 names. They are **not** protected -- they are ordinary code a role is asked to
-change (T2's decision) -- and the list is read only for ``drive``'s
-``test-infra`` stop.
+change -- and the list is read only for ``drive``'s ``test-infra`` stop.
 
 :data:`SECRET_GLOBS` is apart from both: a path that looks like it holds a
 secret may be changed, but its content is never put in a prompt
@@ -102,7 +101,6 @@ TEST_INFRA_GLOBS: Tuple[str, ...] = (
 )
 #: Any path with a ``fixtures`` directory on it.
 TEST_INFRA_DIR = "fixtures"
-TEST_INFRA: Tuple[str, ...] = (*TEST_INFRA_NAMES, *TEST_INFRA_GLOBS, "**/%s/**" % TEST_INFRA_DIR)
 
 
 def _fold(path: str) -> str:
@@ -221,7 +219,7 @@ class ProtectedSet:
 
 
 def is_test_infra(path: str, commands: Iterable[Sequence[str]] = ()) -> bool:
-    """Whether ``path`` (repository-relative) is on :data:`TEST_INFRA`, or a file ``tests.commands`` names."""
+    """Whether ``path`` (repository-relative) is test infrastructure, or a file ``tests.commands`` names."""
     text = path.replace("\\", "/").strip("/")
     if not text:
         return False
@@ -250,8 +248,3 @@ def command_files(commands: Iterable[Sequence[str]]) -> List[str]:
             if parts and "/".join(parts) not in found:
                 found.append("/".join(parts))
     return found
-
-
-def describe(found: Sequence["tuple[str, str]"]) -> List[str]:
-    """``path (protected: why)`` lines for a stop's detail."""
-    return ["%s (protected: %s)" % (path, why) for path, why in found]

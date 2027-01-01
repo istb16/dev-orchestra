@@ -1,7 +1,7 @@
 """What every part of the configuration reads: its constants, the built-in
 defaults, ``ConfigError`` and the readers of a few values.
 
-The lowest of the ``config_*`` modules; ``config`` re-exports its public names.
+The lowest of the ``config_*`` modules; ``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations
@@ -16,65 +16,22 @@ from . import optimization as opt_mod
 from .clocks import MAX_SECONDS, is_seconds
 from .review_common import DEFAULT_EXCLUDE, DEFAULT_MAX_FINDINGS
 
-#: The version of the configuration format this code reads and composes.
-#: Not what a writer stamps: see :data:`WRITE_VERSION`.
+#: The one version of the configuration format: what this code reads, composes and writes.
 CONFIG_VERSION = 2
 
-#: The version a writer stamps on a file that says none, unless that file
-#: sets ``roles:`` (:func:`stamp_version`). 1.x reads the same project file
-#: name and requires version 1, so until T10 no v2 mark goes into a file
-#: that does not need one (T1 plan, Risks R6). A file a writer edits keeps
-#: its own unless the edit gave it ``roles:`` (:func:`finish_layer`).
-WRITE_VERSION = 1
-
-#: The versions a configuration file may say, each file checked on its own
-#: when it is read (T1 plan section 9). Version 1 is read so the configuration
-#: the moved tests write still loads; it is no compatibility promise (T10).
-ACCEPTED_VERSIONS = (1, 2)
-
-#: The 2.0 block that seats a role on a provider: ``roles.<role>`` is
-#: ``{provider, model}`` for a launched ``roles.ROLES`` name.
+#: The block that seats a role on a provider: ``roles.<role>`` is
+#: ``{provider, model, options}`` for a launched ``roles.ROLES`` name.
 ROLES_KEY = "roles"
 
-#: The version a file must say to set :data:`ROLES_KEY`: the file that sets
-#: it, whatever another layer says.
-ROLES_VERSION = 2
+#: The roles the defaults and every preset seat. Any other launched role runs
+#: on one of these, or on a reviewer's seat, until a file names it.
+SEATED_ROLES = ("fix_checker", "architect", "implementer", "fixer")
 
 
-def stamp_version(layer: Dict[str, Any]) -> int:
-    """The version a writer puts on ``layer`` when it says none:
-    :data:`ROLES_VERSION` for a file that sets ``roles:``, else :data:`WRITE_VERSION`."""
-    return ROLES_VERSION if layer.get(ROLES_KEY) is not None else WRITE_VERSION
+def role_key(role: str) -> str:
+    """The key that seats ``role``: ``roles.<role>``."""
+    return "%s.%s" % (ROLES_KEY, role)
 
-
-def _is_write_version(version: Any) -> bool:
-    """``version`` is :data:`WRITE_VERSION` itself: an int, not ``True`` or ``"1"``."""
-    return type(version) is int and version == WRITE_VERSION
-
-
-def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
-    """``layer`` with the version it is saved under, decided after the edit.
-
-    Every writer calls this last, on the layer as edited: whether it needs
-    :data:`ROLES_VERSION` depends on whether it sets ``roles:``, which only
-    the edit settles. A file with no version gets :func:`stamp_version`; one
-    at :data:`WRITE_VERSION` that the edit gave ``roles:`` is raised to
-    :data:`ROLES_VERSION`, as validation requires. Any other version is the
-    file's own and is kept, for validation to judge.
-    """
-    if "version" not in layer:
-        layer["version"] = stamp_version(layer)
-    elif layer.get(ROLES_KEY) is not None and _is_write_version(layer["version"]):
-        layer["version"] = ROLES_VERSION
-    return layer
-
-
-#: The keys a ``roles.<role>`` entry may have.
-ROLES_ENTRY_KEYS = ("provider", "model")
-
-#: The seat of the fix checker, which the defaults and every preset fill. A 1.x
-#: file names it by a block of its own (``config_keys.OLD_FIX_CHECKER``).
-FIX_CHECKER_KEY = "%s.fix_checker" % ROLES_KEY
 
 #: Bounds on ``progress.wait_seconds``, the default wait of ``jobs wait``. A
 #: host runs it as one command, and Claude Code's Bash tool stops a command at
@@ -82,27 +39,13 @@ FIX_CHECKER_KEY = "%s.fix_checker" % ROLES_KEY
 #: ``--timeout`` can still go past it.
 PROGRESS_WAIT_MIN = 30
 PROGRESS_WAIT_MAX = 570
+DEFAULT_WAIT_SECONDS = 180
 
 #: Ceiling on ``implementation.max_parallel``: the number of concurrent ledger
 #: charges measured to be safe.
 MAX_PARALLEL_UNITS = 8
 
-#: The roles a file seats with a block of their own; any other is under ``roles:``.
-KNOWN_ROLES = ("architect", "implementer", "review_fixer")
-
-#: Roles whose runs are plan or review, never implement. Reviewers are too.
-READ_ONLY_ROLES = ("architect",)
-
-#: The write roles, which ``project_write_refusals`` looks at.
-WRITE_ROLES = tuple(role for role in KNOWN_ROLES if role not in READ_ONLY_ROLES)
-
-#: The roles whose run prompt carries their ``instructions``.
-PROMPTED_ROLES = KNOWN_ROLES
-
-#: The keys of ``instructions``: the run roles, then the two review panels.
-INSTRUCTION_ROLES = (*KNOWN_ROLES, "reviewers", "design_reviewers")
-
-#: The total deadline of one ``run`` of each role, in seconds. The implementer
+#: The total deadline of one run of each role, in seconds. The implementer
 #: gets an hour: measured implementer runs went past half an hour, and one was
 #: killed at 1800. Reviewers are bounded by ``review.timeout_seconds`` instead.
 RUN_TIMEOUT_DEFAULTS = {
@@ -111,22 +54,21 @@ RUN_TIMEOUT_DEFAULTS = {
     "review_fixer": 1800,
 }
 
-#: The no-output deadline of a ``run`` that may change files, unless
+#: What ``run.timeout_seconds`` and ``instructions`` call the roles that plan, build and fix.
+RUN_ROLES = tuple(RUN_TIMEOUT_DEFAULTS)
+
+#: The ones of :data:`RUN_ROLES` that write.
+WRITE_RUN_ROLES = ("implementer", "review_fixer")
+
+#: The keys of ``instructions``: the run roles, then the two review panels.
+INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
+
+#: The no-output deadline of a run that may change files, unless
 #: ``review.idle_timeout_seconds`` is larger. Such a run runs the tests or a
 #: build, which can be silent for longer than a reviewer ever is; with no
 #: deadline at all, a wedged implementer would run until its total one (#273).
 WRITE_RUN_IDLE_TIMEOUT_SECONDS = 1200
 
-BUILTIN_ROLES = (
-    "general",
-    "security",
-    "performance",
-    "test",
-    "architecture",
-    "database",
-    "frontend",
-    "backend",
-)
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
@@ -139,11 +81,6 @@ def is_valid_id(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(_ID_RE.match(value))
 
 
-def is_valid_reviewer_id(value: Any) -> TypeGuard[str]:
-    """The same rule ``validate`` applies, exposed for input-time checking."""
-    return is_valid_id(value)
-
-
 def whole_seconds(value: Any) -> bool:
     """A deadline in whole seconds: a positive int, not a bool, that a wait can hold."""
     return isinstance(value, int) and is_seconds(value)
@@ -152,9 +89,9 @@ def whole_seconds(value: Any) -> bool:
 def design_review_mode(value: Any) -> str:
     """``on`` or ``off`` for a ``review.design.enabled`` value.
 
-    Null means the default, on, and so does the old ``auto``. Anything else is
-    a truth test, so a quoted ``"true"`` or a ``1`` loaded without validation
-    is on and a ``0`` or ``""`` off.
+    Null means the default, on. Anything else is a truth test, so a quoted
+    ``"true"`` or a ``1`` loaded without validation is on and a ``0`` or
+    ``""`` off.
     """
     return "on" if value is None or value else "off"
 
@@ -192,14 +129,14 @@ class Progress(NamedTuple):
     wait_seconds: int
 
 
-def progress_seconds(value: Any, maximum: int = PROGRESS_WAIT_MAX) -> Optional[int]:
-    """``value`` when it is a usable ``wait_seconds``, up to ``maximum``, else None.
+def progress_seconds(value: Any) -> Optional[int]:
+    """``value`` when it is a usable ``wait_seconds``, else None.
 
     The one test both the lenient reader and ``validate`` apply.
     """
-    if isinstance(value, int) and not isinstance(value, bool) and PROGRESS_WAIT_MIN <= value <= maximum:
-        return value
-    return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value if PROGRESS_WAIT_MIN <= value <= PROGRESS_WAIT_MAX else None
 
 
 def progress_settings_of(data: Dict[str, Any]) -> Progress:
@@ -265,8 +202,7 @@ def is_usd(value: Any) -> TypeGuard[float]:
 
 def issue_usd_of(data: Dict[str, Any]) -> float:
     """``budget.issue_usd`` of ``data``, or the default where it is absent or unusable."""
-    block = data.get("budget")
-    value = block.get("issue_usd") if isinstance(block, dict) else None
+    value = config_trust.setting_at(data, "budget.issue_usd")
     return float(value) if is_usd(value) else DEFAULT_ISSUE_USD
 
 
@@ -277,8 +213,7 @@ DEFAULT_GATE_LEVEL = "C"
 
 def gate_level_of(data: Dict[str, Any]) -> str:
     """``gates.level`` of ``data``, or the default where it is absent or unusable."""
-    block = data.get("gates")
-    value = block.get("level") if isinstance(block, dict) else None
+    value = config_trust.setting_at(data, "gates.level")
     return value if isinstance(value, str) and value in GATE_LEVELS else DEFAULT_GATE_LEVEL
 
 
@@ -391,21 +326,13 @@ def workspace_dir_of(data: Dict[str, Any]) -> str:
     Commands and the hooks read the files unvalidated, and a ``dir: 5`` that
     ``validate`` refuses must not reach ``os.path`` and crash them.
     """
-    workspace = data.get("workspace")
-    directory = workspace.get("dir") if isinstance(workspace, dict) else None
-    return directory if isinstance(directory, str) and directory.strip() else ".ai"
+    return _written_dir(data) or ".ai"
 
 
-def vetted_project_layer(project_layer: Dict[str, Any], root: Optional[str] = None) -> Dict[str, Any]:
-    """The project layer less what only the global file may set (``config_trust``).
-
-    The one place the rules are applied: ``compose`` merges this, the
-    reply-language hook reads it, and ``config_policy`` reports what it left
-    out. With ``root``, the repository a command runs in, a ``workspace.dir``
-    a link takes out of it goes too; ``compose`` is not given one, so
-    ``workspace_dir_in`` drops that one where the workspace is resolved.
-    """
-    return config_trust.without_ignored(project_layer, root)
+def _written_dir(data: Dict[str, Any]) -> Optional[str]:
+    """``workspace.dir`` as written when it is a non-empty string, else None."""
+    directory = config_trust.setting_at(data, config_trust.WORKSPACE_DIR)
+    return directory if isinstance(directory, str) and directory.strip() else None
 
 
 def workspace_dir_in(
@@ -414,7 +341,7 @@ def workspace_dir_in(
     """``workspace.dir`` as the commands use it in ``root``, before it is joined to it.
 
     ``workspace_dir_of(data)``, unless that is the project file's value and
-    ``vetted_project_layer`` drops it in ``root``: then the global file's
+    ``config_trust`` drops it in ``root``: then the global file's
     value, or ``.ai``. The global file's value and the default are the user's
     own and are not checked, so a ``.ai`` the user links elsewhere keeps
     working.
@@ -425,27 +352,20 @@ def workspace_dir_in(
     return directory
 
 
-def _dir_setting(data: Dict[str, Any], block_name: str) -> Optional[str]:
-    """``<block_name>.dir`` as written when it is a non-empty string, else None."""
-    block = data.get(block_name)
-    directory = block.get("dir") if isinstance(block, dict) else None
-    return directory if isinstance(directory, str) and directory.strip() else None
-
-
 def workspace_dir_origin(
     root: str, data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
 ) -> str:
     """Which file the ``workspace_dir_in`` value came from: ``project``, ``global`` or ``default``.
 
-    A project value ``vetted_project_layer`` drops in ``root`` is not the
+    A project value ``config_trust`` drops in ``root`` is not the
     project's: the global file's value, or the default, is used instead.
     """
     directory = workspace_dir_in(root, data, global_layer, project_layer)
-    if _dir_setting(project_layer, "workspace") == directory and (
+    if _written_dir(project_layer) == directory and (
         (config_trust.WORKSPACE_DIR, directory) not in config_trust.ignored(project_layer, root)
     ):
         return "project"
-    if _dir_setting(global_layer, "workspace") == directory:
+    if _written_dir(global_layer) == directory:
         return "global"
     return "default"
 
@@ -459,24 +379,25 @@ def default_config() -> Dict[str, Any]:
     """Recommended out-of-the-box configuration."""
     return {
         "version": CONFIG_VERSION,
-        # A file's entry here that names a provider replaces the whole seat.
+        # An entry that names another provider takes neither the model nor the
+        # options of the one below it (config.deep_merge).
         ROLES_KEY: {
             "fix_checker": {
                 "provider": "claude",
                 "model": {"family": "sonnet", "version": "latest"},
             },
-        },
-        "architect": {
-            "provider": "claude",
-            "model": {"family": "opus", "version": "latest"},
-        },
-        "implementer": {
-            "provider": "claude",
-            "model": {"family": "opus", "version": "latest"},
-        },
-        "review_fixer": {
-            "provider": "claude",
-            "model": {"family": "opus", "version": "latest"},
+            "architect": {
+                "provider": "claude",
+                "model": {"family": "opus", "version": "latest"},
+            },
+            "implementer": {
+                "provider": "claude",
+                "model": {"family": "opus", "version": "latest"},
+            },
+            "fixer": {
+                "provider": "claude",
+                "model": {"family": "opus", "version": "latest"},
+            },
         },
         "reviewers": [
             {
@@ -504,23 +425,21 @@ def default_config() -> Dict[str, Any]:
                 "role": "test",
             },
         ],
-        # The total deadline of one `run`, per role. Top-level rather than in
-        # the role's block: a preset owns those blocks whole, and a deadline is
+        # The total deadline of one run, per role. Top-level rather than in
+        # the role's entry: a preset owns those entries whole, and a deadline is
         # not what a preset chooses.
         "run": {"timeout_seconds": dict(RUN_TIMEOUT_DEFAULTS)},
         "review": {
-            # How many code review rounds the budget allows. A file may still
-            # name it review.max_review_iterations, its old name
-            # (config_keys.RENAMED_KEYS).
+            # How many code review rounds the budget allows.
             "code": {"max_iterations": 2},
             "parallel": True,
             "re_review_severities": ["critical", "high"],
-            # Reviewers only: `review run` and `run <reviewer-id>`.
+            # Reviewing runs only.
             "timeout_seconds": 1800,
             # A wedged agent stops producing output while a slow one keeps
             # ticking, so this catches a stall in minutes instead of half an
             # hour -- but only for providers that stream progress at all.
-            # Shared with `run`; a run that may change files gets at least
+            # Shared by every role; a run that may change files gets at least
             # WRITE_RUN_IDLE_TIMEOUT_SECONDS (#273).
             "idle_timeout_seconds": 300,
             # Generated and vendored files whose diff body is withheld from
@@ -545,7 +464,7 @@ def default_config() -> Dict[str, Any]:
             # chars is roughly 100k tokens -- half a 200k window spent on the
             # change alone -- and four times the largest prompt this repository
             # has recorded (99,814 chars), so it refuses nothing anyone has
-            # run. Over it, `review run` exits 3 rather than reviewing part of
+            # run. Over it, a review is refused rather than reviewing part of
             # a change and calling the round complete.
             #
             # inline_chars: how much of that body goes into the prompt itself.
@@ -594,7 +513,7 @@ def default_config() -> Dict[str, Any]:
         # Who approves a plan is `gates.level`'s to say, not this block's.
         #
         # ``ask_questions`` puts the user's answers in front of the plan: the
-        # orchestrator asks its own questions, then `run architect --questions`
+        # orchestrator asks its own questions, then `questions ask`
         # asks the architect's, and the run that writes the plan is refused
         # until every one is answered. Off by default, so a workflow runs as it
         # did before; `auto` asks when the orchestrator finds something worth
@@ -673,7 +592,7 @@ def default_config() -> Dict[str, Any]:
         # ``wait_seconds`` is the default wait of `jobs wait`.
         # ``quiet_notice_seconds`` adds "may be stuck" to a report once a run
         # has shown no new tool line for that long; 0 = off.
-        "progress": {"wait_seconds": 180, "quiet_notice_seconds": 600},
+        "progress": {"wait_seconds": DEFAULT_WAIT_SECONDS, "quiet_notice_seconds": 600},
     }
 
 

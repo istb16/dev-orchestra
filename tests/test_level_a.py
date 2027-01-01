@@ -1,4 +1,4 @@
-"""What ``gates.level: A`` asks besides: the cast with the plan, the triage before a fix (T8 plan, 7)."""
+"""What ``gates.level: A`` asks besides: the cast with the plan, the triage before a fix."""
 
 from __future__ import annotations
 
@@ -29,12 +29,12 @@ from orchestra import (
     execution_tree,
     handoffs,
     home_state,
+    proposal_view,
     push_guard,
     review,
     stage_gate,
 )
 from orchestra import ledger as ledger_mod
-from orchestra import status as status_mod
 from orchestra import workspace as ws
 
 YES = "Yes to the plan, and to that cast."
@@ -208,7 +208,7 @@ class TestTheCast(LevelCase):
 
         self.cast_set("--ceiling", "700")
         self.stale("fix")
-        self.assertEqual(status_mod.proposal_view(self.context(), "fix", 5), {})
+        self.assertEqual(proposal_view.proposal_view(self.context(), "fix", 5), {})
         code, said = self.driven(step=5)
         self.assertEqual(code, 5, said)
         self.assertIn(seats, said)
@@ -346,21 +346,6 @@ class TestTheCast(LevelCase):
 
         with mock.patch.object(cast_points, "approve_point", approve_point):
             self.shown_first_then_recorded()
-
-    def test_a_cast_that_still_holds_redundancy_is_approved(self):
-        """An earlier version wrote the key in every stage: it is neither shown nor asked about."""
-        self.level("A")
-        self.designed(PLAN)
-        old = {"n": 1, "wanted": 2, "reason": "pre judge: high", "pick": None, "units": []}
-
-        def hold(cast: Dict[str, Any]) -> None:
-            for stage in cast["stages"].values():
-                stage["redundancy"] = dict(old)
-
-        self.recast(hold)
-        self.assertNotIn("redundancy", self.ok("status")[0])
-        self.yes()
-        self.assertEqual(self.proposed(), ["implement"])
 
     def test_an_approval_of_another_level_does_not_cover_the_cast(self):
         self.level("B")
@@ -627,7 +612,7 @@ class TestTheTriage(LevelCase):
         code, said = self.driven(step=5)
         self.assertEqual(code, 11, said)
         self.assertIn("triage --confirm", said)
-        self.assertEqual(status_mod.proposal_view(self.context(), "fix", 5), {"triage_unconfirmed": True})
+        self.assertEqual(proposal_view.proposal_view(self.context(), "fix", 5), {"triage_unconfirmed": True})
 
     def kept(self) -> List[Optional[bytes]]:
         """``state.json``, the pins and ``approvals.jsonl`` as they are on disk."""
@@ -741,7 +726,7 @@ class TestTheOtherLevels(LevelCase):
         self.triaged(ids)
         self.assertEqual(ws.read_json(self.workspace().next_path)["allowed"], [{"command": "fix"}])
         self.cast_set("--ceiling", "700")
-        self.assertNotIn("triage_unconfirmed", status_mod.proposal_view(self.context(), "triage", 0))
+        self.assertNotIn("triage_unconfirmed", proposal_view.proposal_view(self.context(), "triage", 0))
         self.refused_untouched(2, "triage", "--confirm", "--note", FIX_THEM)
         code, said = self.fix()
         self.assertEqual(code, 0, said)

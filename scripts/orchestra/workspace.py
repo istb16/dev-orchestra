@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
+import hashlib
 import json
 import math
 import os
@@ -21,6 +22,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Mapping,
     NamedTuple,
@@ -38,11 +40,21 @@ _SECRET_PATTERNS = (
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,})"),
     re.compile(r"\b(sk-ant-[A-Za-z0-9_\-]{12,})"),
     re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{16,})"),
+    re.compile(r"\b(github_pat_[A-Za-z0-9_]{20,})"),
+    re.compile(r"\b(xox[abeprs]-[A-Za-z0-9\-]{10,})"),
+    # Not a placeholder: ``{password}``, ``${TOKEN}``, ``<password>``, ``%s``.
+    re.compile(r"://[^\s/:@]+:(?![{$<]|%[s(])([^\s/@]{3,})@"),
     re.compile(r"\b(ey[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
     re.compile(r"(?i)\bbearer\s+([A-Za-z0-9_\-\.]{12,})"),
     re.compile(
-        r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret)"
-        r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-\.]{12,})"
+        # The name may end a longer one (``OPENAI_API_KEY``) and be quoted, as in JSON.
+        r"(?i)(?<![A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization"
+        r"|secret(?:[_-]?(?:access[_-]?)?key)?)"
+        r"\\?[\"']?\s*[:=]\s*\\?[\"']?(?:basic\s+)?"
+        # Not plain code: a call of a name of several words, or an attribute of a name settings are read off.
+        r"(?![A-Za-z]+(?:[_.][A-Za-z]+)+\("
+        r"|(?:self|cls|this|os|args|options|config|settings)\.[A-Za-z_.]+(?![A-Za-z0-9_\-.+/=]))"
+        r"([A-Za-z0-9_\-.+/][A-Za-z0-9_\-.+/=]{11,})"
     ),
 )
 
@@ -122,9 +134,32 @@ def is_int(value: Any) -> TypeGuard[int]:
 HEX_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 
+def is_pid(value: Any) -> TypeGuard[int]:
+    """Whether a recorded value can be the pid of a process."""
+    return is_int(value) and value > 0
+
+
+def short_hash(text: str, length: int = 16) -> str:
+    """The first ``length`` hex digits of ``text``'s sha256: a file name that shows nothing of it."""
+    return hashlib.sha256(text.encode("utf-8", errors="surrogateescape")).hexdigest()[:length]
+
+
 def is_tree_id(value: Any) -> bool:
     """Whether ``value`` is a full hex object id, matched in full: safe to pass to git as a revision."""
     return isinstance(value, str) and bool(HEX_ID.fullmatch(value))
+
+
+def head_commit(root: str) -> Optional[str]:
+    """The commit HEAD names, or None in a repository with no commits."""
+    code, out, _ = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], root)
+    found = out.strip() if code == 0 else ""
+    return found if is_tree_id(found) else None
+
+
+def is_ancestor(root: str, older: str, newer: str) -> bool:
+    """Whether commit ``older`` is ``newer`` or an ancestor of it; False when git resolves no such commit."""
+    code, _, _ = git(["merge-base", "--is-ancestor", older, newer], root)
+    return code == 0
 
 
 def is_number(value: Any, finite: bool = True) -> TypeGuard[Union[int, float]]:
@@ -159,17 +194,20 @@ def fmt_size(chars: Any) -> str:
 
 
 def fmt_usd(value: float) -> str:
-    """Dollars to four decimals, as ``tokens show`` prints a run's cost."""
+    """Dollars to four decimals."""
     return "$%.4f" % value
 
 
 #: What :func:`_hardened_args` puts after a ``diff``, ``show`` or ``log`` subcommand.
 NO_DIFF_DRIVERS = ("--no-ext-diff", "--no-textconv")
-#: The subcommands that can run a repository's external diff or textconv driver, and what stops each.
+#: No setting leaves a submodule out of a listing: ``.gitmodules`` comes with the change it would hide.
+ALL_SUBMODULES = "--ignore-submodules=none"
+#: The subcommands that can run a repository's external diff or textconv driver, and what stops each,
+#: with what keeps a setting out of output that is parsed.
 _DIFFING: Mapping[str, Tuple[str, ...]] = {
-    "diff": NO_DIFF_DRIVERS,
-    "show": NO_DIFF_DRIVERS,
-    "log": NO_DIFF_DRIVERS,
+    "diff": (*NO_DIFF_DRIVERS, ALL_SUBMODULES),
+    "show": (*NO_DIFF_DRIVERS, "--no-show-signature"),
+    "log": (*NO_DIFF_DRIVERS, "--no-show-signature"),
     "blame": ("--no-textconv",),
 }
 #: git's own options before the subcommand that take a separate value.
@@ -180,8 +218,7 @@ def _hardened_args(args: Sequence[str]) -> List[str]:
     """``args`` with the options of :data:`_DIFFING` right after a ``diff``,
     ``show``, ``log`` or ``blame`` subcommand: a repository an agent wrote to
     may name an external diff or a textconv driver, and the CLI's own git
-    calls must not run it (T1 plan section 6, with
-    ``push_guard.harden_cli_git_env``)."""
+    calls must not run it."""
     found = [str(arg) for arg in args]
     index = 0
     while index < len(found) and found[index].startswith("-"):
@@ -202,7 +239,8 @@ def git(
     ``env`` is merged over the caller's environment rather than replacing it,
     so a caller can point ``GIT_INDEX_FILE`` at a scratch index without losing
     the git configuration the user's environment supplies. ``diff``, ``show``,
-    ``log`` and ``blame`` never run an external diff or a textconv driver.
+    ``log`` and ``blame`` never run an external diff or a textconv driver,
+    and a ``diff`` lists every submodule that differs.
     """
     try:
         completed = subprocess.run(
@@ -259,8 +297,29 @@ def git_bytes(
     return completed.returncode, completed.stdout or b"", stderr
 
 
+def decode_name(raw: bytes) -> str:
+    """One path from git's ``-z`` output, decoded the way the file system does.
+
+    Where that cannot be done (Windows, for a name that is not UTF-8) the
+    result only shows the name: see :func:`misnamed`.
+    """
+    try:
+        return os.fsdecode(raw)
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def misnamed(raw: bytes) -> bool:
+    """Whether :func:`decode_name` gives a name for ``raw`` that names no file."""
+    try:
+        os.fsdecode(raw)
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
 @functools.lru_cache(maxsize=None)
-def _empty_tree(root: str) -> str:
+def empty_tree(root: str) -> str:
     """The id of the empty tree in the repository at ``root`` (its hash may be SHA-256); "" when git fails."""
     code, out, _ = git(["hash-object", "-t", "tree", "--stdin"], root)
     tree = out.strip()
@@ -277,7 +336,7 @@ def no_attributes(root: str) -> Dict[str, str]:
     text then goes by the content (:func:`holds_nul`); a ``-`` of
     ``--numstat`` is only a missing count, with no text hidden.
     """
-    tree = _empty_tree(root) if _reads_attr_source() else ""
+    tree = empty_tree(root) if _reads_attr_source() else ""
     return {"GIT_ATTR_SOURCE": tree} if tree else {}
 
 
@@ -293,6 +352,11 @@ def _reads_attr_source() -> bool:
 _BINARY_PROBE = 8000
 
 
+def nul_in(content: bytes) -> bool:
+    """Whether git calls a blob with this ``content`` binary."""
+    return b"\0" in content[:_BINARY_PROBE]
+
+
 def holds_nul(root: str, tree: str, path: str) -> bool:
     """Whether ``path`` in ``tree`` is binary by its content, as git judges it.
 
@@ -300,9 +364,47 @@ def holds_nul(root: str, tree: str, path: str) -> bool:
     """
     code, out, _ = git_bytes(["cat-file", "blob", "%s:%s" % (tree, path)], root)
     if code == 0:
-        return b"\0" in out[:_BINARY_PROBE]
+        return nul_in(out)
     code, out, _ = git_bytes(["ls-tree", "-z", "--full-tree", tree, "--", path], root)
     return code != 0 or b" blob " in out.split(b"\t")[0]
+
+
+#: What ``git cat-file --batch`` says of an object it found: its id, type and size.
+_BATCH_HEADER = re.compile(rb"[0-9a-f]{40,64} (\w+) (\d+)")
+
+
+def read_blobs(root: str, names: Iterable[str]) -> Dict[str, bytes]:
+    """The content of each blob ``names`` names (an id, or ``<tree>:<path>``), from one git call.
+
+    One git cannot find, or that is no blob, is left out; every one is when git fails.
+    """
+    wanted = list(dict.fromkeys(names))
+    found: Dict[str, bytes] = {}
+    # The batch takes one name a line and drops a carriage return at its end: such a path goes alone.
+    alone = [name for name in wanted if "\n" in name or name.endswith("\r")]
+    for name in alone:
+        code, out, _ = git_bytes(["cat-file", "blob", name], root)
+        if code == 0:
+            found[name] = out
+    batch = [name for name in wanted if name not in alone]
+    if not batch:
+        return found
+    asked = b"".join(os.fsencode(name) + b"\n" for name in batch)
+    code, out, _ = git_bytes(["cat-file", "--batch"], root, timeout=TREE_TIMEOUT, input=asked)
+    at = 0
+    for name in batch if code == 0 else ():
+        end = out.find(b"\n", at)
+        if end < 0:
+            break
+        header = _BATCH_HEADER.fullmatch(out, at, end)
+        at = end + 1
+        if header is None:
+            continue  # missing: it has no body
+        size = int(header.group(2))
+        if header.group(1) == b"blob":
+            found[name] = out[at : at + size]
+        at += size + 1
+    return found
 
 
 #: How long each git call that writes a tree may take. An index with no stat
@@ -335,7 +437,9 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
     Written through a throwaway index so the user's own index is untouched --
     the same trick ``git stash create`` uses. Untracked-but-not-ignored files
     are included, because a new module is usually the most important part of a
-    change and the next round has to be able to diff against it.
+    change and the next round has to be able to diff against it. So are a
+    file outside the cone of a sparse checkout that is on disk, and the commit
+    of a submodule whatever ``submodule.<name>.ignore`` says.
 
     The throwaway index starts as a copy of the repository's own (the
     worktree's, for a work unit) put back to ``HEAD``, so ``git add`` finds
@@ -360,9 +464,17 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
         return WrittenTree("", "no scratch index could be made (%s)" % exc)
     env = {"GIT_INDEX_FILE": index}
     try:
-        if not _seed_index(root, index, env):
+        links = _seed_index(root, index, env)
+        if links is None:
+            if _is_sparse(root) and head_commit(root):
+                # Only its index says which files are left off the disk on purpose.
+                return WrittenTree("", "the index of this sparse checkout cannot be read")
             code, _, err = git(["read-tree", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
-            if code != 0:
+            if code == 0:
+                links = _read_index_bits(root, env)
+                if links is None:
+                    return WrittenTree("", "git could not list the index")
+            else:
                 # No commits yet: an empty index is the right starting point.
                 code, _, err = git(["read-tree", "--empty"], root, env=env, timeout=TREE_TIMEOUT)
                 if code != 0:
@@ -374,10 +486,18 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
             code, out, _ = git(["check-ignore", "--", *excludes], root, timeout=TREE_TIMEOUT)
             ignored = set(out.splitlines()) if code == 0 else set()
             excludes = [path for path in excludes if path not in ignored]
-        pathspecs = [":(exclude)%s" % path for path in excludes]
-        code, _, err = git(["add", "-A", "--", ".", *pathspecs], root, env=env, timeout=TREE_TIMEOUT)
+        added = ["-A", "--", ".", *(":(exclude)%s" % path for path in excludes)]
+        # Without ``--sparse`` git leaves an edit outside the cone out, and says nothing.
+        code, _, err = git(["add", "--sparse", *added], root, env=env, timeout=TREE_TIMEOUT)
+        if code == _USAGE_ERROR:
+            # git before 2.34 has no such option, and needs none: it adds what has no skip-worktree bit.
+            code, _, err = git(["add", *added], root, env=env, timeout=TREE_TIMEOUT)
         if code != 0:
             return WrittenTree("", _git_failure("git add -A", err))
+        links = [link for link in links or () if decode_name(link) not in excludes]
+        err = _update_submodules(root, links, env) or _add_staged_alone(root, excludes, env)
+        if err:
+            return WrittenTree("", err)
         code, out, err = git(["write-tree"], root, env=env, timeout=TREE_TIMEOUT)
         if code != 0 or not out.strip():
             return WrittenTree("", _git_failure("git write-tree", err))
@@ -387,12 +507,80 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
             _remove_quietly(leftover)
 
 
-def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
-    """Fill ``index`` with ``HEAD``, keeping the stat data of the repository's own index.
+#: What git exits with for an option it does not know.
+_USAGE_ERROR = 129
 
-    False, with ``index`` absent, when that cannot be done: no index yet, no
+
+def _update_submodules(root: str, links: Sequence[bytes], env: Dict[str, str]) -> str:
+    """Record the commit each submodule of ``links`` is at; why git could not, or "".
+
+    ``git add`` passes over one whose ``submodule.<name>.ignore`` is ``all``;
+    ``update-index`` reads no such setting. One that is not checked out is at none.
+    """
+    there = [link for link in links if os.path.lexists(os.path.join(root, decode_name(link), ".git"))]
+    if not there:
+        return ""
+    code, _, err = git_bytes(
+        ["update-index", "-z", "--stdin"],
+        root,
+        timeout=TREE_TIMEOUT,
+        env=env,
+        input=b"\0".join(there) + b"\0",
+    )
+    return _git_failure("git update-index", err) if code != 0 else ""
+
+
+def _add_staged_alone(root: str, excludes: Sequence[str], env: Dict[str, str]) -> str:
+    """Record what a sparse checkout has staged and not on disk, which no ``git add`` finds; why not, or "".
+
+    Read from the repository's own index. A staged file missing from the disk
+    with no skip-worktree bit was deleted since, and is left out.
+    """
+    if not _is_sparse(root):
+        return ""
+    base = head_commit(root) or empty_tree(root)
+    args = ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", base, "--"]
+    args += [".", *(":(exclude)%s" % path for path in excludes)]
+    code, out, err = git_bytes(args, root, timeout=TREE_TIMEOUT)
+    if code != 0:
+        return _git_failure("git diff --cached", err)
+    fields = out.split(b"\0")
+    staged = [
+        (header.split(), path)
+        for header, path in zip(fields[::2], fields[1::2], strict=False)
+        if not os.path.lexists(os.path.join(root, decode_name(path)))
+    ]
+    if not staged:
+        return ""
+    code, out, err = git_bytes(["ls-files", "-v", "-z"], root, timeout=TREE_TIMEOUT)
+    if code != 0:
+        return _git_failure("git ls-files", err)
+    left_off = {entry[2:] for entry in out.split(b"\0") if entry[:2] in (b"S ", b"s ")}
+    lines = [
+        b"%s %s\t%s\0" % (mode, blob, path)
+        for (_, mode, _, blob, *_rest), path in staged
+        if mode == b"000000" or path in left_off
+    ]
+    args = ["update-index", "--add", "-z", "--index-info"]
+    code, _, err = git_bytes(args, root, timeout=TREE_TIMEOUT, env=env, input=b"".join(lines))
+    return _git_failure("git update-index", err) if code != 0 else ""
+
+
+def _is_sparse(root: str) -> bool:
+    """Whether the checkout at ``root`` leaves files of its commit off the disk on purpose."""
+    git_dir = os.path.dirname(_index_path(root))
+    if os.path.exists(os.path.join(git_dir, "HEAD")):
+        if not os.path.exists(os.path.join(git_dir, "info", "sparse-checkout")):
+            return False  # git keeps the patterns there: none, and it need not be asked
+    return git(["config", "--type=bool", "core.sparseCheckout"], root)[1].strip() == "true"
+
+
+def _seed_index(root: str, index: str, env: Dict[str, str]) -> Optional[List[bytes]]:
+    """Fill ``index`` with ``HEAD``, keeping the stat data of the repository's own index; its submodules.
+
+    None, with ``index`` absent, when that cannot be done: no index yet, no
     commits yet, or an index git will not read. The caller then starts from
-    an empty index, as every tree was written before #443.
+    an empty index, which gives the same tree and only takes longer.
 
     The copy keeps the original's modification time. git compares each
     entry's time with it to tell a file changed in the same second the index
@@ -406,44 +594,67 @@ def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
     What ``read-tree`` keeps as well is each entry's skip-worktree and
     assume-unchanged bit. A file marked with either would be taken as it is
     in ``HEAD`` whatever is on disk, where an index that started empty had no
-    such bits, so they are cleared (:func:`_clear_index_bits`).
+    such bits, so they are cleared (:func:`_read_index_bits`).
+    """
+    source = _index_path(root)
+    if not source:
+        return None
+    try:
+        shutil.copy2(source, index)
+    except OSError:
+        _remove_quietly(index)
+        return None
+    code, _, _ = git(["read-tree", "--reset", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
+    links = _read_index_bits(root, env) if code == 0 else None
+    if links is None:
+        _remove_quietly(index)
+    return links
+
+
+@functools.lru_cache(maxsize=None)
+def _index_path(root: str) -> str:
+    """Where the index of the checkout at ``root`` is; "" when git cannot say.
+
+    Asked once per process. A path that went stale costs only the stat data
+    it would have given: ``read-tree --reset`` decides what the tree holds.
     """
     code, out, _ = git(["rev-parse", "--git-path", "index"], root)
     source = out.strip()
-    if code != 0 or not source:
-        return False
-    try:
-        shutil.copy2(os.path.join(root, source), index)
-    except OSError:
-        _remove_quietly(index)
-        return False
-    code, _, _ = git(["read-tree", "--reset", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
-    if code == 0 and _clear_index_bits(root, env):
-        return True
-    _remove_quietly(index)
-    return False
+    return os.path.join(root, source) if code == 0 and source else ""
 
 
-def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:
-    """Clear every entry's skip-worktree and assume-unchanged bit; False if git cannot.
+def _read_index_bits(root: str, env: Dict[str, str]) -> Optional[List[bytes]]:
+    """Clear every entry's skip-worktree and assume-unchanged bit; the index's submodules, None if git cannot.
+
+    In a sparse checkout a file that is not on disk keeps its skip-worktree
+    bit: it was left off, not deleted.
 
     ``ls-files -v`` tags a skip-worktree entry ``S`` and an assume-unchanged
     one in lower case. The two bits are cleared by separate calls: one
     ``update-index`` given both options leaves the skip-worktree bit set.
     """
-    code, out, _ = git_bytes(["ls-files", "-v", "-z"], root, timeout=TREE_TIMEOUT, env=env)
+    code, out, _ = git_bytes(["ls-files", "-s", "-v", "-z"], root, timeout=TREE_TIMEOUT, env=env)
     if code != 0:
-        return False
+        return None
+    links: List[bytes] = []
+    absent: List[bytes] = []
     skipped: List[bytes] = []
     assumed: List[bytes] = []
     for entry in out.split(b"\0"):
-        if len(entry) < 3:
+        # ``<tag> <mode> <id> <stage>``, a tab, and the path.
+        header, tab, path = entry.partition(b"\t")
+        if not tab:
             continue
-        tag, path = entry[:1], entry[2:]
+        tag = header[:1]
+        on_disk = tag not in (b"S", b"s") or os.path.lexists(os.path.join(root, decode_name(path)))
         if tag in (b"S", b"s"):
-            skipped.append(path)
+            (skipped if on_disk else absent).append(path)
         if tag.islower():
             assumed.append(path)
+        if on_disk and header[2:].startswith(b"160000 "):
+            links.append(path)
+    if absent and not _is_sparse(root):
+        skipped += absent
     for option, paths in (("--no-skip-worktree", skipped), ("--no-assume-unchanged", assumed)):
         if not paths:
             continue
@@ -455,8 +666,8 @@ def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:
             input=b"\0".join(paths) + b"\0",
         )
         if code != 0:
-            return False
-    return True
+            return None
+    return links
 
 
 def _remove_quietly(path: str) -> None:
@@ -500,14 +711,14 @@ WORKFLOWS = "workflows"
 #: must never advance, or be refused by, the code review's count.
 DESIGN_REVIEW = "design"
 
-#: The file 2.0 writes into every workflow directory it makes or uses. 1.x
-#: puts its workflows at the same path for the same session, so the directory
-#: alone does not say which version ran; the reply-language hook of 2.0 is
-#: scoped by this file, and 1.x never writes it.
+#: The file written into every workflow directory 2.0 makes or uses. A
+#: repository may still hold directories 1.x made at the same path, so the
+#: directory alone does not say which version ran: the reply-language hook and
+#: the tasks read only directories holding this file.
 WORKFLOW_MARKER = ".dev-orchestra2"
 
 
-#: The record files of a workflow directory (T3 plan, section 2), by name.
+#: The record files of a workflow directory, by name.
 NEXT_FILE = "next.json"
 ARTIFACTS_FILE = "artifacts.json"
 CHAIN_FILE = "chain.jsonl"
@@ -526,7 +737,7 @@ RECORD_FILES = (
 )
 
 #: The writing roles' instructions as ``start`` froze them, relative to the workflow
-#: directory (T4 plan, 1.7): ``instructions`` writes it, ``records`` digests it.
+#: directory: ``instructions`` writes it, ``records`` digests it.
 FROZEN_INSTRUCTIONS_FILE = "execution/instructions.json"
 
 
@@ -666,8 +877,8 @@ class Workspace:
     def state_path(self) -> str:
         return os.path.join(self.dir, "state.json")
 
-    # The record files of design 7 (T3 plan, section 2): ``records`` owns
-    # what is in them; they are named here with the workflow's other files.
+    # The record files of design 7: ``records`` owns what is in them; they are
+    # named here with the workflow's other files.
 
     @property
     def next_path(self) -> str:
@@ -746,21 +957,6 @@ class Workspace:
     def write_state(self, state: Dict[str, Any]) -> None:
         self.ensure()
         write_json(self.state_path, state)
-
-    def last_status(self, stage: str) -> str:
-        """The most recent recorded status for one stage, or "".
-
-        Read by the optimization gate, which has to tell "the tests failed"
-        from "nobody said". The empty string is the second of those and is
-        never treated as the first.
-        """
-        events = self.read_state().get("events") or []
-        if not isinstance(events, list):
-            return ""
-        for event in reversed(events):
-            if isinstance(event, dict) and event.get("stage") == stage:
-                return str(event.get("status") or "")
-        return ""
 
     def record_event(
         self, stage: str, status: str, detail: Optional[Dict[str, Any]] = None
@@ -938,7 +1134,7 @@ def _read_shared(path: str) -> str:
     INVALID_HANDLE = ctypes.c_void_p(-1).value
     FILE_TYPE_DISK = 1
 
-    kernel32 = atomic_file._kernel32()
+    kernel32 = atomic_file.load_kernel32()
     handle = kernel32.CreateFileW(
         path,
         GENERIC_READ,
@@ -1036,15 +1232,22 @@ def read_json(path: str, default: Any = None) -> Any:
     return default
 
 
+def read_object(path: str) -> Optional[Dict[str, Any]]:
+    """The JSON object in ``path``, or None when there is none to read."""
+    data = read_json(path, None)
+    return data if isinstance(data, dict) else None
+
+
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
     """The JSON objects of a ``.jsonl`` record file.
 
-    An unreadable file, or a line that is no object, is left out.
+    An unreadable file, or a line that is no object, is left out. A line ends
+    at ``\\n`` alone: a JSON string may hold U+2028 and the like as they are.
     """
     found: List[Dict[str, Any]] = []
     try:
         with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
+            lines = handle.read().split("\n")
     except (OSError, UnicodeDecodeError):
         return found
     for line in lines:
@@ -1114,7 +1317,7 @@ def _atomic_write(path: str, text: str) -> None:
     The move is one ``atomic_file.rename_over``, so a reader sees either
     the old content or the new one, never a partial write. Detached workers and
     their parent share these files, and a reader landing in a truncate window
-    used to get a parse error indistinguishable from "the file is not there".
+    would get a parse error indistinguishable from "the file is not there".
     """
     target = os.path.abspath(path)
     hook = _write_hook
@@ -1163,21 +1366,20 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
     """A best-effort exclusive lock for read-modify-write on a shared file.
 
     Atomic writes stop a reader seeing half a file; they do not stop two writers
-    from each reading, editing and writing back, losing one of the edits. That
-    became reachable once detached workers started sharing the run state with
-    their parent.
+    from each reading, editing and writing back, losing one of the edits, as
+    detached workers and their parent would on the run state they share.
 
     Deliberately simple: an O_EXCL lock file, a bounded wait, and a stale-lock
     break. Failing to acquire is not fatal -- proceeding unlocked keeps the tool
     working at the cost of the guarantee, which beats deadlocking.
 
-    **The wait is bounded per holder, not per caller.** It used to be five
-    seconds in total, which silently made the guarantee depend on how many
-    writers were queued ahead: measured at twelve contenders holding for half a
-    second each, two of them gave up and clobbered each other's edit. A
-    deadline is there to survive a holder that died, and a queue moving along
-    is not that -- so every time the lock visibly changes hands the deadline is
-    pushed out again, and only a lock that sits unchanged runs it down.
+    **The wait is bounded per holder, not per caller.** A bound on the whole
+    wait would make the guarantee depend on how many writers are queued ahead:
+    with five seconds in total and twelve contenders holding for half a second
+    each, two gave up and clobbered each other's edit. A deadline is there to
+    survive a holder that died, and a queue moving along is not that -- so
+    every time the lock visibly changes hands the deadline is pushed out
+    again, and only a lock that sits unchanged runs it down.
     ``max_wait`` is the backstop for the case that is neither: a holder alive
     enough to keep the file fresh and stuck enough never to release it.
 
@@ -1254,9 +1456,12 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
 
     def _break_if_stale(self) -> bool:
         try:
-            age = time.time() - os.path.getmtime(self.path)
-        except OSError:
+            # Of the entry itself: a link that leads nowhere has an age too.
+            age = time.time() - os.lstat(self.path).st_mtime
+        except FileNotFoundError:
             return True
+        except OSError:
+            return False
         if age <= self.stale_after:
             return False
         try:
@@ -1455,9 +1660,23 @@ def inside_root(path: str, root: str) -> str:
     return relative.replace(os.sep, "/")
 
 
+def real_key(path: str) -> str:
+    """``path`` as one place is compared: links resolved, and case folded where the OS folds it."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 def same_path(one: str, other: str) -> bool:
     """Whether two paths are one place: links resolved, and case folded where the OS folds it."""
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+    return real_key(one) == real_key(other)
+
+
+def within(base: str, path: str) -> bool:
+    """Whether ``path`` is ``base`` or below it, every link resolved; never for another drive."""
+    real_base, real = real_key(base), real_key(path)
+    try:
+        return os.path.commonpath([real_base, real]) == real_base
+    except ValueError:
+        return False
 
 
 def is_link(path: str) -> bool:

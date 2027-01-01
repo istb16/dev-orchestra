@@ -4,7 +4,7 @@ A medium or low problem that was there before the change, and that the change
 does not make worse, is not the change's to fix. It is listed in its own
 section and its own ``pre_existing`` key, with ``P`` ids and no triage, and
 nothing that reads ``findings`` -- the counts, the signature, the blocking
-list, the fix brief and the loop -- sees it.
+list, the fixer's prompt and the loop -- sees it.
 
 A critical or high one is not taken on one reviewer's word and stays in
 ``findings``, and so does one the last report holds and has not rejected --
@@ -19,11 +19,12 @@ from typing import Any, Dict, List
 
 from helpers import IsolatedCase
 
-from orchestra import review_consolidation
+from orchestra import review_consolidation, review_render
 from orchestra.review_common import (
     DESIGN_REVIEW_PROMPT_TEMPLATE,
     PRE_EXISTING_CATEGORIES,
     REVIEW_PROMPT_TEMPLATE,
+    accepted_findings,
 )
 from orchestra.review_parsing import parse_findings
 from orchestra.review_round_context import render_round_context
@@ -157,15 +158,8 @@ class TestSevereStaysInTriage(unittest.TestCase):
         blocking = review_consolidation.unresolved_blocking(data, BLOCKING)
         self.assertEqual([f["file"] for f in blocking], ["db.py"])
 
-    def test_severe_reaches_the_fix_brief_once_accepted(self):
-        data = build([by_file("db.py")])
-        review_consolidation.set_triage(data, "F1", "accepted")
-        brief = review_consolidation.render_fix_brief(data)
-        self.assertIn("db.py:40", brief)
-        self.assertIn("- Category: pre-existing", brief)
-
     def test_markdown_shows_the_category(self):
-        text = review_consolidation.render_consolidation(build([by_file("db.py")]))
+        text = review_render.render_consolidation(build([by_file("db.py")]))
         self.assertIn("### F1 [CRITICAL] pre-existing", text)
         self.assertNotIn("## Pre-existing, not triaged", text)
 
@@ -185,7 +179,7 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["triage"], "accepted")
         self.assertEqual(entry["triage_note"], "noted")
         self.assertIn("triage_set_at", entry)
-        self.assertEqual(review_consolidation.accepted_findings(data), [entry])
+        self.assertEqual(accepted_findings(data), [entry])
 
     def test_untriaged_is_kept(self):
         data = build([by_file("util.py")], last=self.last_with("needs-investigation"))
@@ -227,13 +221,13 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["problem"], longer["problem"])
         self.assertEqual(entry["triage"], "accepted")
         self.assertEqual(entry["triage_note"], "noted")
-        self.assertIn("util.py:7", review_consolidation.render_fix_brief(data))
+        self.assertEqual(accepted_findings(data), [entry])
 
     def test_new_words_at_the_same_place(self):
         """A reviewer seldom repeats its words: the same file and nearby lines keep it in triage.
 
         Kept, but undecided: standing near an accepted finding does not make
-        it that finding, so it never reaches the fix brief untriaged.
+        it that finding, so it never reaches the fixer untriaged.
         """
         reworded = dict(by_file("util.py"), line="9", problem=REWORDED)
         data = build([reworded], last=self.last_with("accepted"), scope="fix")
@@ -242,8 +236,7 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["triage"], "needs-triage")
         self.assertEqual(entry.get("triage_note", ""), "")
         self.assertNotIn("triage_set_at", entry)
-        self.assertEqual(review_consolidation.accepted_findings(data), [])
-        self.assertNotIn(REWORDED, review_consolidation.render_fix_brief(data))
+        self.assertEqual(accepted_findings(data), [])
 
     def test_duplicate_nearby_does_not_hide_a_new_report(self):
         reworded = dict(by_file("util.py"), line="9", problem=REWORDED)
@@ -348,6 +341,21 @@ class TestSeverityForms(unittest.TestCase):
         self.assertEqual(entry["triage"], "rejected")
         self.assertEqual(entry["triage_note"], "by design")
         self.assertEqual(review_consolidation.unresolved_blocking(data, BLOCKING), [])
+
+
+class TestFindingKey(unittest.TestCase):
+    def test_two_findings_of_one_file_in_japanese_are_not_one(self):
+        """The triage of one must not be carried over to the other."""
+        key = review_consolidation.finding_key
+        for left, right in (("表示する語が違う", "認証を確かめずに権限を渡す"), ("!!", "??")):
+            with self.subTest(left=left):
+                found = [key({"file": "src/app.py", "problem": text}) for text in (left, right)]
+                self.assertNotEqual(*found)
+                self.assertNotIn("src/app.py|", found)
+
+    def test_the_key_of_ascii_text_keeps_its_form(self):
+        found = review_consolidation.finding_key({"file": "a.py", "problem": "The `foo_bar` call fails."})
+        self.assertEqual(found, "a.py|the foo bar call fails")
 
 
 class TestMixedAtOneLocation(unittest.TestCase):
@@ -613,7 +621,7 @@ class TestOpenMatchInteractions(unittest.TestCase):
         self.assertEqual(data["counts"]["reviewers_ok"], 2)
         self.assertEqual(data["counts"]["reviewers_total"], 2)
         self.assertEqual(len(data["pre_existing"]), 2)
-        text = review_consolidation.render_consolidation(data)
+        text = review_render.render_consolidation(data)
         self.assertIn("ok [None] r1 / None / unknown model -- 2 finding(s)", text)
 
 
@@ -627,12 +635,9 @@ class TestNotTriageMaterial(unittest.TestCase):
         self.assertEqual(
             review_consolidation.findings_signature(data), review_consolidation.NO_FINDINGS_SIGNATURE
         )
-        brief = review_consolidation.render_fix_brief(data)
-        self.assertIn("Nothing to fix", brief)
-        self.assertNotIn("util.py", brief)
+        self.assertEqual(accepted_findings(data), [])
 
     def test_a_p_id_cannot_be_triaged(self):
-        """What `review triage P1` was refused by, from its TestCli, which left with 1.x (#461)."""
         data = build(parsed())
         before = [dict(entry) for entry in data["pre_existing"]]
         with self.assertRaises(review_consolidation.ReviewError) as raised:
@@ -657,7 +662,7 @@ class TestOnlyPreExistingRoundIsClean(unittest.TestCase):
                 data = build(mild_pre_existing(), scope=scope)
                 self.assertEqual(data["findings"], [])
                 self.assertEqual(review_consolidation.unresolved_blocking(data, BLOCKING), [])
-                self.assertEqual(review_consolidation.accepted_findings(data), [])
+                self.assertEqual(accepted_findings(data), [])
                 self.assertEqual(
                     review_consolidation.findings_signature(data), review_consolidation.NO_FINDINGS_SIGNATURE
                 )
@@ -665,7 +670,7 @@ class TestOnlyPreExistingRoundIsClean(unittest.TestCase):
 
 class TestMarkdownSection(unittest.TestCase):
     def test_markdown_section(self):
-        text = review_consolidation.render_consolidation(build(parsed()))
+        text = review_render.render_consolidation(build(parsed()))
         self.assertIn("## Pre-existing, not triaged", text)
         self.assertIn("- Pre-existing (not triaged): 2", text)
         self.assertIn("### P1 [MEDIUM]", text)
@@ -677,7 +682,7 @@ class TestMarkdownSection(unittest.TestCase):
         self.assertNotIn("Triage:", section)
 
     def test_absent_when_empty(self):
-        text = review_consolidation.render_consolidation(build([parsed()[0]]))
+        text = review_render.render_consolidation(build([parsed()[0]]))
         self.assertNotIn("Pre-existing", text)
 
     def test_report_without_the_key_renders_unchanged(self):
@@ -685,8 +690,8 @@ class TestMarkdownSection(unittest.TestCase):
         old = dict(data)
         del old["pre_existing"]
         self.assertEqual(
-            review_consolidation.render_consolidation(old),
-            review_consolidation.render_consolidation(data),
+            review_render.render_consolidation(old),
+            review_render.render_consolidation(data),
         )
 
 

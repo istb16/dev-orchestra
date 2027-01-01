@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 import unittest
 from types import ModuleType
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeVar
 from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,13 +42,6 @@ if "orchestra.providers" in sys.modules:
 ENV_KEYS = (
     "DEV_ORCHESTRA2_HOME",
     "DEV_ORCHESTRA2_CONFIG",
-    # 1.x's; 2.0 never reads them, and a test that sets them is restored.
-    "DEV_ORCHESTRA_HOME",
-    "DEV_ORCHESTRA_CONFIG",
-    "DEV_ORCHESTRA_WORKFLOW",
-    "DEV_ORCHESTRA_SESSION",
-    "DEV_ORCHESTRA_NO_USER_PROVIDERS",
-    "DEV_ORCHESTRA_DELEGATED",
     "DEV_ORCHESTRA2_WORKFLOW",
     "DEV_ORCHESTRA2_SESSION",
     "CLAUDE_CODE_SESSION_ID",
@@ -59,7 +52,6 @@ ENV_KEYS = (
     "DEV_ORCHESTRA2_MOCK_DELAY",
     "DEV_ORCHESTRA2_MOCK_SUSPENDED",
     "DEV_ORCHESTRA2_MOCK_SESSION",
-    "DEV_ORCHESTRA2_MOCK_RESUME",
     "DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS",
     "DEV_ORCHESTRA2_MOCK_COST_USD",
     "DEV_ORCHESTRA2_MOCK_TRACE",
@@ -73,7 +65,6 @@ ENV_KEYS = (
     # What says nobody is watching: a suite run in CI would otherwise differ
     # from one run by hand.
     "DEV_ORCHESTRA2_UNATTENDED",
-    "DEV_ORCHESTRA_UNATTENDED",
     "CI",
     "CLAUDE_CONFIG_DIR",
     "XDG_CONFIG_HOME",
@@ -87,6 +78,11 @@ ENV_KEYS = (
 os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(
     tempfile.gettempdir(), "devorchestra-test-no-claude-%d" % os.getpid()
 )
+
+# Likewise the user's configuration directory: 1.x's global file is looked for
+# there, whatever DEV_ORCHESTRA2_HOME says.
+NO_USER_CONFIG = os.path.join(tempfile.gettempdir(), "devorchestra-test-no-config-%d" % os.getpid())
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = NO_USER_CONFIG
 
 #: Once the switch that hid the provider CLIs, as CI has none installed. They
 #: are hidden whether it is set or not now; it is still accepted so an old
@@ -162,39 +158,10 @@ cli_guard = _load_cli_guard()
 if CLI_GUARD_DIR not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [CLI_GUARD_DIR, os.environ.get("PYTHONPATH")]))
 
-#: The 1.x package, which no test may import: it stays on `1.x`.
-BLOCKED_PACKAGE = "orchestrator"
 
-
-def _own_cli_guard() -> ModuleType:
-    """This checkout's guard, even when another checkout's was loaded first."""
-    if hasattr(cli_guard, "install_import_blocker") and hasattr(cli_guard, "blocker_bootstrap"):
-        return cli_guard
-    spec = importlib.util.spec_from_file_location(
-        "dev_orchestra_cli_guard_own", os.path.join(CLI_GUARD_DIR, "sitecustomize.py")
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load %s" % CLI_GUARD_DIR)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def install_import_blocker() -> None:
-    """Refuse ``import orchestrator`` in this process, whichever guard was loaded.
-
-    The guard installs it too, as this checkout's sitecustomize; another
-    checkout's guard, first on PYTHONPATH, may be one without it.
-    """
-    _own_cli_guard().install_import_blocker()
-
-
-install_import_blocker()
-
-
-def blocker_bootstrap() -> str:
-    """Source for ``python -I -c``: the blocker, and ``scripts/`` first on ``sys.path``."""
-    return _own_cli_guard().blocker_bootstrap(SCRIPTS_DIR)
+def scripts_bootstrap() -> str:
+    """Source for ``python -I -c``, which reads no ``PYTHONPATH``: ``scripts/`` first on ``sys.path``."""
+    return "import sys\nsys.path.insert(0, %r)\n" % SCRIPTS_DIR
 
 
 def refused_cli_launches() -> List[List[str]]:
@@ -277,21 +244,6 @@ CLAUDE_HELP_TOOLS = """\
                                         "Bash,Edit,Read").
 """
 
-CLAUDE_HELP_FORK = """\
-  --fork-session                        When resuming, create a new session ID
-                                        instead of reusing the original (use
-                                        with --resume or --continue)
-"""
-
-CLAUDE_HELP_RESUME_ONLY = """\
-  -r, --resume [value]                  Resume a conversation by session ID, or
-                                        open interactive picker with optional
-                                        search term
-"""
-
-#: The two lines a resumed run needs, verbatim from 2.1.283.
-CLAUDE_HELP_RESUME = CLAUDE_HELP_FORK + CLAUDE_HELP_RESUME_ONLY
-
 #: The wording 2.1.283 prints; the line breaks follow the other options.
 CLAUDE_HELP_PARTIAL_MESSAGES = """\
   --include-partial-messages            Include partial message chunks as they
@@ -299,8 +251,8 @@ CLAUDE_HELP_PARTIAL_MESSAGES = """\
                                         --output-format=stream-json)
 """
 
-#: A CLI that advertises read-only runs and nothing about resuming.
-CLAUDE_HELP_NO_RESUME = (
+#: A CLI that advertises everything read-only runs need.
+CLAUDE_HELP = (
     CLAUDE_HELP_BEFORE_READ_ONLY
     + CLAUDE_HELP_PARTIAL_MESSAGES
     + CLAUDE_HELP_RESTRICTED
@@ -308,18 +260,12 @@ CLAUDE_HELP_NO_RESUME = (
     + CLAUDE_HELP_TOOLS
 )
 
-#: A CLI that advertises everything read-only and resumed runs need.
-CLAUDE_HELP = CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_RESUME
-
-#: The same CLI without ``--fork-session``.
-CLAUDE_HELP_NO_FORK = CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_RESUME_ONLY
-
 #: The same CLI without ``--tools``: ``--tools`` still appears, inside the
 #: ``--restricted`` description, which must not count as the option.
 CLAUDE_HELP_OLD = CLAUDE_HELP_BEFORE_READ_ONLY + CLAUDE_HELP_RESTRICTED + CLAUDE_HELP_STRICT_MCP
 
-#: The minimal user adapter the 1.x references/providers.md showed, with the
-#: package renamed; the contract test runs this one.
+#: A minimal user adapter, with the package renamed; the contract test runs
+#: this one.
 USER_ADAPTER_SOURCE = '''\
 """Adapter for the ``mycli`` CLI. Verified against mycli 1.2.0."""
 
@@ -360,6 +306,7 @@ class MyCliProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,  # what the run is launched as; every adapter takes it
     ) -> List[str]:
         # The prompt arrives on stdin; plan and review must be read-only.
         command = [self.executable, "run", "--cwd", cwd]
@@ -410,6 +357,9 @@ class IsolatedCase(unittest.TestCase):
         for key in ENV_KEYS:
             os.environ.pop(key, None)
         os.environ["DEV_ORCHESTRA2_HOME"] = self.config_home
+        # Where 1.x's global file would be: named, not created.
+        self.user_config = os.path.join(self.tmp, "user-config")
+        os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = self.user_config
         # Claude Code's user settings: named, not created, so the hooks are
         # installed only where a test makes the directory first.
         self.claude_dir = os.path.join(self.tmp, "claude")
@@ -495,6 +445,15 @@ class IsolatedCase(unittest.TestCase):
             handle.write(content)
         return path
 
+    def dir_link(self, link: str, target: str) -> None:
+        """Link the directory ``target`` at ``link`` until the test ends; skip the test where that fails."""
+        try:
+            make_dir_link(link, target)
+        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        # tearDown, which runs first, may already have removed it with the tree.
+        self.addCleanup(lambda: is_link(link) and remove_link(link))
+
     def write_user_provider(self, stem: str, source: str = USER_ADAPTER_SOURCE) -> str:
         """Write ``<config home>/providers/<stem>.py``; loading it is up to the test."""
         path = os.path.join(self.config_home, "providers", stem + ".py")
@@ -525,14 +484,13 @@ class IsolatedCase(unittest.TestCase):
         ``<profile>/AppData/Local/Packages/X/LocalCache/Roaming/dev-orchestra``;
         the profile and AppData stay where they are. Nothing on disk is moved.
         """
-        from orchestra import config as config_mod
         from orchestra import config_paths
 
         profile = os.path.join(self.tmp, "profile")
         roaming = os.path.join(profile, "AppData", "Roaming")
-        home = os.path.join(roaming, config_mod.APP_DIR_NAME)
+        home = os.path.join(roaming, config_paths.APP_DIR_NAME)
         packages = os.path.join(profile, "AppData", "Local", "Packages", "X", "LocalCache")
-        real = os.path.join(packages, "Roaming", config_mod.APP_DIR_NAME)
+        real = os.path.join(packages, "Roaming", config_paths.APP_DIR_NAME)
         os.makedirs(home, exist_ok=True)
         self.set_env("HOME", profile)
         self.set_env("USERPROFILE", profile)
@@ -635,7 +593,36 @@ def mock_writing():
         yield
 
 
-#: The fake writer's adapter and CLI (T2 plan, 4d): ``fakewriter_cleared`` installs it.
+class ConfigTextCase(IsolatedCase):
+    """The configuration files, each written as the text below its ``version:`` line."""
+
+    def write_global(self, text: str) -> None:
+        from orchestra import config as config_mod
+
+        path = config_mod.global_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("version: 2\n" + text)
+
+    def write_project(self, text: str) -> None:
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
+
+
+@contextlib.contextmanager
+def journaled() -> Iterator[None]:
+    """The writes of a fixture that stands for a CLI command, journaled as the CLI's are."""
+    from orchestra import records
+    from orchestra import workspace as ws
+
+    previous = ws.write_hook()
+    records.install()
+    try:
+        yield
+    finally:
+        ws.set_write_hook(previous)
+
+
+#: The fake writer's adapter and CLI: ``fakewriter_cleared`` installs it.
 FAKEWRITER = "fakewriter"
 
 
@@ -888,54 +875,6 @@ def read_file(path):
         return handle.read()
 
 
-class _Completed:
-    def __init__(self, stdout="", returncode=0):
-        self.stdout = stdout
-        self.stderr = ""
-        self.returncode = returncode
-
-
-def pretend_claude_is_installed(case, help_text: Optional[str] = CLAUDE_HELP):
-    """The claude adapter answering from fixtures: installed, 2.1.283, and
-    ``--help`` reading as ``help_text`` (None: it cannot be read)."""
-    from orchestra.providers.claude import ClaudeProvider
-
-    def capture(self, command, timeout=30):
-        return None if help_text is None else _Completed(help_text)
-
-    for name, value in (
-        ("which", lambda self: "claude"),
-        ("version", lambda self: ("2.1.283 (Claude Code)", None)),
-        ("_capture", capture),
-    ):
-        case.addCleanup(setattr, ClaudeProvider, name, getattr(ClaudeProvider, name))
-        setattr(ClaudeProvider, name, value)
-
-
-UNLISTED_CLAUDE = "1.0.0 (Claude Code)"
-
-
-def pretend_claude_version(case, version):
-    from orchestra.providers.claude import ClaudeProvider
-
-    case.addCleanup(setattr, ClaudeProvider, "version", ClaudeProvider.version)
-    ClaudeProvider.version = lambda self: (version, None)
-
-
-def record_resume_pass(root, version=UNLISTED_CLAUDE, mechanism=None):
-    from orchestra import verified
-    from orchestra.providers.claude import READ_ONLY_MECHANISM
-
-    verified.record_pass(
-        "claude",
-        version,
-        READ_ONLY_MECHANISM if mechanism is None else mechanism,
-        list(verified.REQUIRED_RESUME_CHECKS),
-        "sonnet",
-        root,
-    )
-
-
 def spend_the_runtime_budget(workspace, limit=None):
     """Put the runtime budget at its limit without running anything for hours.
 
@@ -977,6 +916,13 @@ def usage_dict(**fields: Any) -> Dict[str, Any]:
 def fixture_path(kind: str, name: str) -> str:
     """Where ``tests/fixtures/<kind>/<name>`` is."""
     return os.path.join(FIXTURES_DIR, kind, name)
+
+
+def sink_lines(path: str) -> List[str]:
+    """The tool lines an ``activity.Sink`` wrote to ``path``; none when it wrote no file."""
+    from orchestra import activity
+
+    return [line["line"] for line in (activity.read(path) or {"lines": []})["lines"]]
 
 
 def fixture_text(kind: str, name: str) -> str:

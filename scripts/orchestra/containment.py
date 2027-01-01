@@ -1,4 +1,4 @@
-"""Whether an accepted change is in a commit, though other work changed the same files since (T7).
+"""Whether an accepted change is in a commit, though other work changed the same files since.
 
 ``metrics.carrier`` finds the accepted *content*: every path the change
 touched, byte for byte. Two tasks that edit one file defeat it, since no
@@ -22,7 +22,6 @@ so a deleted worktree does not matter.
 
 from __future__ import annotations
 
-import os
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
@@ -52,7 +51,10 @@ def _no_merge_drivers(root: str) -> Optional[Dict[str, str]]:
     code, out, _ = ws.git_bytes(["config", "-z", "--name-only", "--get-regexp", pattern], root)
     if code not in (0, 1):  # 1 is git's "none found"
         return None
-    keys = {os.fsdecode(key) for key in out.split(b"\0") if key}
+    found = [key for key in out.split(b"\0") if key]
+    if any(map(ws.misnamed, found)):
+        return None  # a driver that cannot be named cannot be replaced
+    keys = set(map(ws.decode_name, found))
     pairs = [("merge.renormalize", "false"), *((key, "exit 1") for key in sorted(keys))]
     return worktrees.config_env(pairs)
 

@@ -1,19 +1,21 @@
 """The 2.0 commands through the entry: exits, refusals and the human gate.
 
-P9 (exits 0, 1 and 4, and a stage's 3 or 6 carried through ``jobs wait``),
-T2-N1 (``design approve`` is the human's: no note, a multi-line note, a role
-environment, a live run; and only its handler records an approval), the
-design half of T2-N13 (each refusal runs no seat and leaves ``state.json``
-byte-identical), T2-N14 (``triage --design``), T2-N15 (the design round cap
-exits 3) and T2-N17 (``start``'s refusals).
+Exits 0, 1 and 4, and a stage's 3 or 6 carried through ``jobs wait``; that
+``design approve`` is the human's (no note, a multi-line note, a role
+environment, a live run; and only its handler records an approval); that each
+refusal of the design half runs no seat and leaves ``state.json``
+byte-identical; ``triage --design``; the design round cap's exit 3; and
+``start``'s refusals.
 """
 
 from __future__ import annotations
 
+import argparse
 import ast
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -23,8 +25,8 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import approval as approval_mod
+from orchestra import commands, config_paths, execution_tree, home_state, push_guard
 from orchestra import config as config_mod
-from orchestra import config_paths, execution_tree, home_state, push_guard
 from orchestra import jobs as jobs_mod
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
@@ -99,7 +101,7 @@ class DesignCase(CliCase):
         return ws.read_json(self.workspace().design_review().consolidated_json_path, {}) or {}
 
     def assert_approval(self, reviewed: bool, unreviewed: Optional[str]) -> Dict[str, Any]:
-        """F5: ``last_revision_reviewed`` and ``unreviewed_round`` in the record and its event; the pin."""
+        """``last_revision_reviewed`` and ``unreviewed_round`` in the record and its event; the pin."""
         state = self.workspace().read_state()
         entry = state[approval_mod.STAGE]
         event = [e for e in state["events"] if e.get("stage") == approval_mod.STAGE][-1]
@@ -113,8 +115,6 @@ class DesignCase(CliCase):
 
 
 class TestExits(DesignCase):
-    """P9."""
-
     def test_0_and_1(self):
         self.start()
         self.assertEqual(run_cli("questions", "ask")[0], 0)
@@ -186,7 +186,7 @@ class TestExits(DesignCase):
         self.assertIn("no workflow", err)
 
     def test_the_options_of_a_command_survive_its_action(self):
-        """F3: an action's parser does not write its defaults over its command's options."""
+        """An action's parser does not write its defaults over its command's options."""
         self.reviewed()
         self.accept_all()
         for argv in (
@@ -214,13 +214,12 @@ class TestExits(DesignCase):
         self.assertEqual(code, 0, err)
 
     def test_detach_before_the_action_is_refused(self):
-        """F28."""
         self.start()
         err = self.refused_untouched(2, "design", "--detach", "review")
         self.assertIn("--detach goes after `design review`", err)
 
     def test_jobs_wait_cursor_errors_and_the_next_line(self):
-        """F28: ``--since`` that cannot be told apart, or names a job not waited for; the "next:" line."""
+        """``--since`` that cannot be told apart, or names a job not waited for; the "next:" line."""
         first = self.job(id="design-1", status="running", pid=os.getpid())
         second = self.job(id="design-2", status="running", pid=os.getpid())
         code, _, err = run_cli("jobs", "wait", first, second, "--since", "3", "--timeout", "0")
@@ -234,7 +233,7 @@ class TestExits(DesignCase):
         self.assertIn("next: jobs wait %s %s" % (first, second), out)
 
     def test_a_job_output_outside_the_jobs_directory_is_not_read(self):
-        """F10: ``output_file`` comes from a file a role can write; only the job's own is read."""
+        """``output_file`` comes from a file a role can write; only the job's own is read."""
         secret = os.path.join(self.tmp, "secret.txt")
         with open(secret, "w", encoding="utf-8") as handle:
             handle.write("TOKEN=hunter2\n")
@@ -256,7 +255,7 @@ class TestExits(DesignCase):
 
 
 class TestTheHumanGate(DesignCase):
-    """T2-N1: what ``design approve`` refuses before it reads anything else."""
+    """What ``design approve`` refuses before it reads anything else."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -301,8 +300,8 @@ class TestTheHumanGate(DesignCase):
 
 
 class TestOnlyTheHandlerRecordsAnApproval(unittest.TestCase):
-    """T2-N1, statically: ``approval.record`` is called from ``stages_design``'s two approvals alone: the
-    human's ``design_approve``, and ``design_delegate`` (T8)."""
+    """Statically: ``approval.record`` is called from the two approvals alone: the human's
+    ``design_approve``, and ``design_delegate``."""
 
     def callers(self) -> Set[Tuple[str, str]]:
         found: Set[Tuple[str, str]] = set()
@@ -341,12 +340,12 @@ class TestOnlyTheHandlerRecordsAnApproval(unittest.TestCase):
 
     def test_approval_record_has_two_callers(self):
         self.assertEqual(
-            self.callers(), {("stages_design", "design_approve"), ("stages_design", "design_delegate")}
+            self.callers(), {("stages_design", "design_approve"), ("stages_delegate", "design_delegate")}
         )
 
 
 class TestDesignRefusals(DesignCase):
-    """T2-N13, the design half: each refusal runs no seat and leaves ``state.json`` as it was."""
+    """The design half: each refusal runs no seat and leaves ``state.json`` as it was."""
 
     def test_questions_record_with_a_malformed_block(self):
         self.start()
@@ -380,7 +379,7 @@ class TestDesignRefusals(DesignCase):
         self.revised()
         code, out, err = run_cli("design", "approve", "--note", NOTE)
         self.assertEqual(code, 0, out + err)
-        # F5: the capped revision went unreviewed, but no round of it ran to the end unreviewed.
+        # The capped revision went unreviewed, but no round of it ran to the end unreviewed.
         self.assert_approval(reviewed=False, unreviewed=None)
         self.assertIn("last_revision_reviewed: false", err)
         self.assertNotIn("no design findings at all", err)
@@ -402,8 +401,6 @@ class TestDesignRefusals(DesignCase):
 
 
 class TestTriageDesign(DesignCase):
-    """T2-N14."""
-
     def test_the_refused_rows(self):
         ids = self.reviewed()
         rows = (
@@ -419,8 +416,6 @@ class TestTriageDesign(DesignCase):
 
 
 class TestTheDesignRoundCap(DesignCase):
-    """T2-N15."""
-
     def test_the_cap_exits_3(self):
         self.configure(review={"design": {"max_iterations": 1}})
         self.reviewed()
@@ -429,7 +424,7 @@ class TestTheDesignRoundCap(DesignCase):
         self.assertIn("round cap", err)
 
     def test_a_revision_answering_only_a_low_finding_is_approved_after_the_cap(self):
-        """F7: the last round had nothing blocking; its one revision still reaches an approval."""
+        """The last round had nothing blocking; its one revision still reaches an approval."""
         self.configure(review={"design": {"max_iterations": 1}})
         self.reply("design_reviewer", FINDING.replace("Severity: high", "Severity: low"))
         self.reviewed()
@@ -440,7 +435,7 @@ class TestTheDesignRoundCap(DesignCase):
         self.assertIs(self.workspace().read_state()[approval_mod.STAGE]["last_revision_reviewed"], False)
 
     def repaired_after_the_cap(self, severity: str) -> None:
-        """F6: the capped revision's record loses its pin; ``design approve`` runs through and pins anew."""
+        """The capped revision's record loses its pin; ``design approve`` runs through and pins anew."""
         self.configure(review={"design": {"max_iterations": 1}})
         self.reply("design_reviewer", FINDING.replace("Severity: high", "Severity: %s" % severity))
         self.reviewed()
@@ -464,7 +459,7 @@ class TestTheDesignRoundCap(DesignCase):
 
 
 class TestARoundNoSeatReviewed(DesignCase):
-    """F1 and F14: every seat failed -- a retry on the same plan, or an approval said to be unreviewed."""
+    """Every seat failed -- a retry on the same plan, or an approval said to be unreviewed."""
 
     def failed_round(self) -> None:
         self.start()
@@ -496,15 +491,15 @@ class TestARoundNoSeatReviewed(DesignCase):
         entry = self.workspace().read_state()[approval_mod.STAGE]
         self.assertEqual(entry["design_round"], approval_mod.design_round(self.workspace()))
         self.assertEqual(entry["open_findings"], [])
-        # F6: the pinned record says no panel saw the plan, not that the last revision was reviewed.
-        # F7: and which round went unreviewed, by its id, as the report's own key holds it.
+        # The pinned record says no panel saw the plan, not that the last revision was reviewed.
+        # And which round went unreviewed, by its id, as the report's own key holds it.
         unreviewed = approval_mod.unreviewed_round(self.design_data())
         self.assertTrue(unreviewed)
         self.assertEqual(entry["design_round"], unreviewed)
         self.assert_approval(reviewed=False, unreviewed=unreviewed)
 
     def test_a_second_review_while_a_retry_runs_is_refused(self):
-        """F3: the meta names the retry's round while the report is still the failed one's."""
+        """The meta names the retry's round while the report is still the failed one's."""
         self.failed_round()
         meta_path = self.workspace().design_review().snapshot_meta_path
         ws.write_json(meta_path, dict(ws.read_json(meta_path, {}), round_id="a-retry-still-running"))
@@ -517,7 +512,7 @@ class TestARoundNoSeatReviewed(DesignCase):
         self.assertIn("no report yet", err)
 
     def test_a_retry_that_died_runs_again(self):
-        """F2: a retry whose reviewers raised wrote its meta and no report; it does not block the plan."""
+        """A retry whose reviewers raised wrote its meta and no report; it does not block the plan."""
         from orchestra import review as review_mod
         from orchestra import stage_runner
 
@@ -535,7 +530,7 @@ class TestARoundNoSeatReviewed(DesignCase):
         self.assertTrue(self.finding_ids())
 
     def test_a_round_with_one_seat_ok_and_one_failed_is_a_review(self):
-        """F5: a partly failed round that one seat reviewed: approved as reviewed, not as unreviewed."""
+        """A partly failed round that one seat reviewed: approved as reviewed, not as unreviewed."""
         self.reviewed()
         self.accept_all()
         data = self.design_data()
@@ -548,7 +543,7 @@ class TestARoundNoSeatReviewed(DesignCase):
 
 
 class TestTheRoundTheHandlerRecords(DesignCase):
-    """F5 and F15: the handler freezes and counts what ``stage_gate.design_round`` read, with no lineage."""
+    """The handler freezes and counts what ``stage_gate.design_round`` read, with no lineage."""
 
     def test_one_read_for_the_digest_and_the_iteration_and_no_git_lineage(self):
         from orchestra import review as review_mod
@@ -573,7 +568,7 @@ class TestTheRoundTheHandlerRecords(DesignCase):
         self.assertEqual(meta["sha256"], digest)
 
     def test_the_handler_runs_the_round_the_gate_checked(self):
-        """F4: a plan changed between the gate and the handler is not what gets frozen and reviewed."""
+        """A plan changed between the gate and the handler is not what gets frozen and reviewed."""
         from orchestra import review as review_mod
         from orchestra import stage_gate
 
@@ -604,7 +599,7 @@ class TestTheRoundTheHandlerRecords(DesignCase):
 
 
 class TestTheApprovalRecord(DesignCase):
-    """F14 and F8: what ``design approve`` records, over which round, and in which order."""
+    """What ``design approve`` records, over which round, and in which order."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -619,7 +614,7 @@ class TestTheApprovalRecord(DesignCase):
         self.assertIn("has no report yet", err)
 
     def test_a_reviewed_round_is_recorded_as_reviewed(self):
-        """F5: the plain case -- the panel saw this plan, and its round ran with a review."""
+        """The plain case -- the panel saw this plan, and its round ran with a review."""
         self.ok("design", "approve", "--note", NOTE)
         self.assert_approval(reviewed=True, unreviewed=None)
 
@@ -630,7 +625,7 @@ class TestTheApprovalRecord(DesignCase):
         self.assertIn("not in the 2.0 home", self.refused_untouched(2, "design"))
 
     def test_an_approval_with_open_blocking_findings_is_repaired_by_approving_again(self):
-        """F6: not capped, a blocking finding still open (accepted): the rewrite runs to the end and pins."""
+        """Not capped, a blocking finding still open (accepted): the rewrite runs to the end and pins."""
         self.ok("design", "approve", "--note", NOTE)
         entry = self.workspace().read_state()[approval_mod.STAGE]
         self.assertTrue(entry["open_findings"])
@@ -679,7 +674,7 @@ class TestTheApprovalRecord(DesignCase):
 
 
 class TestQuestionsCommands(DesignCase):
-    """F13: ``questions answer``, ``record`` and ``show`` through the CLI."""
+    """``questions answer``, ``record`` and ``show`` through the CLI."""
 
     TWO = (
         QUESTION
@@ -698,6 +693,15 @@ class TestQuestionsCommands(DesignCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(text)
         return run_cli("questions", "record", "--file", path, *extra)
+
+    def test_the_first_plan_waits_for_the_round_the_setting_asks_for(self):
+        for mode in (True, "grill"):
+            with self.subTest(mode=mode):
+                self.configure(design={"ask_questions": mode, "max_question_rounds": 2})
+                self.assertIn("run `questions ask` first", self.refused_untouched(2, "design"))
+        self.assertEqual(run_cli("questions", "ask")[0], 0)
+        code, out, err = run_cli("design")
+        self.assertEqual(code, 0, out + err)
 
     def test_each_refused_answer(self):
         self.assertEqual(self.record(self.TWO)[0], 6)
@@ -756,14 +760,14 @@ class TestQuestionsCommands(DesignCase):
         self.assertIn("recorded Q1", out)
 
     def test_a_stopped_workflow_exits_10_whatever_the_arguments(self):
-        """F9: the gate is asked before the arguments are."""
+        """The gate is asked before the arguments are."""
         store = home_state.open_store(self.project)
         home_state.record_stop(store, home_state.STOP_KINDS[0], self.workspace().workflow, "x")
         self.refused_untouched(10, "questions", "answer", "Q1")
 
 
 class TestStageFailures(DesignCase):
-    """F15: the failure exits of ``questions ask`` and ``design``."""
+    """The failure exits of ``questions ask`` and ``design``."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -801,7 +805,7 @@ class TestStageFailures(DesignCase):
 
 
 class TestStartRefusals(CliCase):
-    """T2-N17: each exits 2 and writes no cast."""
+    """Each exits 2 and writes no cast."""
 
     def refused(self, *words: str) -> None:
         err = self.refused_untouched(2, "start", "--request", self.request_file)
@@ -817,7 +821,7 @@ class TestStartRefusals(CliCase):
 
     def test_a_codex_implementer_with_danger_full_access(self):
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
-        self.configure(drop=("implementer",), implementer=loose)
+        self.configure({"implementer": loose})
         self.refused("options.sandbox 'danger-full-access' is refused for a writing role")
 
     def test_no_reviewer(self):
@@ -825,7 +829,6 @@ class TestStartRefusals(CliCase):
         self.refused("cannot be resolved")
 
     def test_a_request_file_that_is_not_there(self):
-        """F27."""
         for missing in (os.path.join(self.tmp, "missing.md"), self.tmp):
             with self.subTest(missing=missing):
                 err = self.refused_untouched(2, "start", "--request", missing)
@@ -834,7 +837,7 @@ class TestStartRefusals(CliCase):
 
 
 class TestStart(CliCase):
-    """F27: the request from stdin, and what ``start --json`` prints."""
+    """The request from stdin, and what ``start --json`` prints."""
 
     def test_the_request_from_stdin_as_json(self):
         with mock.patch.object(sys, "stdin", io.StringIO(self.REQUEST)):
@@ -857,7 +860,7 @@ class TestStart(CliCase):
                 "replaced",
             },
         )
-        # T4: every seat is on mock, so mock is the only vendor and no seat was replaced.
+        # Every seat is on mock, so mock is the only vendor and no seat was replaced.
         self.assertEqual((data["fallback_allow"], data["replaced"]), (["mock"], []))
         self.assertEqual(data["task"]["task"], "workflow:" + self.workspace().workflow)
         self.assertEqual(data["workflow"], self.workspace().workflow)
@@ -868,6 +871,82 @@ class TestStart(CliCase):
         )
         with open(os.path.join(self.workspace().execution_dir, "request.md"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), self.REQUEST)
+
+
+# --------------------------------------------------------------------------- what the messages name
+
+#: Programs a message may name between backticks besides this tool.
+OTHER_PROGRAMS = ("codex", "agy")
+
+
+def _literals(path: str) -> List[Tuple[int, str]]:
+    """Every string literal of a module that is no docstring, with its line."""
+    with open(path, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    bare = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return [
+        (node.lineno, node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in bare
+    ]
+
+
+def unknown_command(span: str) -> str:
+    """Why ``span``, the text between two backticks, is a command 2.0 lacks; "" when it is not.
+
+    Judged only when it reads as a command: two words or more, the first in
+    lower case. One word alone may be a key or a file.
+    """
+    words = re.sub(r"^(%s|dev-orchestra2) ", "", span).split()
+    if len(words) < 2 or not re.fullmatch(r"[a-z][a-z-]*", words[0]) or words[0] in OTHER_PROGRAMS:
+        return ""
+    parser: argparse.ArgumentParser = commands.build_parser()
+    for place, word in enumerate(words):
+        subs = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+        if word.startswith("--"):
+            if word.partition("=")[0] not in parser._option_string_actions:
+                return "no option %s" % word
+        elif subs and word in subs[0].choices:
+            parser = subs[0].choices[word]
+        elif subs and re.fullmatch(r"[a-z][a-z-]*", word) and not words[place - 1].startswith("--"):
+            return "no command %s" % word
+    return ""
+
+
+class TestCommandsNamedInMessages(unittest.TestCase):
+    """A message that names a command between backticks names one the parser has."""
+
+    def test_every_named_command_exists(self):
+        wrong = []
+        for directory, _, names in os.walk(PACKAGE_DIR):
+            for name in sorted(names):
+                if name.endswith(".py"):
+                    path = os.path.join(directory, name)
+                    for line, text in _literals(path):
+                        for span in re.findall(r"`([^`\n]+)`", text):
+                            why = unknown_command(span)
+                            if why:
+                                where = os.path.relpath(path, PACKAGE_DIR)
+                                wrong.append("%s:%d `%s`: %s" % (where, line, span, why))
+        self.assertEqual(wrong, [])
+
+    def test_what_it_catches(self):
+        for span in (
+            "review triage <id>",
+            "units merge",
+            "%s design questions answer",
+            "design approve --force",
+        ):
+            with self.subTest(span=span):
+                self.assertNotEqual(unknown_command(span), "")
+        for span in (
+            "triage <ID> --status duplicate",
+            "jobs cancel %s",
+            "%s questions answer",
+            "codex login",
+        ):
+            with self.subTest(span=span):
+                self.assertEqual(unknown_command(span), "")
 
 
 if __name__ == "__main__":

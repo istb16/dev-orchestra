@@ -187,15 +187,14 @@ class TestAtomicWrites(ReaderCase):
         self.assertEqual(self.temp_files(), [])
 
     def test_a_rename_refused_every_time_writes_in_place(self):
-        """The last resort reads the temporary file back in text mode, so a
-        CRLF in the text comes out as LF there and only there."""
+        """The last resort writes what the rename would have: a CRLF in the text stays one."""
         path = os.path.join(self.project, "out.txt")
         ws.write_text(path, "old")
         calls = self.patch_replace(None)
         ws.write_text(path, "a\r\nb")
         self.assertEqual(len(calls), 25)
         with open(path, "rb") as handle:
-            self.assertEqual(handle.read(), b"a\nb")
+            self.assertEqual(handle.read(), b"a\r\nb")
         self.assertEqual(self.temp_files(), [])
 
     def test_a_failed_write_in_place_raises_the_rename_error(self):
@@ -538,7 +537,7 @@ class TestSharedOpenErrors(ReaderCase):
 
         kernel32 = mock.MagicMock()
         kernel32.CreateFileW.side_effect = create_file
-        self.enterContext(mock.patch.object(atomic_file, "_kernel32", return_value=kernel32))
+        self.enterContext(mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32))
 
     def test_access_denied_on_a_file_is_refused_and_retried(self):
         """Error 5 means a directory only when the path is one; on a file it
@@ -691,6 +690,24 @@ class TestFileLock(IsolatedCase):
                 raise RuntimeError("boom")
         with ws.file_lock(path, timeout=0.2) as again:
             self.assertTrue(again.acquired)
+
+    def test_a_lock_file_whose_age_cannot_be_read_is_waited_for(self):
+        """One that is there but cannot be looked at is contention, not a free lock."""
+        path = os.path.join(self.project, "state.json")
+        with open(path + ".lock", "w", encoding="utf-8") as handle:
+            handle.write("99999")
+        with mock.patch.object(ws.os, "lstat", side_effect=PermissionError("denied")):
+            with ws.file_lock(path, timeout=0.2) as lock:
+                self.assertFalse(lock.acquired)
+
+    def test_a_link_that_leads_nowhere_is_waited_for_until_it_is_stale(self):
+        path = os.path.join(self.project, "state.json")
+        try:
+            os.symlink(os.path.join(self.project, "absent"), path + ".lock")
+        except (OSError, NotImplementedError):
+            self.skipTest("no symbolic links here")
+        with ws.file_lock(path, timeout=0.2) as lock:
+            self.assertFalse(lock.acquired)
 
     def test_a_stale_lock_is_broken_rather_than_waited_out(self):
         path = os.path.join(self.project, "state.json")

@@ -100,9 +100,6 @@ STATUS_STALE = "stale"
 STATUS_NOT_INSTALLED = "not-installed"
 STATUS_UNREADABLE = "unreadable"
 
-# No message names a ``hooks`` command (install, uninstall, --dry-run) until
-# the command exists: the entry refuses it today and exits 2.
-
 
 class HooksError(Exception):
     """The settings file was not changed, and why."""
@@ -430,12 +427,15 @@ def write_settings(path: str, data: Dict[str, Any], original: Optional[bytes]) -
     The original is copied byte for byte first: the rewrite normalises the
     file's formatting, and the backup is the only way back from that.
     """
+    try:
+        content = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _refusal(path, "holds text that is not valid Unicode (%s)" % exc) from None
     backup = None
     if original is not None:
         backup = atomic_file.write_target(path) + BACKUP_SUFFIX
         _atomic_write(backup, original)
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    _atomic_write(path, text.encode("utf-8"), expected=original)
+    _atomic_write(path, content, expected=original)
     return backup
 
 
@@ -721,74 +721,3 @@ def configured_reply(cwd: Optional[str]) -> Tuple[bool, Optional[str]]:
     except (config_mod.ConfigError, OSError):
         return False, None
     return True, config_mod.language_settings_of(data)["reply"]
-
-
-class Layers(NamedTuple):
-    """``language.reply`` as each file the hook reads holds it, read one by one rather than merged."""
-
-    readable: bool
-    global_tag: Optional[str] = None
-    project_tag: Optional[str] = None
-
-    def tag(self, scope: str) -> Optional[str]:
-        return self.global_tag if scope == "global" else self.project_tag
-
-    def any_tag(self) -> bool:
-        return bool(self.global_tag or self.project_tag)
-
-
-def configured_layers(cwd: Optional[str]) -> Layers:
-    """Each file's own ``language.reply``; ``readable`` is False when one does not parse."""
-    tags: List[Optional[str]] = []
-    try:
-        for path in reply_language.layer_paths(cwd or os.getcwd()):
-            data = config_mod.read_config_file(path) if path and os.path.isfile(path) else {}
-            tags.append(config_mod.language_settings_of(data)["reply"])
-    except (config_mod.ConfigError, OSError):
-        return Layers(False)
-    return Layers(True, tags[0], tags[1])
-
-
-SYNC_NOTHING = "nothing"
-SYNC_INSTALLED = "installed"
-SYNC_UNINSTALLED = "uninstalled"
-#: A language newly set where Claude Code has no settings directory: nothing is created.
-SYNC_NO_SETTINGS = "no-settings"
-#: A language changed in a file that already set one while the hooks were not installed.
-SYNC_LEFT_OUT = "left-out"
-
-
-class Synced(NamedTuple):
-    action: str
-    change: Optional[Change] = None
-
-
-def sync(scope: str, before: Layers, after: Layers, plugin_root: str) -> Synced:
-    """Install or remove the hooks after a command wrote ``scope``'s file.
-
-    Installs only when the command set a language in that file where it held
-    none, or repairs hooks already there but out of date. A language from
-    another file -- a project's, which a clone brings along -- is no consent
-    to edit the user's Claude Code settings, and a file that already set one
-    while the hooks were missing had them left out on purpose (``--no-hooks``,
-    ``hooks uninstall``). Only where Claude Code's settings directory exists.
-    Removes them only when the command took the language out of that file and
-    neither the global file nor this project's sets one any more. Nothing when
-    a file does not parse. ``HooksError`` from the install or the removal
-    passes through: the configuration is saved either way.
-    """
-    if not before.readable or not after.readable:
-        return Synced(SYNC_NOTHING)
-    was, now = before.tag(scope), after.tag(scope)
-    if now:
-        state = status(plugin_root)["status"]
-        if state == STATUS_INSTALLED:
-            return Synced(SYNC_NOTHING)
-        if was and state != STATUS_STALE:
-            return Synced(SYNC_LEFT_OUT if now != was else SYNC_NOTHING)
-        if not os.path.isdir(settings_dir()):
-            return Synced(SYNC_NO_SETTINGS)
-        return Synced(SYNC_INSTALLED, install(plugin_root))
-    if was and not after.any_tag() and installed(status(plugin_root)):
-        return Synced(SYNC_UNINSTALLED, uninstall())
-    return Synced(SYNC_NOTHING)

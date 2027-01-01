@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import inspect
 import os
 import re
 import sys
@@ -60,7 +61,6 @@ from .base import (  # noqa: F401 - re-exported as the adapter interface
 ProviderFactory = Callable[[Optional[str]], Provider]
 
 #: Set to anything but "" or "0" to skip the user's adapter directory entirely.
-#: 2.0's own name; 1.x's ``DEV_ORCHESTRA_NO_USER_PROVIDERS`` is not read.
 USER_PROVIDERS_DISABLED_ENV = "DEV_ORCHESTRA2_NO_USER_PROVIDERS"
 
 #: User modules are imported under this prefix, outside the package, so a
@@ -95,7 +95,8 @@ _EXECUTING_USER_MODULE: Optional[str] = None
 #: ``user`` origin gets in -- so a factory run later cannot add names of its own.
 _LOADER_REGISTERING = False
 
-_USER_REPORT: Optional[Dict[str, Any]] = None
+#: ``{"path", "error"}`` of each user adapter the last load left out.
+_LOAD_ERRORS: List[Dict[str, str]] = []
 
 
 def register(name: str, factory: ProviderFactory, origin: Optional[ProviderOrigin] = None) -> None:
@@ -154,26 +155,6 @@ def provider_origin(name: str) -> Optional[ProviderOrigin]:
     return _ORIGINS.get(name)
 
 
-def describe_origin(name: str) -> str:
-    origin = _ORIGINS.get(name)
-    if origin is None:
-        return "unknown"
-    if origin.kind == "user":
-        return "user module %s" % origin.path
-    return "built-in"
-
-
-def origin_payload(name: str) -> Optional[Dict[str, Optional[str]]]:
-    """The origin as ``--json`` output carries it."""
-    origin = _ORIGINS.get(name)
-    return {"kind": origin.kind, "path": origin.path} if origin else None
-
-
-def adapter_failure(name: str, exc: BaseException) -> str:
-    """One wording for an adapter that raised, wherever it is reported."""
-    return "%s adapter failed (%s): %s" % (name, describe_origin(name), describe_exception(exc))
-
-
 def warned_enforcement(name: str) -> Optional[Dict[str, Any]]:
     """The enforcement report of a provider whose read-only runs are warned
     about, or None.
@@ -194,11 +175,6 @@ def warned_enforcement(name: str) -> Optional[Dict[str, Any]]:
     return dict(enforcement) if enforcement.get("status") in WARNED_ENFORCEMENT else None
 
 
-def warned_provider(name: str) -> bool:
-    """True when read-only runs on ``name`` go ahead only with a warning."""
-    return warned_enforcement(name) is not None
-
-
 # --------------------------------------------------------------------------- user adapters
 
 
@@ -208,7 +184,8 @@ def user_providers_disabled() -> bool:
 
 def unload_user_providers() -> None:
     """Forget every user adapter, so the directory can be read again."""
-    global _USER_REPORT
+    global _LOAD_ERRORS
+    _LOAD_ERRORS = []
     for name in [name for name, origin in _ORIGINS.items() if origin.kind == "user"]:
         _REGISTRY.pop(name, None)
         _ORIGINS.pop(name, None)
@@ -217,14 +194,6 @@ def unload_user_providers() -> None:
     # Discovery is memoised by module and class name, which an edited file
     # keeps: without this, the next load would be answered from the old one.
     clear_discovery_cache()
-    _USER_REPORT = None
-
-
-def user_provider_report() -> Dict[str, Any]:
-    """What the last ``load_user_providers()`` imported and what it refused."""
-    if _USER_REPORT is not None:
-        return copy.deepcopy(_USER_REPORT)
-    return _empty_report(user_providers_dir())
 
 
 def _empty_report(directory: str) -> Dict[str, Any]:
@@ -234,8 +203,6 @@ def _empty_report(directory: str) -> Dict[str, Any]:
         "present": os.path.isdir(directory),
         "loaded": [],
         "errors": [],
-        # Loaded, but with something that keeps part of it from working.
-        "problems": [],
     }
 
 
@@ -245,12 +212,12 @@ def load_user_providers(directory: Optional[str] = None) -> Dict[str, Any]:
     Never raises for anything a user module does: each file is loaded in its
     own ``try`` and a failure is recorded against its path.
     """
-    global _USER_REPORT
+    global _LOAD_ERRORS
     unload_user_providers()
     if directory is None:
         directory = user_providers_dir()
     report = _empty_report(directory)
-    _USER_REPORT = report
+    _LOAD_ERRORS = report["errors"]
     if not report["enabled"] or not report["present"]:
         return copy.deepcopy(report)
     try:
@@ -262,20 +229,21 @@ def load_user_providers(directory: Optional[str] = None) -> Dict[str, Any]:
         path = os.path.join(directory, entry)
         if not entry.endswith(".py") or entry.startswith(("_", ".")) or not os.path.isfile(path):
             continue
-        name, error, problems = _load_user_module(path)
+        name, error = _load_user_module(path)
         if error is None:
             report["loaded"].append({"name": name, "path": path, "module": USER_MODULE_PREFIX + entry[:-3]})
-            report["problems"] += [{"path": path, "name": name, "problem": problem} for problem in problems]
         else:
             report["errors"].append({"path": path, "error": error})
     return copy.deepcopy(report)
 
 
-def _load_user_module(path: str) -> Tuple[Optional[str], Optional[str], List[str]]:
-    """Load one file; returns ``(provider name, None, problems)`` or ``(None, error, [])``.
+def user_provider_errors() -> List[Dict[str, str]]:
+    """``{"path", "error"}`` of each user adapter the last load left out: nothing is loaded to ask."""
+    return copy.deepcopy(_LOAD_ERRORS)
 
-    ``problems`` do not stop the adapter loading: they say what of it will not work.
-    """
+
+def _load_user_module(path: str) -> Tuple[Optional[str], Optional[str]]:
+    """Load one file; returns ``(provider name, None)`` or ``(None, error)``."""
     global _EXECUTING_USER_MODULE, _LOADER_REGISTERING
     modname = USER_MODULE_PREFIX + os.path.basename(path)[:-3]
     # Everything the module does to the registry -- from its top level or from
@@ -284,7 +252,6 @@ def _load_user_module(path: str) -> Tuple[Optional[str], Optional[str], List[str
     snapshot = (dict(_REGISTRY), dict(_ORIGINS))
     error: Optional[str] = None
     name: Optional[str] = None
-    problems: List[str] = []
     module: Any = None
     _EXECUTING_USER_MODULE = path
     try:
@@ -294,7 +261,7 @@ def _load_user_module(path: str) -> Tuple[Optional[str], Optional[str], List[str
         module = importlib.util.module_from_spec(spec)
         sys.modules[modname] = module
         spec.loader.exec_module(module)
-        name, problems = _check_contract(module)
+        name = _check_contract(module)
     except (Exception, SystemExit) as exc:
         error = describe_exception(exc)
         if isinstance(exc, ImportError) and (
@@ -320,8 +287,8 @@ def _load_user_module(path: str) -> Tuple[Optional[str], Optional[str], List[str
             _LOADER_REGISTERING = False
     if error is not None:
         sys.modules.pop(modname, None)
-        return None, error, []
-    return name, None, problems
+        return None, error
+    return name, None
 
 
 def _guarded(build: ProviderFactory, path: str) -> ProviderFactory:
@@ -344,9 +311,8 @@ def _guarded(build: ProviderFactory, path: str) -> ProviderFactory:
     return factory
 
 
-def _check_contract(module: Any) -> Tuple[str, List[str]]:
-    """The name to register under, read once: a second read is the adapter's to
-    break; and what of the adapter will not work, which does not stop it loading."""
+def _check_contract(module: Any) -> str:
+    """The name to register under, read once: a second read is the adapter's to break."""
     build = getattr(module, "build_provider", None)
     if not callable(build):
         raise TypeError("defines no build_provider(executable=None) function")
@@ -361,26 +327,19 @@ def _check_contract(module: Any) -> Tuple[str, List[str]]:
         raise ValueError(
             "provider name %r is not usable (lowercase letters, digits, '.', '_', '-')" % (name,)
         )
-    return name, _renamed_member_problems(type(provider))
-
-
-def _renamed_member_problems(cls: type) -> List[str]:
-    """Members of ``Provider`` renamed without an alias that ``cls`` still
-    defines under the old name, below any class defining the new one.
-
-    By the class order, not by ``Provider`` alone: an adapter subclassing a
-    built-in one inherits its ``resolve_latest``, and its own
-    ``_resolve_latest`` is never called.
-    """
-    order = cls.__mro__
-    old = next((i for i, klass in enumerate(order) if "_resolve_latest" in vars(klass)), None)
-    new = next((i for i, klass in enumerate(order) if "resolve_latest" in vars(klass)), len(order))
-    if old is None or old >= new:
-        return []
-    return [
-        "defines _resolve_latest, which 0.24.0 renamed to resolve_latest, and no resolve_latest of "
-        "its own, so _resolve_latest is never called; rename the method to resolve_latest"
-    ]
+    # ``Provider.run`` passes each of these on every launch, and the writing roles are guarded through
+    # them: an adapter that cannot take one is not loaded.
+    for method, keyword in (
+        ("run", "role"),
+        ("build_command", "role"),
+        ("command_line", "role"),
+        ("_launch", "command_kwargs"),
+    ):
+        try:
+            inspect.signature(getattr(provider, method)).bind_partial(**{keyword: None})
+        except (TypeError, ValueError) as exc:
+            raise TypeError("%s() must take the keyword %r" % (method, keyword)) from exc
+    return name
 
 
 def _restore(snapshot: Tuple[Dict[str, ProviderFactory], Dict[str, ProviderOrigin]]) -> List[str]:

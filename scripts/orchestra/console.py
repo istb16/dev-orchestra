@@ -1,8 +1,7 @@
 """Console output that survives an unencodable character.
 
-A verbatim copy of ``tolerate_console_encoding`` and its helpers from the 1.x
-``cli_common``, which stays on ``1.x``: the 2.0 entry, worker and
-``smoke_live`` need them without the 1.x command modules. Standard library only.
+Shared by the entry, the worker, the commands and ``smoke_live``. Standard
+library only.
 """
 
 from __future__ import annotations

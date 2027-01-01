@@ -1,4 +1,4 @@
-"""``review``, code ``triage`` and ``accept`` (T2 PR 2, part B: plan item 2.6).
+"""``review``, code ``triage`` and ``accept``.
 
 Each case runs the commands as a user types them, in this process, with every
 seat on ``mock``: a writing run is recorded as an event (``BuildCase``), the
@@ -25,9 +25,21 @@ from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
-from orchestra import execution_tree, home_state, review, review_scope, stages_review, worker
+from orchestra import config as config_mod
+from orchestra import (
+    execution_tree,
+    home_state,
+    review,
+    review_base,
+    review_scope,
+    round_output,
+    stage_gate,
+    stages_review,
+    worker,
+)
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
+from orchestra import review as review_mod
 from orchestra import workspace as ws
 from orchestra.providers.mock import MockProvider
 
@@ -90,7 +102,7 @@ class ReviewCase(BuildCase):
 
 class TestReview(ReviewCase):
     def test_a_round_runs_exactly_the_cast_seats(self):
-        """P7: the panel is the cast's review seats, each launched as ``code_reviewer``."""
+        """The panel is the cast's review seats, each launched as ``code_reviewer``."""
         data = self.reviewed()
         seats = self.review_seats()
         runs = [line for line in self.traced() if line.get("role") == "code_reviewer"]
@@ -122,7 +134,7 @@ class TestReview(ReviewCase):
         self.assertEqual((self.report()["iteration"], self.report()["snapshot"]["scope"]), (3, "whole"))
         self.assertIn("round 3 of 3;", out)
 
-    def test_n5_no_passing_test_on_the_current_tree_is_refused(self):
+    def test_no_passing_test_on_the_current_tree_is_refused(self):
         self.change()
         self.assertIn("no test passed", self.refused_untouched(2, "review"))
         self.run_tests()
@@ -142,7 +154,7 @@ class TestReview(ReviewCase):
         self.run_tests()
         self.assertIn("untriaged", self.refused_untouched(2, "review"))
 
-    def test_n15_the_round_cap_exits_3(self):
+    def test_the_round_cap_exits_3(self):
         self.configure(
             tests={"commands": list(self.COMMANDS)},
             review={
@@ -158,7 +170,7 @@ class TestReview(ReviewCase):
         self.run_tests()
         self.assertIn("round cap", self.refused_untouched(3, "review"))
 
-    def test_n15_a_change_over_max_chars_exits_3(self):
+    def test_a_change_over_max_chars_exits_3(self):
         self.configure(
             tests={"commands": list(self.COMMANDS)},
             review={"design": {"max_iterations": 2}, "context": {"max_chars": 10}},
@@ -170,7 +182,7 @@ class TestReview(ReviewCase):
         self.assertEqual(code, 3, out + err)
         self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
 
-    def test_p9_a_detached_review_through_jobs_wait(self):
+    def test_a_detached_review_through_jobs_wait(self):
         self.reply("code_reviewer", "NO_FINDINGS\n")
         self.change()
         self.run_tests()
@@ -192,13 +204,14 @@ class TestReview(ReviewCase):
 
 
 class TestScopeBlock(ReviewCase):
-    """T5 PR 1: the callers scope goes to every seat alike, and the round is ``run_round``."""
+    """The callers scope goes to every seat alike, and the round is ``run_round``."""
 
     def setUp(self) -> None:
         super().setUp()
         self.write("src/lib.py", "def save(data):\n    return data\n")
         self.write("src/use.py", "from src.lib import save\n\n\ndef main():\n    return save(1)\n")
         self.commit_all("code")
+        self.starts_here()
         self.reply("code_reviewer", "NO_FINDINGS\n")
 
     def prompts_of_a_round(self, expected: int) -> List[str]:
@@ -315,13 +328,14 @@ class TestScopeBlock(ReviewCase):
 
 
 class TestDocsOnly(ReviewCase):
-    """P5: a change to documentation alone leaves the ``tests`` seat out, and the round records it."""
+    """A change to documentation alone leaves the ``tests`` seat out, and the round records it."""
 
     def setUp(self) -> None:
         super().setUp()
         self.write("README.md", "# App\n")
         self.write("docs/guide.md", "# Guide\n")
         self.commit_all("docs")
+        self.starts_here()
         self.reply("code_reviewer", "NO_FINDINGS\n")
 
     def round_skipped(self) -> List[Dict[str, Any]]:
@@ -367,8 +381,310 @@ class TestDocsOnly(ReviewCase):
         self.assertEqual(stages_review.docs_only_reason({"files": []}), "")
 
 
+class TestReviewBase(ReviewCase):
+    """The whole change is taken from the commit ``start`` recorded, committed meanwhile or not."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.started = self.head()
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def round(self) -> Dict[str, Any]:
+        """One round over the tested tree, which must run; the snapshot's metadata, with its stderr."""
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        return dict(self.workspace().read_snapshot_meta(), err=err)
+
+    def test_start_pins_the_commit_in_the_home(self):
+        self.assertEqual(home_state.review_base(self.store, self.workspace().workflow), self.started)
+        with self.assertRaises(home_state.HomeStateError):
+            review_base.record(self.store, self.workspace())
+
+    def test_what_was_committed_between_the_stages_is_reviewed(self):
+        self.change("src/auth.py", "TOKEN = 1\n")
+        self.commit_all("first step")
+        self.change("src/b.py", "B = 1\n")
+        meta = self.round()
+        self.assertEqual(sorted(meta["changed_paths"]), ["src/auth.py", "src/b.py"])
+        self.assertEqual(meta["base_commit"], self.started)
+        diff = ws.read_text(self.workspace().snapshot_path)
+        for line in ("+TOKEN = 1", "+B = 1"):
+            self.assertEqual(diff.count(line), 1, line)
+        self.assertEqual(self.events("review")[-1]["high_risk"], ["src/auth.py"])
+
+    def test_a_change_committed_whole_is_reviewed_and_accepted(self):
+        self.change()
+        self.commit_all("all of it")
+        self.assertEqual(self.round()["changed_paths"], ["src/app.py"])
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("note: the change is everything since commit %s" % self.started[:12], err)
+
+    def test_what_a_merge_brought_in_is_said(self):
+        branch = self.git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        self.git("checkout", "-q", "-b", "other")
+        self.write("src/other.py", "OTHER = 1\n")
+        self.commit_all("other")
+        self.git("checkout", "-q", branch)
+        self.change()
+        self.commit_all("mine")
+        self.git("merge", "-q", "--no-edit", "other")
+        meta = self.round()
+        self.assertEqual(sorted(meta["changed_paths"]), ["src/app.py", "src/other.py"])
+        self.assertIn(
+            "What a merge, a pull or a rebase brought in from elsewhere is part of it", meta["covers"]
+        )
+        self.assertIn(meta["covers"], meta["err"])
+        self.assertIn(meta["covers"], review.render_round_context(self.workspace(), meta))
+
+    def test_a_rebased_branch_is_compared_with_what_it_still_shares(self):
+        self.write("src/old.py", "OLD = 1\n")
+        self.commit_all("dropped by the rebase")
+        self.starts_here()
+        dropped = self.head()
+        self.git("reset", "-q", "--soft", self.started)
+        self.git("rm", "-q", "--cached", "src/old.py")
+        os.remove(os.path.join(self.project, "src", "old.py"))
+        self.write("src/new.py", "NEW = 1\n")
+        self.commit_all("rebased")
+        base = review_base.of_workflow(self.store, self.workspace())
+        self.assertEqual(base.commit, self.started)
+        self.assertIn(dropped[:12], base.covers)
+
+    def test_a_head_with_no_shared_history_takes_the_recorded_commit(self):
+        self.git("checkout", "-q", "--orphan", "fresh")
+        for commit in (False, True):
+            if commit:
+                self.commit_all("orphan")
+            base = review_base.of_workflow(self.store, self.workspace())
+            self.assertEqual(base.commit, self.started)
+            self.assertIn("shares no history", base.covers)
+
+    def recorded(self, value: Any) -> None:
+        path = self.store.workflow_path(self.workspace().workflow)
+        entry = ws.read_json(path, {})
+        entry.pop(home_state.REVIEW_BASE_KEY)
+        if value is not None:
+            entry[home_state.REVIEW_BASE_KEY] = value
+        ws.write_json(path, entry)
+
+    def test_a_workflow_from_before_the_record_takes_head_and_says_so(self):
+        self.recorded(None)
+        self.change("src/a.py", "A = 1\n")
+        self.commit_all("first step")
+        self.change("src/b.py", "B = 1\n")
+        meta = self.round()
+        self.assertEqual(meta["changed_paths"], ["src/b.py"])
+        self.assertIn(review_base.NOT_RECORDED, meta["err"])
+
+    def test_a_workflow_started_before_the_first_commit_takes_everything(self):
+        self.recorded("")
+        self.change()
+        self.assertIn(".gitignore", self.round()["changed_paths"])
+
+    def test_a_recorded_commit_that_is_gone_is_refused(self):
+        self.recorded("0" * 40)
+        self.change()
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("fetch it from where it still is", err)
+
+    def test_the_whole_change_recheck_takes_the_committed_part_too(self):
+        self.change("src/a.py", "A = 1\n")
+        self.commit_all("first step")
+        self.change()
+        self.run_tests()
+        self.reply("code_reviewer", FINDING)
+        self.assertEqual(self.review()[0], 0)
+        ids = [str(f["id"]) for f in self.report()["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock_writing():
+            self.assertEqual(run_cli("fix")[0], 0)
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        fix = self.round()
+        self.assertEqual((fix["scope"], fix["changed_paths"]), ("fix", ["src/app.py"]))
+        full = ws.read_text(self.workspace().full_snapshot_path)
+        self.assertEqual(full.count("+A = 1"), 1)
+        whole = self.round()
+        self.assertEqual(whole["scope"], "whole")
+        self.assertEqual(sorted(whole["changed_paths"]), ["src/a.py", "src/app.py"])
+
+
+class TestASecondRoundOnOneTree(ReviewCase):
+    """A round that was reviewed stands: a second one over the same tree would drop its findings."""
+
+    def proposed(self) -> List[str]:
+        found = ws.read_json(os.path.join(self.workspace().dir, "next.json"), {}) or {}
+        return [str(item["command"]) for item in found.get("allowed") or []]
+
+    def accept_all(self) -> None:
+        ids = [str(f["id"]) for f in self.report()["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+
+    def test_it_is_refused_and_the_accepted_finding_stays(self):
+        self.reviewed()
+        self.accept_all()
+        before = self.report()["findings"]
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        said = self.refused_untouched(2, "review")
+        self.assertIn("this tree already had its review (round 1)", said)
+        self.assertIn("Run `fix` next", said)
+        self.assertEqual(self.report()["findings"], before)
+        self.assertIn("accepted findings are not fixed", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_a_clean_round_goes_on_to_accept(self):
+        self.reviewed("NO_FINDINGS\n")
+        self.assertIn("Run `accept` next", self.refused_untouched(2, "review"))
+
+    def test_next_json_never_names_the_refused_round(self):
+        """``test`` run again over the reviewed tree: the steps after the round come next."""
+        self.reviewed()
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["triage"])
+        self.accept_all()
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["fix"])
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        ids = [str(f["id"]) for f in self.report()["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "rejected")[0], 0)
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["accept"])
+        self.change(text="print('another')\n")
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["review"])
+        self.assertEqual(self.review()[0], 0)
+
+    def test_a_round_no_seat_came_back_from_runs_again(self):
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        self.change()
+        self.run_tests()
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            self.assertEqual(self.review()[0], 1)
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["review"])
+        self.assertEqual(self.review()[0], 0)
+
+    def test_a_seat_that_failed_may_run_again_while_nothing_is_accepted(self):
+        self.reviewed()
+        path = self.workspace().consolidated_json_path
+        report = ws.read_json(path, {})
+        report["reviewers"][0]["status"] = "failed"
+        for status, step in (("accepted", "fix"), ("rejected", "")):
+            for finding in report["findings"]:
+                finding["triage"] = status
+            ws.write_json(path, report)
+            cast = cast_mod.load(self.workspace(), self.store)
+            loaded = config_mod.load(self.project)
+            self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), step)
+
+    def test_other_review_seats_get_their_round(self):
+        self.reviewed("NO_FINDINGS\n")
+        with mock.patch.object(stage_gate, "review_seats", return_value="of another cast"):
+            self.assertEqual(self.review()[0], 0)
+        self.assertEqual(self.report()["iteration"], 1)
+
+    def test_seats_priced_again_are_the_same_seats(self):
+        self.reviewed()
+        self.accept_all()
+        cast = cast_mod.load(self.workspace(), self.store)
+        for seat in cast_mod.seats(cast, "review"):
+            seat["est_cost"] = 9.87
+        loaded = config_mod.load(self.project)
+        self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "fix")
+
+    def test_other_answers_get_a_round_while_no_finding_would_be_lost(self):
+        self.reviewed()
+        cast, loaded = cast_mod.load(self.workspace(), self.store), config_mod.load(self.project)
+        with mock.patch.object(stage_gate.questions_mod, "decisions_digest", return_value="f" * 64):
+            self.accept_all()
+            self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "fix")
+            ids = [str(f["id"]) for f in self.report()["findings"]]
+            self.assertEqual(run_cli("triage", *ids, "--status", "rejected")[0], 0)
+            self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "")
+        self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "accept")
+
+    def test_a_fix_put_back_by_hand_is_reviewed_again(self):
+        self.reviewed()
+        self.accept_all()
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock_writing():
+            self.assertEqual(run_cli("fix")[0], 0)
+        self.write("src/app.py", "print('changed')\n")
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["review"])
+        self.assertEqual(self.review()[0], 0)
+
+
+class TestEveryFileWithheld(ReviewCase):
+    """A change whose every file is withheld is reviewed by name and size, and said to be."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        self.change("go.sum", "a v1 h1:x\nb v1 h1:y\n")
+        self.run_tests()
+
+    def test_the_round_runs_and_accept_says_so(self):
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("names and line counts only, for go.sum (+2 -0)", err)
+        coverage = self.report()["coverage"]
+        self.assertEqual((coverage["round"], coverage["change"]), ("withheld", "withheld"))
+        self.assertIn("contents withheld", ws.read_text(self.workspace().consolidated_md_path))
+        self.assertIn("code review coverage: round withheld, change withheld", run_cli("status")[1])
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("names and line counts only, for go.sum (+2 -0) -- say so in the report", err)
+
+    def test_a_snapshot_of_other_withheld_contents_is_not_the_reviewed_one(self):
+        """Both diffs are empty, so only the tree tells the two apart."""
+        self.assertEqual(self.review()[0], 0)
+        reviewed = self.workspace().read_snapshot_meta()
+        self.change("go.sum", "a v1 h1:x\nb v1 h1:z\n")
+        self.run_tests()
+        review_mod.create_snapshot(self.workspace())
+        self.assertEqual(self.workspace().read_snapshot_meta()["sha256"], reviewed["sha256"])
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("was not reviewed", err)
+
+    def test_the_report_of_a_seat_that_failed_since_is_not_read(self):
+        workspace = self.workspace()
+        self.assertEqual(self.review()[0], 0)
+        (run, *_others) = self.report()["reviewers"]
+        path = workspace.reviewer_report_path(run["id"])
+        self.assertTrue(ws.read_text(path))
+        failed = mock.Mock(reviewer={"id": run["id"]}, report_path=None)
+        failed.to_dict.return_value = dict(run, status="failed")
+        with mock.patch.object(round_output.review, "read_reports", return_value=([], [])) as read:
+            _, stale = round_output.consolidate(workspace, [{"id": run["id"]}], [failed], 1, "", None)
+        self.assertEqual((read.call_args[0][1], stale), ([], [run["id"]]))
+
+    def test_the_reviewers_are_given_no_contents(self):
+        with mock.patch.object(MockProvider, "run", autospec=True, side_effect=MockProvider.run) as run:
+            self.assertEqual(self.review()[0], 0)
+        self.assertTrue(run.call_args_list)
+        for call in run.call_args_list:
+            self.assertIn("- go.sum (+2 -0)", call.args[1])
+            self.assertNotIn("h1:x", call.args[1])
+
+    def test_a_round_with_contents_is_not_marked(self):
+        self.change()
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("names and line counts only", err)
+        self.assertEqual(self.report()["coverage"]["change"], "complete")
+
+
 class TestTriage(ReviewCase):
-    def test_n14_the_refused_triages(self):
+    def test_the_refused_triages(self):
         data = self.reviewed()
         first = str(data["findings"][0]["id"])
         for argv, said in (
@@ -407,7 +723,7 @@ class TestAccept(ReviewCase):
         # Every seat is on mock: one vendor, said on stderr.
         self.assertIn("warning: ", err)
 
-    def test_n2a_the_human_gate(self):
+    def test_the_human_gate(self):
         self.settled()
         for argv, said in (
             (("accept",), "a note in the human's own words is required"),
@@ -418,8 +734,8 @@ class TestAccept(ReviewCase):
         self.set_env("GIT_ALLOW_PROTOCOL", "dev-orchestra-none")
         self.assertIn("launched role's environment", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2a_a_live_marker_refuses_accept(self):
-        """N2a's live marker: a role run held by a live child, and a live pid
+    def test_a_live_marker_refuses_accept(self):
+        """Live marker: a role run held by a live child, and a live pid
         whose start cannot be read, both refuse ``accept`` until it ends."""
         self.settled()
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -440,11 +756,11 @@ class TestAccept(ReviewCase):
         child.wait()
         self.assertEqual(run_cli("accept", "--note", NOTE)[0], 0)
 
-    def test_n2b_untriaged(self):
+    def test_untriaged(self):
         self.reviewed()
         self.assertIn("untriaged", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2c_accepted_not_fixed(self):
+    def test_accepted_not_fixed(self):
         data = self.reviewed()
         ids = [str(f["id"]) for f in data["findings"]]
         self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
@@ -484,7 +800,7 @@ class TestAccept(ReviewCase):
         self.assertIn("the code final pass is retest: run `test` on the fix", said)
 
     def test_the_final_pass_blocked_is_refused(self):
-        """A-F1: accepted findings left unfixed with the fixer's budget spent are not accepted."""
+        """Accepted findings left unfixed with the fixer's budget spent are not accepted."""
         self.at_the_cap_with_an_accepted_finding()
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         for _ in range(ledger_mod.DEFAULT_BUDGETS["review_fixer"]):
@@ -494,7 +810,7 @@ class TestAccept(ReviewCase):
         self.assertIn("fixer's budget (review_fixer) is spent", said)
 
     def test_the_final_pass_done_accepts_a_differing_reviewed_tree(self):
-        """A-F6, A-F16: the fix re-tested and not re-reviewed is accepted, and the note gives no reason."""
+        """The fix re-tested and not re-reviewed is accepted, and the note gives no reason."""
         self.at_the_cap_with_an_accepted_finding()
         self.fixed()
         self.run_tests()
@@ -534,7 +850,7 @@ class TestAccept(ReviewCase):
                 self.assertIn(said, refused)
 
     def test_a_snapshot_no_seat_reviewed_is_refused(self):
-        """A-F2: a review refused over ``max_chars`` after its snapshot was taken leaves one
+        """A review refused over ``max_chars`` after its snapshot was taken leaves one
         no seat saw; the clean report of the tree before is not taken for it."""
         self.settled()
         self.change(text="print('%s')\n" % ("x" * 200))
@@ -549,7 +865,7 @@ class TestAccept(ReviewCase):
         self.assertIn("run `review`", said)
 
     def test_a_round_no_seat_came_back_from_is_refused(self):
-        """A-F3: a round whose every seat failed reviewed nothing."""
+        """A round whose every seat failed reviewed nothing."""
         self.reply("code_reviewer", FINDING)
         self.change()
         self.run_tests()
@@ -560,24 +876,24 @@ class TestAccept(ReviewCase):
         said = self.refused_untouched(2, "accept", "--note", NOTE)
         self.assertIn("no reviewer came back ok on the reviewed snapshot", said)
 
-    def test_n2d_a_file_edited_after_the_review(self):
+    def test_a_file_edited_after_the_review(self):
         self.settled()
         self.write("src/app.py", "print('after the review')\n")
         self.assertIn("not the reviewed one", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2e_a_file_edited_and_tested_after_the_review(self):
+    def test_a_file_edited_and_tested_after_the_review(self):
         self.settled()
         self.change(text="print('after the review')\n")
         self.run_tests()
         self.assertIn("not the reviewed one", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2f_the_last_test_failed(self):
+    def test_the_last_test_failed(self):
         self.settled()
         with self.failing_tests():
             self.assertEqual(run_cli("test")[0], 1)
         self.assertIn("last test did not pass", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n12j_a_test_event_edited_in_state_json_refuses_with_2(self):
+    def test_a_test_event_edited_in_state_json_refuses_with_2(self):
         self.settled()
         state = self.state()
         tested = [e for e in state["events"] if e.get("stage") == "test"]
@@ -585,7 +901,7 @@ class TestAccept(ReviewCase):
         self.workspace().write_state(state)
         self.assertIn("gate record edited", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2g_a_change_inside_the_workflow_dir_only(self):
+    def test_a_change_inside_the_workflow_dir_only(self):
         self.settled()
         ws.write_text(os.path.join(self.workspace().dir, "notes.md"), "the orchestrator's notes\n")
         code, out, err = run_cli("accept", "--note", NOTE)
@@ -593,7 +909,7 @@ class TestAccept(ReviewCase):
 
 
 class TestCodeRefusalTable(ReviewCase):
-    """T2-N13, the code half: the command-table refusals no other case here walks with the whole check.
+    """The code half: the command-table refusals no other case here walks with the whole check.
 
     Each row exits as the table says, runs no seat and leaves ``state.json`` byte-identical
     (``refused_untouched``). The rows the classes above already walk that way are not repeated.

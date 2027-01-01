@@ -1,4 +1,4 @@
-"""``project_store``: where a Project is, its decisions and advisory records, and the states (T7)."""
+"""``project_store``: where a Project is, its decisions and advisory records, and the states."""
 
 from __future__ import annotations
 
@@ -96,6 +96,15 @@ class StoreCase(IsolatedCase):
 
 
 class TestWhere(StoreCase):
+    def test_a_1x_file_in_the_main_checkout_is_refused_with_what_converts_it(self):
+        self.write(".dev-orchestra.yaml", "version: 1\n")
+        with self.assertRaisesRegex(project_store.ProjectError, "a 1.x file: any command run in "):
+            project_store.locate(self.project)
+        self.write(".dev-orchestra.yaml", "version: 3\n")
+        with self.assertRaises(project_store.ProjectError) as refused:
+            project_store.locate(self.project)
+        self.assertNotIn("1.x", str(refused.exception))
+
     def test_definition_round_trip(self):
         self.assertEqual(self.load().definition, project_file.parse(DEFINITION))
         self.assertEqual(read_file(self.place.definition_path("orders")), DEFINITION)
@@ -108,9 +117,9 @@ class TestWhere(StoreCase):
         self.commit_all("init")
         linked = os.path.join(self.tmp, "linked")
         self.git("worktree", "add", "-q", linked)
-        self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  dir: .work\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nworkspace:\n  dir: .work\n")
         with open(os.path.join(linked, ".dev-orchestra.yaml"), "w", encoding="utf-8") as handle:
-            handle.write("version: 1\nworkspace:\n  dir: .other\n")
+            handle.write("version: 2\nworkspace:\n  dir: .other\n")
         expected = real(os.path.join(self.project, ".work", "projects"))
         for root in (self.project, linked):
             with self.subTest(root=root):
@@ -337,6 +346,35 @@ class TestWrites(StoreCase):
         found = self.load()
         self.assertEqual(list(project_store.states(found, self.store)), ["schema"])
         self.assertEqual(len(project_store.decisions(found, "report")), 1)
+
+
+class TestNoteCommits(StoreCase):
+    """``committed: False`` stays only while the worktree or the branch bears it out."""
+
+    def test_a_false_whose_worktree_and_branch_are_gone_is_unknown(self):
+        ws.git(
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            self.project,
+        )
+        head = ws.git(["rev-parse", "HEAD"], self.project)[1].strip()
+        self.assertEqual(ws.git(["branch", "task-one"], self.project)[0], 0)
+        run = {"base_sha": head, "branch": "task-one", "committed": False}
+        with mock.patch.object(project_store, "run_workspace", return_value=None):
+            project_store.note_commits(self.place, run)
+            self.assertIs(run["committed"], False)
+            run["branch"] = "no-such-branch"
+            project_store.note_commits(self.place, run)
+        self.assertNotIn("committed", run)
 
 
 class TestDecisions(StoreCase):

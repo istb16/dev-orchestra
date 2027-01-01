@@ -383,8 +383,8 @@ class SkipCase(BuildPointsCase):
 
 
 class TestTheState(SkipCase):
-    def test_true_auto_and_null_require_the_round(self):
-        for value in (True, "auto", None):
+    def test_true_and_null_require_the_round(self):
+        for value in (True, None):
             with self.subTest(value=value):
                 self.fresh("on-%s" % value, review={"design": {"enabled": value}})
                 self.assertNotIn(casting.DESIGN_SKIP, self.cast())
@@ -952,7 +952,7 @@ class TestAfterTheSkip(SkipCase):
         self.assertEqual(self.proposed(), ["implement"])
         self.implemented_as({"src/app.py": "KEY = 1\n"})
 
-    def test_with_the_review_on_next_stays_as_it_was(self):
+    def test_with_the_review_on_a_late_answer_leads_to_a_review(self):
         self.fresh("on", review={"design": {"enabled": True}})
         self.answered()
         self.plan("src/app.py")
@@ -960,7 +960,7 @@ class TestAfterTheSkip(SkipCase):
         self.approve()
         self.implemented_as({"src/app.py": "KEY = 1\n"})
         self.step("questions", "answer", "Q1", "--text", "Backfill them.", "--revise")
-        self.assertEqual(self.proposed(), ["design"])
+        self.assertEqual(self.proposed(), ["design review"])
 
     def test_every_screen_names_setting_and_file(self):
         project = os.path.join(self.project, ".dev-orchestra.yaml")

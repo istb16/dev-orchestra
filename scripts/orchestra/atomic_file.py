@@ -32,10 +32,11 @@ UNCHECKED: Any = object()
 
 
 def current_bytes(path: str) -> Optional[bytes]:
+    """What ``path`` holds, or None when there is no such file (one below a file included)."""
     try:
         with open(path, "rb") as handle:
             return handle.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -61,7 +62,7 @@ def write(
     The move is one rename (``rename_over``), so a reader sees either the old
     content or the new one, never a partial write. Detached workers and
     their parent share these files, and a reader landing in a truncate window
-    used to get a parse error indistinguishable from "the file is not there".
+    would get a parse error indistinguishable from "the file is not there".
 
     A ``str`` is written as UTF-8, its newlines as they are. The temporary file
     is ``prefix`` + random + ``suffix`` in ``path``'s directory; without a
@@ -102,6 +103,8 @@ def write(
             replace(temporary, path)
     except BaseException:
         try:
+            # Windows removes no read-only file, which ``keep_mode`` may have made it.
+            os.chmod(temporary, stat.S_IRUSR | stat.S_IWUSR)
             os.remove(temporary)
         except OSError:
             pass
@@ -133,8 +136,8 @@ def replace_with_retry(temporary: str, target: str, attempts: int = 25, fallback
 
     On Windows a rename is denied while another handle has the target open
     without delete sharing, and Python's ``open()`` does not grant it -- so a
-    concurrent *reader* can make a *write* fail, which was worse than the torn
-    read this was meant to prevent. Readers that grant delete sharing no longer
+    concurrent *reader* can make a *write* fail, which is worse than the torn
+    read this prevents. Readers that grant delete sharing do not
     block ``rename_over``; plain ``open()`` readers, and antivirus, still do.
     They hold the file only momentarily, so a short backoff wins in practice.
     With ``fallback`` false the last refusal is raised instead of writing in
@@ -158,9 +161,9 @@ def replace_with_retry(temporary: str, target: str, attempts: int = 25, fallback
     # Out of retries. Writing in place gives up atomicity, but losing the write
     # would be worse, and readers already retry on a parse error.
     try:
-        with open(temporary, "r", encoding="utf-8") as source:
+        with open(temporary, "rb") as source:
             content = source.read()
-        with open(target, "w", encoding="utf-8", newline="\n") as stream:
+        with open(target, "wb") as stream:
             stream.write(content)
         os.unlink(temporary)
         return
@@ -205,7 +208,7 @@ def _volume_of(target: str) -> Optional[int]:
 
 
 @functools.lru_cache(maxsize=1)
-def _kernel32() -> Any:
+def load_kernel32() -> Any:
     """A private kernel32 for ``_rename_by_handle`` and workspace's shared reads, built once.
 
     A private kernel32 with use_last_error keeps the error code safe from
@@ -260,7 +263,7 @@ def _rename_by_handle(temporary: str, target: str) -> bool:
     REPLACE_IF_EXISTS_AND_POSIX = 0x1 | 0x2
     UNSUPPORTED = (1, 50, 87)  # invalid function, not supported, invalid parameter
 
-    kernel32 = _kernel32()
+    kernel32 = load_kernel32()
     handle = kernel32.CreateFileW(
         temporary, DELETE, FILE_SHARE_ALL, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None
     )

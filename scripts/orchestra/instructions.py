@@ -11,13 +11,13 @@ than both, so a file
 that comes with the branch under review can add to a review but not remove
 from it.
 
-The writing roles (T4 plan, 1.7; design 8.4) read their text **once, at
-``start``** (:func:`freeze`), from ``execution/instructions.json``, whose
-digest the 2.0 home keeps: every later unit and the fixer get that text
-(:func:`frozen`), whatever the working tree holds by then. Their block sits
-below the CLI's rules and the human's decisions and above the approved plan
-and the request (:func:`writing_block`). The reading roles keep the add-only
-block above, read from the current configuration.
+The writing roles (design 8.4) read their text **once, at ``start``**
+(:func:`freeze`), from ``execution/instructions.json``, whose digest the 2.0
+home keeps: every later unit and the fixer get that text (:func:`frozen`),
+whatever the working tree holds by then. Their block sits below the CLI's rules
+and the human's decisions and above the approved plan and the request
+(:func:`writing_block`). The reading roles keep the add-only block above, read
+from the current configuration.
 
 ``Overrides-instruction: <role> -- "<quoted line>"`` in the plan's
 ``## Decisions`` is read by :func:`markers`, recorded and shown. It changes
@@ -37,9 +37,9 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tup
 from . import plan_text as plan_text_mod
 from . import units as units_mod
 from . import workspace as ws
-from .config import CODE_PANEL, DESIGN_PANEL, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
+from .config import CODE_PANEL, DESIGN_PANEL, KEPT_CONFIG_NAMES, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
 from .config_common import INSTRUCTION_ROLES as ROLES
-from .config_common import KNOWN_ROLES, WRITE_ROLES
+from .config_common import RUN_ROLES, WRITE_RUN_ROLES
 from .console import plain
 
 #: The largest instructions file read: its text goes into every prompt of its role.
@@ -268,15 +268,6 @@ def _values(loaded: LoadedConfig) -> List[Tuple[str, str, Any]]:
     return values
 
 
-def _all_sources(loaded: LoadedConfig) -> List[Source]:
-    sources: List[Source] = []
-    for role, layer, value in _values(loaded):
-        entry = _source(loaded, role, layer, value)
-        if entry is not None:
-            sources.append(entry[1])
-    return sources
-
-
 def _relative(root: str, path: str) -> Optional[str]:
     """``path`` relative to ``root`` with forward slashes; None when it is outside."""
     try:
@@ -292,12 +283,13 @@ def watched_paths(loaded: LoadedConfig) -> List[str]:
     """The repository paths a change to which changes the instructions, or the project file.
 
     Each name the project file could have at the root, whichever is in force:
-    deleting the one in force puts the next in its place. Then the project
+    deleting the one in force puts the next in its place. With them the name
+    each one's 1.x original is kept as. Then the project
     file in force if it is elsewhere, and every ``file:`` path in force that
     names a path inside the repository (``ws.repository_parts``, as ``_read``
     checks it).
     """
-    paths: List[str] = list(PROJECT_CONFIG_NAMES)
+    paths: List[str] = [*PROJECT_CONFIG_NAMES, *KEPT_CONFIG_NAMES]
     project = _relative(loaded.root, loaded.project_path) if loaded.project_path else None
     if project and project not in paths:
         paths.append(project)
@@ -312,17 +304,12 @@ def watched_paths(loaded: LoadedConfig) -> List[str]:
     return paths
 
 
-def describe(loaded: LoadedConfig) -> List[Dict[str, Any]]:
-    """One row per role or seat text in force, for ``status``, ``summary``, ``config show`` and ``doctor``."""
-    return [source._asdict() for source in _all_sources(loaded)]
-
-
 def _notice_what(role: str) -> str:
     """What ``role``'s instructions in the project file are said to do, in its notice."""
-    if role not in KNOWN_ROLES:
+    if role not in RUN_ROLES:
         return "sets reviewer instructions"
     what = "gives the %s standing orders" % role.replace("_", " ")
-    return (what + ", and it runs with write access") if role in WRITE_ROLES else what
+    return (what + ", and it runs with write access") if role in WRITE_RUN_ROLES else what
 
 
 def project_notices(loaded: LoadedConfig) -> List[str]:
@@ -334,7 +321,7 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
     text, only able to add things to look at, cannot match.
     """
     project = loaded.project_layer
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     found = [
         ("instructions.%s" % role, _notice_what(role))
         for role in ROLES
@@ -355,7 +342,7 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
     ]
 
 
-# --------------------------------------------------------------------------- the writing roles (T4)
+# --------------------------------------------------------------------------- the writing roles
 
 #: Where ``start`` keeps the writing roles' instructions, under the workflow directory.
 FROZEN_FILE = ws.FROZEN_INSTRUCTIONS_FILE
@@ -372,7 +359,7 @@ _WRITING_PREAMBLE = (
 #: What a writing role is called in an ``Overrides-instruction:`` marker, and its ``instructions`` key.
 _MARKER_ROLES = {"implementer": "implementer", "fixer": "review_fixer", "review_fixer": "review_fixer"}
 
-#: An override marker (T4 plan, 1.7); a dash or an em dash between the role and the quote.
+#: An override marker; a dash or an em dash between the role and the quote.
 MARKER_RE = re.compile(r'^\s*[-*]?\s*Overrides-instruction:\s*(\w+)\s*[\u2014-]+\s*"(.+)"\s*$')
 
 
@@ -390,12 +377,7 @@ def _text_sha(text: str) -> str:
 
 def freeze_pairs(loaded: LoadedConfig) -> Dict[str, List[Tuple[str, Source]]]:
     """Each writing role's ``(text, source)`` pairs, read once now (``_read``'s checks included)."""
-    return {role: resolve_pairs(loaded, role) for role in WRITE_ROLES}
-
-
-def freeze(loaded: LoadedConfig) -> Dict[str, Resolved]:
-    """Each writing role's instructions, read now through :func:`resolve` (``_read``'s checks included)."""
-    return {role: _joined(pairs) for role, pairs in freeze_pairs(loaded).items()}
+    return {role: resolve_pairs(loaded, role) for role in WRITE_RUN_ROLES}
 
 
 def write_frozen(workspace: ws.Workspace, loaded: LoadedConfig, start_tree: str) -> "tuple[str, List[str]]":
@@ -427,8 +409,8 @@ def frozen(
     """``role``'s instructions as ``start`` froze them, and "" or the warning to print.
 
     ``recorded`` is the digest the 2.0 home keeps (``home_state
-    .instructions_digest``). None is a workflow started before T4: the
-    current text is served, with a warning (open question 8). A file that is
+    .instructions_digest``). None is a workflow whose ``start`` recorded none:
+    the current text is served, with a warning. A file that is
     missing, does not match the digest, or does not parse raises
     :class:`InstructionsError` (the stage exits 2).
     """
@@ -470,7 +452,7 @@ def frozen(
 def writing_texts(workspace: ws.Workspace, loaded: LoadedConfig, recorded: Optional[str]) -> Dict[str, str]:
     """Each writing role's text as :func:`frozen` serves it; the current text where it cannot (markers)."""
     texts: Dict[str, str] = {}
-    for role in WRITE_ROLES:
+    for role in WRITE_RUN_ROLES:
         try:
             resolved, _ = frozen(workspace, loaded, role, recorded)
         except InstructionsError:

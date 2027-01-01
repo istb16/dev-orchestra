@@ -1,4 +1,4 @@
-"""Every human gate keeps the human's words, and nothing else is recorded as theirs (T8 plan, section 8)."""
+"""Every human gate keeps the human's words, and nothing else is recorded as theirs."""
 
 from __future__ import annotations
 
@@ -23,6 +23,9 @@ PLAN = "# Plan\n\n## Proposed Change\nPrint something else.\n\n## Files to Modif
 
 #: Exactly as typed: the spaces, the quotes and the other scripts are kept.
 WORDS = 'Yes -- "go ahead", 進めて;  but tell me first.'
+
+#: What an argument that is not UTF-8 arrives as on POSIX.
+NOT_UTF8 = "Yes \udcff"
 
 #: The gates of ``approvals.jsonl`` each test below goes through.
 OF_A_WORKFLOW = {"questions_answer", "design_approve", "triage_confirm", "stop_clear", "accept"}
@@ -118,6 +121,24 @@ class TestWorkflowGates(ReviewCase):
                 (line,) = lines_of(self.workspace(), gate)
                 self.assertEqual((line["note"], line["confirmed_by"]), (WORDS, "human"))
 
+    def test_words_that_are_not_utf8_are_refused(self):
+        """Lone surrogates, which a POSIX argument that is not UTF-8 arrives as, can be written nowhere."""
+        path = os.path.join(self.tmp, "blocks.md")
+        ws.write_text(path, QUESTION)
+        self.assertEqual(run_cli("questions", "record", "--file", path)[0], 6)
+        home_state.record_stop(self.store, "ref", self.workspace().workflow, "x")
+        self.assertIn("not valid UTF-8", self.refused_untouched(2, "stop", "clear", "--note", NOT_UTF8))
+        self.assertIsNotNone(home_state.read_stop(self.store))
+        self.ok("stop", "clear", "--note", WORDS)
+        for argv in (
+            ("questions", "answer", "Q1", "--text", NOT_UTF8),
+            ("questions", "answer", "Q1", "--delegate", "--text", NOT_UTF8),
+            ("design", "approve", "--note", NOT_UTF8),
+            ("accept", "--note", NOT_UTF8),
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn("not valid UTF-8", self.refused_untouched(2, *argv))
+
     def test_no_gate_is_left_out(self):
         self.assertEqual(OF_A_WORKFLOW | OF_A_SWEEP, set(interventions.GATE_RECORDS))
 
@@ -126,6 +147,9 @@ class TestSweepGate(ReleaseCase):
     def test_every_gate_record_has_words(self):
         self.sweep(finding())
         self.triage("accepted", "F1")
+        code, _out, err = run_cli("release", "defer", "c01/F1", "--note", NOT_UTF8)
+        self.assertEqual(code, 2, err)
+        self.assertIn("not valid UTF-8", err)
         code, out, err = run_cli("release", "defer", "c01/F1", "--note", WORDS)
         self.assertEqual(code, 0, out + err)
         (line,) = lines_of(self.chunk(), "release_defer")

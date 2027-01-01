@@ -1,4 +1,4 @@
-"""``drive``: run the pipeline's next steps until one needs the host or the human (T4 plan, 2.6).
+"""``drive``: run the pipeline's next steps until one needs the host or the human.
 
 Why. Without it the host runs each stage itself and waits on it by looping on
 ``jobs wait`` -- the wait loop lesson 9 of the Epic counts. ``drive`` takes
@@ -34,14 +34,14 @@ The home is outside every sandboxed role's writable root; ``test`` code is
 not sandboxed, so the lock is read again after every step (one that no
 longer names this driver stops with 13), ``status.json`` and
 ``heartbeat.json`` are written from what the driver holds in memory, and a
-``next.json`` changed during the guarded ``test`` is a T3 chain stop.
+``next.json`` changed during the guarded ``test`` is a stop of the records' chain.
 
 **Choosing the next step**, from ``next.json``'s ``allowed[]``
 (:func:`choose`): a ``triage`` entry stops with 11; a gate stops with its
 row; a pick of ``test`` stops with 14 when a file changed since the last test
-is on ``protected.TEST_INFRA`` -- **the listed files only**: code reached any
+is one of ``protected.is_test_infra`` -- **the listed files only**: code reached any
 other way (``tests/*.py``, ``sitecustomize.py``, helper scripts) runs with no
-human look first (decision 7); otherwise the first entry by
+human look first; otherwise the first entry by
 :data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
 A`` a cast whose required seats do not fit the ceiling stops with 15 before
 any step, until the host answers with ``cast set``; ``next.json`` still
@@ -84,8 +84,8 @@ from .console import emit_json, err, out, plain
 
 SCHEMA = 1
 
-#: The exits ``drive`` gives (T4 plan, "``drive`` stops and exit codes"), each its owner's; 9 is
-#: ``release check``'s, and 8 stays reserved.
+#: The exits ``drive`` gives, each its owner's; 9 is ``release check``'s, and 8
+#: stays reserved.
 EXIT_END = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
@@ -130,8 +130,8 @@ DELEGATED_NOTE = (
     "again at once"
 )
 
-#: The drivable commands, first wins. ``design delegate`` is before ``design review``: after the last
-#: permitted revision both are proposed, and another round would be over the cap.
+#: The drivable commands, first wins. ``design delegate`` is before ``design review`` and ``design``:
+#: where it is proposed beside them, the plan can be approved as it is.
 PRECEDENCE: Tuple[str, ...] = (
     "questions ask",
     DELEGATE,
@@ -191,12 +191,6 @@ FOREGROUND_SECONDS = 600.0
 #: How long, once a step's job has finished, the driver waits for the ``next.json`` its worker writes
 #: after it (the job is marked finished first).
 NEXT_WAIT_SECONDS = 30.0
-
-#: The events whose ``changed`` field names what a writing run changed.
-WRITING_EVENTS: Tuple[str, ...] = ("implementer", "review_fixer")
-
-#: The test events (``review_tests.TEST_STAGES``).
-TEST_EVENTS: Tuple[str, ...] = ("test", "re-test")
 
 LOCK = "lock.json"
 HEARTBEAT = "heartbeat.json"
@@ -265,17 +259,17 @@ def changed_since_test(state: Mapping[str, Any]) -> List[str]:
     """The paths the writing runs changed after the last test event, or since ``start`` when there is none.
 
     The union of the ``changed`` fields of every writing event
-    (:data:`WRITING_EVENTS`) after the last ``test`` or ``re-test`` event.
+    (:data:`pipeline.WRITING_EVENTS`) after the last ``test`` or ``re-test`` event.
     """
     events = state.get("events")
     found: List[str] = []
     for event in events if isinstance(events, list) else []:
         if not isinstance(event, dict):
             continue
-        if event.get("stage") in TEST_EVENTS:
+        if event.get("stage") in pipeline.TEST_STAGES:
             found = []
             continue
-        if event.get("stage") not in WRITING_EVENTS:
+        if event.get("stage") not in pipeline.WRITING_EVENTS:
             continue
         changed = event.get("changed")
         for path in changed if isinstance(changed, list) else []:
@@ -285,7 +279,7 @@ def changed_since_test(state: Mapping[str, Any]) -> List[str]:
 
 
 def test_infra(changed: Sequence[str], commands: Sequence[Sequence[str]]) -> List[str]:
-    """The paths of ``changed`` on ``protected.TEST_INFRA`` or named by ``tests.commands``."""
+    """The paths of ``changed`` that ``protected.is_test_infra`` names, given ``tests.commands``."""
     return [path for path in changed if protected_mod.is_test_infra(path, commands)]
 
 
@@ -380,6 +374,18 @@ def after_step(command: str, code: Optional[int]) -> Optional[Stop]:
     return stop(EXIT_HOST_STEP, "%s exited %d, which drive does not know" % (command, code))
 
 
+def unmoved(step: Mapping[str, Any]) -> Stop:
+    """The stop when ``next.json`` is as it was before the last ``step``, as ``Driver.steps`` holds it.
+
+    A ``review`` its gate refused with 3 (the round cap, the runtime budget)
+    writes none: its own exit and reason are the stop.
+    """
+    if step.get("exit") == EXIT_BUDGET and step.get("command") == "review":
+        said = "review exited %d: %s" % (EXIT_BUDGET, plain(str(step.get("detail") or "?")))
+        return stop(EXIT_BUDGET, said)
+    return stop(EXIT_HOST_STEP, "next.json did not move after the last step")
+
+
 # --------------------------------------------------------------------------- files
 
 
@@ -424,11 +430,6 @@ def _step_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(text or "unknown"))[:80] or "unknown"
 
 
-def _read(path: str) -> Optional[Dict[str, Any]]:
-    found = ws.read_json(path, None)
-    return found if isinstance(found, dict) else None
-
-
 def new_driver_id() -> str:
     return "drive-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4])
 
@@ -469,13 +470,10 @@ def lock_state(paths: Paths, lock: Optional[Mapping[str, Any]], now: Optional[fl
     heartbeat under :data:`STALE_HEARTBEAT_SECONDS` old too.
     """
     pid = (lock or {}).get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not execution_tree.pid_alive(pid):
-        return ORPHANED
-    recorded = (lock or {}).get("pid_started")
-    current = execution_tree.process_started(pid)
-    if recorded and current:
-        return RUNNING if recorded == current else ORPHANED
-    beat = _read(paths.heartbeat) or {}
+    same = execution_tree.same_process(pid, (lock or {}).get("pid_started")) if ws.is_pid(pid) else False
+    if same is not None:
+        return RUNNING if same else ORPHANED
+    beat = ws.read_object(paths.heartbeat) or {}
     at = ws.epoch_of(beat.get("ts"))
     if driver_of(beat) != driver_of(lock) or at is None:
         return ORPHANED
@@ -485,7 +483,7 @@ def lock_state(paths: Paths, lock: Optional[Mapping[str, Any]], now: Optional[fl
 
 def _orphan_job_runs(workspace: ws.Workspace, paths: Paths) -> str:
     """The orphan's heartbeat job when it may still run; "" when none does."""
-    beat = _read(paths.heartbeat) or {}
+    beat = ws.read_object(paths.heartbeat) or {}
     job_id = str(beat.get("job") or "")
     if not job_id:
         return ""
@@ -514,12 +512,8 @@ def _claim_stale(claim: str, seen: Optional[Mapping[str, Any]]) -> bool:
     once it is :data:`CLAIM_GRACE_SECONDS` old.
     """
     pid = (seen or {}).get("pid")
-    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
-        if not execution_tree.pid_alive(pid):
-            return True
-        recorded = (seen or {}).get("pid_started")
-        current = execution_tree.process_started(pid)
-        return bool(recorded and current and recorded != current)
+    if ws.is_pid(pid):
+        return execution_tree.same_process(pid, (seen or {}).get("pid_started")) is False
     try:
         age = time.time() - os.path.getmtime(claim)
     except OSError:
@@ -534,7 +528,7 @@ def _clear_stale_claim(claim: str) -> bool:
     found stale (another driver's fresh claim, made in between), it is put
     back and nothing is cleared.
     """
-    seen = _read(claim)
+    seen = ws.read_object(claim)
     if not os.path.lexists(claim) or not _claim_stale(claim, seen):
         return False
     moved = "%s.%s.stale" % (claim, uuid.uuid4().hex)
@@ -542,7 +536,7 @@ def _clear_stale_claim(claim: str) -> bool:
         os.replace(claim, moved)
     except OSError:
         return False
-    if _read(moved) != seen:
+    if ws.read_object(moved) != seen:
         try:
             os.link(moved, claim)  # back, unless a newer claim is there already
         except OSError:
@@ -583,7 +577,7 @@ def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
     if not _create(claim, mine) and not (_clear_stale_claim(claim) and _create(claim, mine)):
         raise DriveRefused("another driver is taking over the orphaned driver %s" % label)
     try:
-        again = _read(paths.lock)
+        again = ws.read_object(paths.lock)
         if driver_of(again) != orphan:
             raise DriveRefused(
                 "the lock changed during the takeover: it names %s now" % (driver_of(again) or "nothing")
@@ -593,7 +587,7 @@ def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
                 os.replace(paths.lock, paths.stale(label))
         except OSError as exc:
             raise DriveRefused("the orphaned lock could not be moved aside: %s" % exc) from exc
-        if not _create(paths.lock, lock) or driver_of(_read(paths.lock)) != lock.get("driver"):
+        if not _create(paths.lock, lock) or driver_of(ws.read_object(paths.lock)) != lock.get("driver"):
             raise DriveRefused("another driver took the lock during the takeover")
     finally:
         try:
@@ -619,11 +613,11 @@ def acquire(workspace: ws.Workspace, paths: Paths, workflow: str) -> Dict[str, A
         "workflow": workflow,
     }
     if _create(paths.lock, lock):
-        if driver_of(_read(paths.lock)) != lock["driver"]:
+        if driver_of(ws.read_object(paths.lock)) != lock["driver"]:
             raise DriveRefused("another driver took the lock")
         _first_beat(paths, lock)
         return lock
-    current = _read(paths.lock)
+    current = ws.read_object(paths.lock)
     if lock_state(paths, current) == RUNNING:
         raise DriveRefused(
             "another drive is running for %s (driver %s, pid %s): wait for it, or stop its step with "
@@ -650,7 +644,7 @@ def _first_beat(paths: Paths, lock: Mapping[str, Any]) -> None:
 
 def release(paths: Paths, lock: Mapping[str, Any]) -> None:
     """Remove the lock if it still names this driver."""
-    if driver_of(_read(paths.lock)) == lock.get("driver"):
+    if driver_of(ws.read_object(paths.lock)) == lock.get("driver"):
         try:
             os.remove(paths.lock)
         except OSError:
@@ -750,7 +744,7 @@ class Driver:
     # -- reading -----------------------------------------------------------
 
     def read_next(self) -> Optional[Dict[str, Any]]:
-        return _read(self.workspace.next_path)
+        return ws.read_object(self.workspace.next_path)
 
     def infra(self) -> List[str]:
         state = self.workspace.read_state()
@@ -792,7 +786,7 @@ class Driver:
                 current = self.read_next()
                 seq = current.get("seq") if current is not None and ws.is_int(current.get("seq")) else None
                 if last_seq is not None and seq == last_seq:
-                    return self._end(stop(EXIT_HOST_STEP, "next.json did not move after the last step"), seq)
+                    return self._end(unmoved(self.steps[-1]), seq)
                 # Before the pick: a step killed after it approved may leave nothing proposed.
                 untold = self._unannounced()
                 if untold is not None:
@@ -814,6 +808,7 @@ class Driver:
                         "args": dict(picked.args),
                         "job": result.job or None,
                         "exit": result.exit,
+                        "detail": result.detail,
                         "seconds": round(result.seconds, 1),
                     }
                 )
@@ -861,7 +856,7 @@ class Driver:
 
     def _told(self, entry: Any) -> bool:
         """Whether a driver told of ``entry``; :data:`ANNOUNCED` missing or unreadable means none did."""
-        return (_read(self.paths.announced) or {}).get("approval") == home_state.digest_of(entry)
+        return (ws.read_object(self.paths.announced) or {}).get("approval") == home_state.digest_of(entry)
 
     def _unannounced(self) -> Optional[Stop]:
         """Before a step: the stop for a delegated approval in force that no driver told of."""
@@ -884,7 +879,7 @@ class Driver:
         held = fix_stop(self.workspace.read_state())
         if held is not None:
             return held
-        if driver_of(_read(self.paths.lock)) != self.driver:
+        if driver_of(ws.read_object(self.paths.lock)) != self.driver:
             return stop(EXIT_HOST_STEP, "the drive lock no longer names this driver (%s)" % self.driver)
         return self._infeasible() if self.ctx.loaded.gate_level() == "A" else None
 
@@ -1080,9 +1075,9 @@ def read_status(store: home_state.Store, workflow: str, log_lines: int = 0) -> D
     driver ever ran.
     """
     paths = paths_of(store, workflow)
-    lock = _read(paths.lock)
-    status = _read(paths.status)
-    beat = _read(paths.heartbeat)
+    lock = ws.read_object(paths.lock)
+    status = ws.read_object(paths.status)
+    beat = ws.read_object(paths.heartbeat)
     if lock is not None or os.path.lexists(paths.lock):
         state = lock_state(paths, lock)
     elif status is not None:

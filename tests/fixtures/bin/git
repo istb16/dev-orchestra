@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A logging stand-in for git, for the cross-process tests of T2's stop rule (T2-N12 b, c).
+"""A logging stand-in for git, for the cross-process tests of the stop rule.
 
 Every call is logged -- its argv, its cwd, its pid, its parent's pid and the
 time it started --

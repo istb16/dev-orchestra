@@ -1,4 +1,4 @@
-"""Fallbacks: what a failed run of a seat does next, and what ``fallbacks.jsonl`` says of it (T4 PR 2).
+"""Fallbacks: what a failed run of a seat does next, and what ``fallbacks.jsonl`` says of it.
 
 The policy (``fallback.decide`` and ``Chain``) is checked on its own first.
 Then the plan's "Expected ``fallbacks.jsonl`` sequences": each row runs a
@@ -41,6 +41,7 @@ from orchestra import optimization as opt_mod
 from orchestra import workspace as ws
 from orchestra.providers import base as provider_base
 from orchestra.providers import get_provider
+from orchestra.providers import mock as mock_provider
 
 OTHER = "othermock"
 THIRD = "thirdmock"
@@ -57,6 +58,18 @@ def install_othermock(case: CliCase) -> None:
     case.write_user_provider(OTHER, fixture_text("fallback", "othermock.py"))
     case.load_user_providers()
     provider_base.clear_discovery_cache()
+
+
+class OtherMockCase(CliCase):
+    """``othermock`` is installed, and sits the roles of ``ROLES``."""
+
+    ROLES: ClassVar[Dict[str, Any]] = {}
+
+    def configure(
+        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
+    ) -> None:
+        install_othermock(self)
+        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
 
 def install_thirdmock(case: CliCase) -> None:
@@ -240,7 +253,7 @@ def failed(
 
 
 class TestClassify(unittest.TestCase):
-    """F13: ``fallback.classify``, the one classifier of every seat's runs."""
+    """``fallback.classify``, the one classifier of every seat's runs."""
 
     def test_an_answered_run(self):
         ok = provider_base.RunResult(True, 0, "reply", "", ["cli"], 1.0)
@@ -268,7 +281,7 @@ class TestClassify(unittest.TestCase):
 
 
 class TestProviderClassification(unittest.TestCase):
-    """F10 and F20: ``Provider.classify_failure`` per adapter, on its CLI's error lines only."""
+    """``Provider.classify_failure`` per adapter, on its CLI's error lines only."""
 
     def classes(self, name: str) -> Dict[str, str]:
         provider = get_provider(name)
@@ -331,6 +344,19 @@ class TestProviderClassification(unittest.TestCase):
                 self.assertEqual(provider.classify_failure(failed(stderr, timed_out=True)), "quota")
                 self.assertEqual(provider.classify_failure(failed(stderr, stalled=True)), "quota")
 
+    def test_codex_transcript_on_stderr_is_no_limit(self):
+        """Without ``--json`` stderr holds the prompt, the model's text and its commands' output."""
+        transcript = (
+            "OpenAI Codex v0.140.0\n--------\nmodel: gpt-x\n--------\nuser\nwhy a rate limit?\n"
+            "codex\nThe client raises 401 Unauthorized after too many requests.\n"
+        )
+        provider = get_provider("codex")
+        self.assertEqual(provider.classify_failure(failed(transcript, timed_out=True)), "timeout")
+        self.assertEqual(provider.classify_failure(failed(transcript)), "crash")
+        for line in ("ERROR: You've hit your usage limit.", "2026-12-01T00:00:00Z ERROR codex: usage limit"):
+            with self.subTest(line=line):
+                self.assertEqual(provider.classify_failure(failed(transcript + line + "\n")), "quota")
+
     def test_the_models_own_text_is_no_limit(self):
         """A timeout or crash whose reply mentions 429, quota or a rate limit stays what it was."""
         text = (
@@ -365,21 +391,21 @@ class TestProviderClassification(unittest.TestCase):
 
     def test_claudes_error_result_reaches_stderr(self):
         """Claude reports a limit as its ``is_error`` result: ``postprocess`` puts that line on stderr."""
-        from orchestra.providers.claude import parse_stream_json
+        from orchestra.providers.claude import _answer_from_events
 
         limit = "Claude AI usage limit reached|1"
         event = {"type": "result", "subtype": "success", "is_error": True, "result": limit}
-        text, note = parse_stream_json(json.dumps(event) + "\n")
+        text, note = _answer_from_events([event])
         self.assertEqual(text, "Claude AI usage limit reached|1")
         self.assertIn("Claude AI usage limit reached", note)
         self.assertEqual(get_provider("claude").classify_failure(failed(note, stdout=str(text))), "quota")
         plain = {"type": "result", "subtype": "success", "is_error": False, "result": "Done: 429 rate limit"}
-        _, quiet = parse_stream_json(json.dumps(plain) + "\n")
+        _, quiet = _answer_from_events([plain])
         self.assertEqual(quiet, "")
 
 
 class TestIgnoredManifest(CliCase):
-    """F19: ``stage_runner.ignored_manifest`` in each direction, and when it cannot be read."""
+    """``stage_runner.ignored_manifest`` in each direction, and when it cannot be read."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -407,7 +433,7 @@ class TestIgnoredManifest(CliCase):
         self.assertIn("build/c.txt", self.manifest() or {})
 
     def test_a_same_size_rewrite_is_seen_by_its_mtime(self):
-        """F16: the same number of bytes, only the mtime moved: still a change."""
+        """The same number of bytes, only the mtime moved: still a change."""
         path = os.path.join(self.project, "build", "a.txt")
         before = self.manifest()
         assert before is not None
@@ -445,7 +471,7 @@ class TestIgnoredManifest(CliCase):
 # --------------------------------------------------------------------------- review rows
 
 
-class FallbackReviewCase(ReviewCase):
+class FallbackReviewCase(OtherMockCase, ReviewCase):
     """A code round whose ``correctness`` seat is on ``mock``, with ``fallback: [othermock]``.
 
     ``othermock`` sits the design review, so it is an allowed vendor of the
@@ -453,12 +479,6 @@ class FallbackReviewCase(ReviewCase):
     """
 
     ROLES: ClassVar[Dict[str, Any]] = {"design_reviewer": {"provider": OTHER}}
-
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
     def round(self, failures: Dict[str, List[str]], change: Tuple[str, str] = DOCS) -> Tuple[int, str]:
         """A change, its test, then ``review`` with ``failures`` scripted: its exit, and its output."""
@@ -513,11 +533,11 @@ class MockSequences(FallbackReviewCase):
         before = charged_runs(self)
         code, said = self.round({"mock": ["missing"]})
         self.assert_sequence(code, said, 0, ["mock", OTHER], [("mock", OTHER, "missing", 1, "run")])
-        # F17: the earlier run started no CLI, so it is not charged (the reviewers run in series here).
+        # The earlier run started no CLI, so it is not charged (the reviewers run in series here).
         self.assertEqual(more_runs(before, charged_runs(self)), {OTHER: 1})
 
     def test_a_last_fallback_that_started_nothing_is_not_charged(self):
-        """F12: the chain's last run is a missing CLI: the round still saw the change (the first run
+        """The chain's last run is a missing CLI: the round still saw the change (the first run
         started), but only that first run is charged."""
         before = charged_runs(self)
         code, said = self.round({"mock": ["quota"], OTHER: ["missing"]})
@@ -530,7 +550,7 @@ class MockSequences(FallbackReviewCase):
         before = charged_runs(self)
         code, said = self.round({"mock": ["quota"]})
         self.assert_sequence(code, said, 0, ["mock", OTHER], [("mock", OTHER, "quota", 1, "run")])
-        # F11: the run handed over from is charged too, under its own provider.
+        # The run handed over from is charged too, under its own provider.
         self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 1, OTHER: 1})
 
     def test_row_4_one_timeout_is_retried_on_the_same_seat(self):
@@ -683,16 +703,36 @@ class DiversityLost(FallbackReviewCase):
 # --------------------------------------------------------------------------- writing rows
 
 
-class FallbackImplementCase(ImplementCase):
+def unresolvable(*names: str) -> Any:
+    """The providers ``names`` resolve no model."""
+    real = mock_provider.MockProvider.resolve_latest
+
+    def resolve(provider: Any, family: str) -> Any:
+        if provider.name in names:
+            raise provider_base.ModelResolutionError("no such model")
+        return real(provider, family)
+
+    return mock.patch.object(mock_provider.MockProvider, "resolve_latest", resolve)
+
+
+def guarded_once() -> Any:
+    """The guard lets one writing run through, and refuses the next."""
+    real = stage_runner.guarded
+    calls: List[int] = []
+
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) > 1:
+            raise stage_runner.GuardError("cannot guard")
+        return real(*args, **kwargs)
+
+    return mock.patch.object(stage_runner, "guarded", side_effect=guarded)
+
+
+class FallbackImplementCase(OtherMockCase, ImplementCase):
     """The implementer on ``mock``; ``othermock`` sits the fixer, so it is the implementer's fallback."""
 
     ROLES: ClassVar[Dict[str, Any]] = {"fixer": {"provider": OTHER}}
-
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
     def ran(self, failures: Dict[str, List[str]], *argv: str) -> Tuple[int, str]:
         script(self, failures)
@@ -761,7 +801,7 @@ class WritingSequences(FallbackImplementCase):
         return os.path.join(self.project, "build", "out.txt")
 
     def test_row_13c_an_ignored_file_rewritten_is_blocked_dirty(self):
-        """F19: a pre-existing ignored file changed (size and mtime) is no clean tree."""
+        """A pre-existing ignored file changed (size and mtime) is no clean tree."""
         path = self.ignored_build()
         self.approve()
         self.edits("implementer", files={"build/out.txt": "rewritten by the run, longer than before\n"})
@@ -773,7 +813,7 @@ class WritingSequences(FallbackImplementCase):
         self.assertEqual(ws.read_text(path), "rewritten by the run, longer than before\n")
 
     def test_row_13d_an_ignored_file_deleted_is_blocked_dirty(self):
-        """F19: a pre-existing ignored file removed by the run is no clean tree either."""
+        """A pre-existing ignored file removed by the run is no clean tree either."""
         path = self.ignored_build()
         self.approve()
         self.edits("implementer", delete=["build/out.txt"])
@@ -784,7 +824,7 @@ class WritingSequences(FallbackImplementCase):
         self.assertFalse(os.path.exists(path))
 
     def test_a_fallback_that_cannot_launch_ends_the_chain(self):
-        """F18: the fallback's ``launch_problems`` refuses it: exhausted, no line, the tree as it was."""
+        """The fallback's ``launch_problems`` refuses it: exhausted, no line, the tree as it was."""
         self.approve()
         real = stages_build.launch_problems
 
@@ -804,6 +844,43 @@ class WritingSequences(FallbackImplementCase):
         self.assertIs(event.get("fallbacks_exhausted"), True)
         self.assertNotIn("attempts", event, "one run was made")
         self.assertEqual(self.app(), "print('app')\n")
+
+    def test_a_model_that_cannot_be_resolved_switches(self):
+        self.approve()
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        with unresolvable("mock"):
+            code, said = self.ran({})
+        self.assertEqual(code, 0, said)
+        self.assertEqual(runs_of(self, "implementer"), [OTHER])
+        self.assertEqual([shape(line) for line in lines(self)], [("mock", OTHER, "missing", 1, "run")])
+        self.assertEqual([a["class"] for a in self.events("implementer")[-1]["attempts"]], ["missing", "ok"])
+        self.assertEqual(self.app(), "print('changed')\n")
+
+    def spent(self) -> Tuple[int, int]:
+        """The implementer's attempts and the delegated runs the ledger holds."""
+        found = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
+        return (found.get("attempts") or {}).get("implementer", 0), found.get("total_delegated_runs") or 0
+
+    def test_a_guard_error_on_the_fallback_records_the_run_before_it(self):
+        self.approve()
+        before = charged_runs(self)
+        with guarded_once():
+            code, said = self.ran({"mock": ["quota"]})
+        self.assertEqual(code, 1, said)
+        self.assertIn("the implementer's fallback to %s cannot run: cannot guard" % OTHER, said)
+        event = self.events("implementer")[-1]
+        self.assertEqual((event["status"], event["provider"]), ("failed", "mock"))
+        self.assertIs(event.get("fallbacks_exhausted"), True)
+        self.assertEqual(self.spent(), (1, 1))
+        self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 1})
+
+    def test_a_guard_error_after_no_launch_gives_the_attempt_back(self):
+        self.approve()
+        with unresolvable("mock"), guarded_once():
+            code, said = self.ran({})
+        self.assertEqual(code, 2, said)
+        self.assertEqual(self.spent(), (0, 0))
+        self.assertEqual(self.events("implementer"), [])
 
     def test_every_fallback_used_by_a_writing_seat(self):
         self.approve()
@@ -870,7 +947,7 @@ class FixSequences(FallbackImplementCase):
         self.assertEqual(self.worktree_dirs(), [])
 
     def test_a_fallback_worktree_that_cannot_be_made(self):
-        """F18: the fresh worktree for the fallback fails: the chain ends exhausted, nothing is left."""
+        """The fresh worktree for the fallback fails: the chain ends exhausted, nothing is left."""
         self.fix_ready()
         real = worktrees.create
         made: List[str] = []
@@ -896,26 +973,31 @@ class FixSequences(FallbackImplementCase):
         self.assertEqual(self.worktree_dirs(), [], "the first worktree went before the second was tried")
 
     def test_a_guard_error_on_the_fallback_leaves_no_worktree(self):
-        """F9: the fallback's run cannot be guarded after ``prepare`` made it a fresh worktree: refused,
-        and that fresh worktree (``held["made"]``) is removed as well."""
+        """The fallback's run cannot be guarded after ``prepare`` made it a fresh worktree: the fix
+        failed on the run before it, and that fresh worktree is removed as well."""
         self.fix_ready()
-        real = stage_runner.guarded
-        calls: List[str] = []
-
-        def guarded(*args: Any, **kwargs: Any) -> Any:
-            calls.append(str(args[3]))
-            if len(calls) > 1:
-                raise stage_runner.GuardError("the fallback's tree cannot be guarded")
-            return real(*args, **kwargs)
-
-        with mock.patch.object(stage_runner, "guarded", side_effect=guarded):
+        with guarded_once() as guarded:
             code, said = self.fix({"mock": ["quota"]})
-        self.assertEqual(code, 2, said)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(code, 1, said)
+        self.assertEqual(guarded.call_count, 2)
         self.assertEqual(runs_of(self, "fixer"), ["mock"])
-        self.assertIn("not running the fixer: the fallback's tree cannot be guarded", said)
+        self.assertIn("the fixer's fallback to %s cannot run: cannot guard" % OTHER, said)
+        event = self.events("review_fixer")[-1]
+        self.assertEqual((event["status"], event["provider"]), ("failed", "mock"))
         self.assertEqual(self.app(), "print('app')\n", "nothing was applied")
         self.assertEqual(self.worktree_dirs(), [], "the fresh worktree went too")
+
+    def test_a_model_no_seat_can_resolve_fails_the_fix_and_leaves_no_worktree(self):
+        self.fix_ready()
+        with unresolvable("mock", OTHER):
+            code, said = self.fix({})
+        self.assertEqual(code, 1, said)
+        self.assertIn("the fixer failed: no such model", said)
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(
+            (event["status"], [a["class"] for a in event["attempts"]]), ("failed", ["missing"] * 2)
+        )
+        self.assertEqual(self.worktree_dirs(), [])
 
     def test_row_17_quota_after_an_edit_keeps_the_worktree(self):
         self.fix_ready()
@@ -932,19 +1014,13 @@ class FixSequences(FallbackImplementCase):
 # --------------------------------------------------------------------------- design and preflight
 
 
-class DesignSequence(CliCase):
+class DesignSequence(OtherMockCase):
     """Row 18: the architect through ``run_seat``; ``othermock`` sits the questioner."""
 
     ROLES: ClassVar[Dict[str, Any]] = {"questioner": {"provider": OTHER}}
 
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
-
     def start(self) -> None:
-        """A cast without the casting judge (T6), so the scripted failures are the architect's."""
+        """A cast without the casting judge, so the scripted failures are the architect's."""
         super().start()
         store = home_state.open_store(self.project)
         cast = cast_mod.load(self.workspace(), store)
@@ -965,7 +1041,7 @@ class DesignSequence(CliCase):
         self.assertEqual((found[0]["stage"], found[0]["seat"]), ("design", "architect"))
         self.assertEqual(ws.read_text(self.workspace().plan_path), plan)
         state = self.workspace().read_state()
-        # The design stage records its event under the 1.x stage name (pipeline.CAST_EVENTS).
+        # The design stage records its event under its role's name (pipeline.CAST_EVENTS).
         events = [e for e in state.get("events") or [] if e.get("stage") == "architect"]
         self.assertEqual(events[-1]["status"], "ok")
         self.assertNotIn("fallbacks_exhausted", events[-1])
@@ -1042,7 +1118,7 @@ class DesignSequence(CliCase):
         self.assertEqual(more_runs(before, charged_runs(self)), {OTHER: 1, "mock": 1})
 
     def test_an_unreadable_question_reply_is_reminded_then_switched(self):
-        """F9: ``questions_unreadable`` refuses a reply with no ``## Question`` block: the same seat
+        """``questions_unreadable`` refuses a reply with no ``## Question`` block: the same seat
         again with the questioner's rule as a reminder; a second unreadable reply moves the seat."""
         self.start()
         self.reply("questioner", "No questions.\n")

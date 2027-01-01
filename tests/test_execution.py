@@ -373,7 +373,7 @@ class TestOnLine(IsolatedCase):
             # Takes the drain's lock: called under it, this would never return.
             observed.append((drain.last_seen(), len(drain.text())))
 
-        drain = execution_drain._Drain(check)
+        drain = execution_drain.Drain(check)
         before = drain.last_seen()
         thread = threading.Thread(target=drain.pump, args=(io.BytesIO(b"a\nb\n"),), daemon=True)
         thread.start()
@@ -425,7 +425,7 @@ class TestOnLine(IsolatedCase):
             seen.append(line)
 
         with mock.patch.object(execution_drain, "_LINE_QUEUE_SIZE", 2):
-            drain = execution_drain._Drain(stuck)
+            drain = execution_drain.Drain(stuck)
         text = "".join("%d\n" % i for i in range(20))
         thread = threading.Thread(target=drain.pump, args=(io.BytesIO(text.encode()),), daemon=True)
         thread.start()
@@ -444,7 +444,7 @@ class TestOnLine(IsolatedCase):
             calls.append(line)
             time.sleep(0.5)
 
-        drain = execution_drain._Drain(slow)
+        drain = execution_drain.Drain(slow)
         drain.pump(io.BytesIO(b"a\nb\nc\nd\n"))
         drain.finish(0.1)
         time.sleep(1.5)
@@ -460,7 +460,7 @@ class TestOnLine(IsolatedCase):
                 return pieces.pop(0) if pieces else b""
 
         seen: List[str] = []
-        drain = execution_drain._Drain(seen.append)
+        drain = execution_drain.Drain(seen.append)
         drain.pump(Pieces())
         drain.finish(10)
         self.assertEqual(seen, ["one\n", "two あ\n", "three"])
@@ -519,7 +519,7 @@ class TestProcessTree(IsolatedCase):
         """
         pid_file = os.path.join(self.project, "grandchild.pid")
         self.addCleanup(end_pid_in, pid_file)
-        original = execution_drain._Drain.mark
+        original = execution_drain.Drain.mark
 
         def mark(drain):
             taken = original(drain)
@@ -527,7 +527,7 @@ class TestProcessTree(IsolatedCase):
                 pass
             return taken
 
-        with mock.patch.object(execution_drain._Drain, "mark", mark):
+        with mock.patch.object(execution_drain.Drain, "mark", mark):
             return execution.execute(
                 [*python_code(parent), pid_file], cwd=self.project, timeout=120, on_line=on_line
             )
@@ -562,8 +562,8 @@ class TestProcessTree(IsolatedCase):
         pid_file = os.path.join(self.project, "grandchild.pid")
         self.addCleanup(end_pid_in, pid_file)
         original_mark, original_pump, original_spawn = (
-            execution_drain._Drain.mark,
-            execution_drain._Drain.pump,
+            execution_drain.Drain.mark,
+            execution_drain.Drain.pump,
             execution._spawn,
         )
         spawned: List[subprocess.Popen] = []
@@ -585,15 +585,15 @@ class TestProcessTree(IsolatedCase):
                 time.sleep(0.01)
             # A leftover that ends when released is gone well within this.
             deadline = time.monotonic() + 1
-            while spawned and execution_tree._group_running(spawned[0].pid) and time.monotonic() < deadline:
+            while spawned and execution_tree.group_running(spawned[0].pid) and time.monotonic() < deadline:
                 time.sleep(0.01)
             original_pump(drain, stream)
 
         seen: List[str] = []
         with (
             mock.patch.object(execution, "_spawn", spawn),
-            mock.patch.object(execution_drain._Drain, "mark", mark),
-            mock.patch.object(execution_drain._Drain, "pump", slow_pump),
+            mock.patch.object(execution_drain.Drain, "mark", mark),
+            mock.patch.object(execution_drain.Drain, "pump", slow_pump),
         ):
             outcome = execution.execute(
                 [*python_code(parent), pid_file], cwd=self.project, timeout=120, on_line=seen.append
@@ -633,8 +633,8 @@ class TestProcessTree(IsolatedCase):
         group = {"member": True}
         marked = threading.Event()
         original_mark, original_pump, original_spawn = (
-            execution_drain._Drain.mark,
-            execution_drain._Drain.pump,
+            execution_drain.Drain.mark,
+            execution_drain.Drain.pump,
             execution._spawn,
         )
 
@@ -668,8 +668,8 @@ class TestProcessTree(IsolatedCase):
             mock.patch.object(execution, "_spawn", spawn),
             mock.patch.object(execution_tree.os, "killpg", killpg, create=True),
             mock.patch.object(execution_tree.os, "listdir", side_effect=OSError("no /proc")),
-            mock.patch.object(execution_drain._Drain, "mark", mark),
-            mock.patch.object(execution_drain._Drain, "pump", slow_pump),
+            mock.patch.object(execution_drain.Drain, "mark", mark),
+            mock.patch.object(execution_drain.Drain, "pump", slow_pump),
         ):
             outcome = execution.execute(python_code(code), cwd=self.project, timeout=120, on_line=seen.append)
         return outcome, seen
@@ -695,7 +695,7 @@ class TestProcessTree(IsolatedCase):
         last_words = (
             "import sys\nfor i in range(50): sys.stdout.write('line %d\\n' % i)\nsys.stdout.write('result')\n"
         )
-        original = execution_drain._Drain.pump
+        original = execution_drain.Drain.pump
 
         def slow_pump(drain, stream):
             # Starved for longer than the quiet moment ``_settle`` waits for.
@@ -703,7 +703,7 @@ class TestProcessTree(IsolatedCase):
             original(drain, stream)
 
         seen: List[str] = []
-        with mock.patch.object(execution_drain._Drain, "pump", slow_pump):
+        with mock.patch.object(execution_drain.Drain, "pump", slow_pump):
             outcome = execution.execute(
                 python_code(last_words), cwd=self.project, timeout=120, on_line=seen.append
             )
@@ -727,7 +727,7 @@ class TestProcessTree(IsolatedCase):
         reader, writer = os.fdopen(read_end, "rb"), os.fdopen(write_end, "wb")
         self.addCleanup(writer.close)
         seen: List[str] = []
-        drain = execution_drain._Drain(seen.append)
+        drain = execution_drain.Drain(seen.append)
         thread = threading.Thread(target=drain.pump, args=(reader,), daemon=True)
         thread.start()
 
@@ -772,7 +772,7 @@ class TestProcessTree(IsolatedCase):
             release.wait(10)
             seen.append(line)
 
-        drain = execution_drain._Drain(slow)
+        drain = execution_drain.Drain(slow)
         thread = threading.Thread(target=drain.pump, args=(reader,), daemon=True)
         thread.start()
 
@@ -816,7 +816,7 @@ class TestProcessTree(IsolatedCase):
         proc.stdin.close.assert_called_once_with()
 
     def test_terminate_tree_reports_whether_everything_exited(self):
-        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch._spawn_kwargs())
+        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch.spawn_kwargs())
         try:
             self.assertTrue(execution_tree.terminate_tree(proc))
             self.assertIsNotNone(proc.poll())
@@ -825,7 +825,7 @@ class TestProcessTree(IsolatedCase):
                 proc.kill()
 
     def test_terminate_tree_on_an_already_dead_process_is_fine(self):
-        proc = subprocess.Popen(python_code("pass"), **execution_launch._spawn_kwargs())
+        proc = subprocess.Popen(python_code("pass"), **execution_launch.spawn_kwargs())
         proc.wait(timeout=30)
         self.assertTrue(execution_tree.terminate_tree(proc))
 
@@ -929,6 +929,21 @@ class TestProcessTree(IsolatedCase):
             self.assertTrue(execution_tree.kill_tree(4242, grace=0.2, verified=False))
         self.assertEqual(sent, [signal.SIGTERM])
 
+    def test_a_short_grace_does_not_cut_taskkill_off(self):
+        """Driven as Windows on every OS. taskkill alone reaches the children, and takes a second or more."""
+        allowed = []
+
+        def taskkill(args, timeout, **kwargs):
+            allowed.append(timeout)
+            if len(allowed) > 1:
+                raise subprocess.TimeoutExpired(args, timeout)
+
+        with as_platform(windows=True), mock.patch.object(execution_tree.subprocess, "run", taskkill):
+            self.assertTrue(execution_tree._end_tree(4242, 0.2, lambda timeout: True, lambda: None))
+            # Cut off all the same: nothing says the children are gone.
+            self.assertFalse(execution_tree._end_tree(4242, 0.2, lambda timeout: True, lambda: None))
+        self.assertGreaterEqual(min(allowed), execution_tree.KILL_GRACE_SECONDS)
+
     def test_the_last_resort_is_not_used_once_the_tree_is_gone(self):
         """After taskkill, or a group that is no longer there, the bare pid may
         already belong to someone else."""
@@ -979,7 +994,7 @@ class TestGroupEnd(IsolatedCase):
                     raise error
 
             with mock.patch.object(execution_tree.os, "killpg", killpg, create=True):
-                self.assertEqual(execution_tree._group_alive(4242), alive, repr(error))
+                self.assertEqual(execution_tree.group_alive(4242), alive, repr(error))
 
     def test_group_running_trusts_no_error(self):
         for error in (
@@ -992,7 +1007,7 @@ class TestGroupEnd(IsolatedCase):
                 raise error
 
             with mock.patch.object(execution_tree.os, "killpg", killpg, create=True):
-                self.assertFalse(execution_tree._group_running(4242), repr(error))
+                self.assertFalse(execution_tree.group_running(4242), repr(error))
 
     def test_group_running_does_not_count_a_zombie(self):
         """Read from a faked ``/proc``: pid 7 is in group 4242, pid 8 in another."""
@@ -1011,7 +1026,7 @@ class TestGroupEnd(IsolatedCase):
                 mock.patch.object(execution_tree.os.path, "exists", lambda path: path == "/proc/self/stat"),
                 mock.patch.object(execution_tree, "open", fake_open, create=True),
             ):
-                return execution_tree._group_running(4242)
+                return execution_tree.group_running(4242)
 
         other = b"8 (cli) S 1 999 999 0"
         self.assertTrue(run({"7": b"7 (mcp) server) S 1 4242 4242 0", "8": other}))
@@ -1030,12 +1045,12 @@ class TestGroupEnd(IsolatedCase):
         self.addCleanup(proc.wait)
         # Not reaped: it stays a zombie until ``proc.wait``.
         deadline = time.monotonic() + 30
-        while execution_tree._group_running(proc.pid):
+        while execution_tree.group_running(proc.pid):
             self.assertLess(time.monotonic(), deadline, "the child never exited")
             time.sleep(0.02)
-        self.assertTrue(execution_tree._group_alive(proc.pid))
+        self.assertTrue(execution_tree.group_alive(proc.pid))
         proc.wait()
-        self.assertFalse(execution_tree._group_alive(proc.pid))
+        self.assertFalse(execution_tree.group_alive(proc.pid))
 
     def test_a_group_that_outlives_sigkill_is_not_reported_gone(self):
         sent = []
@@ -1173,9 +1188,9 @@ class TestStopOnSigterm(IsolatedCase):
         self.ended: List[Tuple[int, float]] = []
         self.notes: List[str] = []
         self.group_ends = True
-        execution_tree._stop.reset()
-        self.addCleanup(execution_tree._stop.reset)
-        self.enterContext(mock.patch.object(execution_tree, "_stop_group", self.record_end))
+        execution_tree.stop_state.reset()
+        self.addCleanup(execution_tree.stop_state.reset)
+        self.enterContext(mock.patch.object(execution_tree, "stop_group", self.record_end))
         self.enterContext(mock.patch.object(execution_tree, "_note", self.notes.append))
         self.enterContext(mock.patch.object(execution_tree.os, "_exit", self.fake_exit))
 
@@ -1192,20 +1207,20 @@ class TestStopOnSigterm(IsolatedCase):
         return mock.Mock(pid=pid, returncode=None)
 
     def assert_left_clean(self) -> None:
-        self.assertEqual(execution_tree._stop.active, [])
-        self.assertIs(execution_tree._stop.spawning, False)
+        self.assertEqual(execution_tree.stop_state.active, [])
+        self.assertEqual(execution_tree.stop_state.spawning, [])
 
     def test_sigterm_ends_the_active_cli_then_exits(self):
-        execution_tree._stop.active.append(self.running_cli())
+        execution_tree.stop_state.active.append(self.running_cli())
         with self.assertRaises(_Exited) as caught:
             execution_tree._on_sigterm(signal.SIGTERM, None)
-        self.assertEqual(self.ended, [(4242, execution_tree._STOP_GRACE_SECONDS)])
+        self.assertEqual(self.ended, [(4242, execution_tree.STOP_GRACE_SECONDS)])
         self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
         self.assertEqual(self.notes, [])
 
     def test_a_cli_group_that_cannot_be_ended_is_noted_before_exiting(self):
         self.group_ends = False
-        execution_tree._stop.active.append(self.running_cli())
+        execution_tree.stop_state.active.append(self.running_cli())
         with self.assertRaises(_Exited) as caught:
             execution_tree._on_sigterm(signal.SIGTERM, None)
         self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
@@ -1215,7 +1230,7 @@ class TestStopOnSigterm(IsolatedCase):
 
     def test_a_reaped_cli_is_not_signalled(self):
         """Its pid may be someone else's by now."""
-        execution_tree._stop.active.append(mock.Mock(pid=4242, returncode=0))
+        execution_tree.stop_state.active.append(mock.Mock(pid=4242, returncode=0))
         with self.assertRaises(_Exited):
             execution_tree._on_sigterm(signal.SIGTERM, None)
         self.assertEqual(self.ended, [])
@@ -1231,11 +1246,51 @@ class TestStopOnSigterm(IsolatedCase):
 
         with mock.patch.object(execution.subprocess, "Popen", popen), self.assertRaises(_Exited):
             execution.execute([sys.executable], cwd=self.project, timeout=5)
-        self.assertEqual(self.ended, [(4242, execution_tree._STOP_GRACE_SECONDS)])
+        self.assertEqual(self.ended, [(4242, execution_tree.STOP_GRACE_SECONDS)])
         # The real os._exit never returns, so the CLI is still registered here
         # only because the fake one raised; the flag is what must be reset.
-        self.assertEqual(execution_tree._stop.active, [fake])
-        self.assertIs(execution_tree._stop.spawning, False)
+        self.assertEqual(execution_tree.stop_state.active, [fake])
+        self.assertEqual(execution_tree.stop_state.spawning, [])
+
+    def test_a_stop_waits_for_the_last_cli_being_started(self):
+        """Another thread of the round may be between its Popen and its registration."""
+        execution_tree.stop_state.spawning.append(object())
+        execution_tree.stop_state.requested = True
+        execution_tree.honour_stop()
+        self.assertEqual(self.ended, [])
+        execution_tree.stop_state.spawning.clear()
+        with self.assertRaises(_Exited):
+            execution_tree.honour_stop()
+
+    def test_the_clis_of_a_round_share_the_grace(self):
+        for pid in (4242, 4243):
+            execution_tree.stop_state.active.append(mock.Mock(pid=pid, returncode=None))
+        sent: List[int] = []
+        with (
+            mock.patch.object(execution_tree.os, "killpg", lambda pid, _sig: sent.append(pid), create=True),
+            self.assertRaises(_Exited),
+        ):
+            execution_tree._on_sigterm(signal.SIGTERM, None)
+        self.assertEqual(sent, [4242, 4243])
+        half = execution_tree.STOP_GRACE_SECONDS / 2
+        self.assertEqual(self.ended, [(4242, half), (4243, half)])
+
+    def test_ctrl_c_ends_the_cli(self):
+        fake = self.running_cli()
+        fake.stdout, fake.stderr = io.BytesIO(), io.BytesIO()
+        with (
+            mock.patch.object(execution, "_spawn", side_effect=lambda *_a: self.register(fake)),
+            mock.patch.object(execution, "_watch", side_effect=KeyboardInterrupt),
+            mock.patch.object(execution_tree, "terminate_tree") as ended,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            execution.execute([sys.executable], cwd=self.project, timeout=5)
+        ended.assert_called_once_with(fake, execution_tree.STOP_GRACE_SECONDS)
+        self.assert_left_clean()
+
+    def register(self, proc):
+        execution_tree.stop_state.active.append(proc)
+        return proc
 
     def test_sigterm_during_a_failed_spawn_is_honoured(self):
         def popen(*args, **kwargs):
@@ -1266,16 +1321,16 @@ class TestStopOnSigterm(IsolatedCase):
 
         class Recording(list):
             def append(self, item):
-                seen.append(("append", execution_tree._stop.spawning))
+                seen.append(("append", bool(execution_tree.stop_state.spawning)))
                 super().append(item)
 
         def honour():
-            seen.append(("honour", execution_tree._stop.spawning))
+            seen.append(("honour", bool(execution_tree.stop_state.spawning)))
             raise _Exited(0)
 
         with (
-            mock.patch.object(execution_tree._stop, "active", Recording()),
-            mock.patch.object(execution_tree, "_honour_stop", honour),
+            mock.patch.object(execution_tree.stop_state, "active", Recording()),
+            mock.patch.object(execution_tree, "honour_stop", honour),
             mock.patch.object(execution.subprocess, "Popen", lambda *a, **k: self.running_cli()),
             self.assertRaises(_Exited),
         ):
@@ -1283,7 +1338,7 @@ class TestStopOnSigterm(IsolatedCase):
         self.assertEqual(seen, [("append", True), ("honour", False)])
 
     def test_nothing_is_started_once_a_round_is_interrupted(self):
-        execution_tree._stop.interrupted = True
+        execution_tree.stop_state.interrupted = True
         with mock.patch.object(execution.subprocess, "Popen", mock.Mock()) as popen:
             outcome = execution.execute([sys.executable], cwd=self.project, timeout=5)
         self.assertEqual((outcome.exit_code, outcome.started), (execution.EXIT_SPAWN_FAILED, False))
@@ -1294,7 +1349,7 @@ class TestStopOnSigterm(IsolatedCase):
         fake = self.running_cli()
 
         def popen(*args, **kwargs):
-            execution_tree._stop.interrupted = True
+            execution_tree.stop_state.interrupted = True
             return fake
 
         with (
@@ -1302,11 +1357,11 @@ class TestStopOnSigterm(IsolatedCase):
             mock.patch.object(execution_tree, "terminate_tree") as ended,
         ):
             self.assertIs(execution._spawn([sys.executable], self.project, None), fake)
-        ended.assert_called_once_with(fake, execution_tree._STOP_GRACE_SECONDS)
+        ended.assert_called_once_with(fake, execution_tree.STOP_GRACE_SECONDS)
 
     def test_the_interrupt_is_over_when_its_block_is(self):
         with contextlib.suppress(KeyboardInterrupt), execution_tree.interrupt_on_stop():
-            execution_tree._stop.interrupted = True
+            execution_tree.stop_state.interrupted = True
             raise KeyboardInterrupt
         self.assertIs(execution_tree.interrupted(), False)
 
@@ -1324,7 +1379,7 @@ class TestStopOnSigterm(IsolatedCase):
 
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, own))
         fake = self.running_cli()
-        execution_tree._stop.active.append(fake)
+        execution_tree.stop_state.active.append(fake)
         ended: List[Tuple[Any, bool]] = []
 
         def terminate(proc, grace):
@@ -1371,7 +1426,7 @@ class TestStopOnSigterm(IsolatedCase):
 
         with (
             mock.patch.object(execution.subprocess, "Popen", popen),
-            mock.patch.object(execution_drain, "_Drain", mock.Mock(side_effect=RuntimeError("boom"))),
+            mock.patch.object(execution_drain, "Drain", mock.Mock(side_effect=RuntimeError("boom"))),
             self.assertRaises(RuntimeError),
         ):
             execution.execute(python_code(SILENT_HANG), cwd=self.project, timeout=60)
@@ -1403,11 +1458,11 @@ class TestStopOnSigterm(IsolatedCase):
         note = os.path.join(self.project, "a-1.stop")
         with (
             as_platform(windows=False),
-            mock.patch.object(execution_tree._stop, "note_path", None),
+            mock.patch.object(execution_tree.stop_state, "note_path", None),
             mock.patch.object(execution_tree.signal, "signal"),
         ):
             execution_tree.end_children_on_sigterm(note)
-            self.assertEqual(execution_tree._stop.note_path, note)
+            self.assertEqual(execution_tree.stop_state.note_path, note)
 
 
 class TestStopNote(IsolatedCase):
@@ -1417,7 +1472,7 @@ class TestStopNote(IsolatedCase):
     def test_each_line_is_appended_to_the_note_file(self):
         note = os.path.join(self.project, "a-1.stop")
         with (
-            mock.patch.object(execution_tree._stop, "note_path", note),
+            mock.patch.object(execution_tree.stop_state, "note_path", note),
             mock.patch.object(execution_tree.os, "write", wraps=os.write) as wrote,
         ):
             execution_tree._note("first\n")
@@ -1429,7 +1484,7 @@ class TestStopNote(IsolatedCase):
 
     def test_no_note_file_outside_a_worker(self):
         with (
-            mock.patch.object(execution_tree._stop, "note_path", None),
+            mock.patch.object(execution_tree.stop_state, "note_path", None),
             mock.patch.object(execution_tree.os, "open") as opened,
         ):
             execution_tree._note("x\n")
@@ -1437,7 +1492,7 @@ class TestStopNote(IsolatedCase):
 
     def test_an_unwritable_note_file_is_ignored(self):
         missing = os.path.join(self.project, "no-such-dir", "a-1.stop")
-        with mock.patch.object(execution_tree._stop, "note_path", missing):
+        with mock.patch.object(execution_tree.stop_state, "note_path", missing):
             execution_tree._note("x\n")
         self.assertFalse(os.path.exists(missing))
 
@@ -1469,33 +1524,33 @@ class TestStopGroup(IsolatedCase):
 
     def test_a_group_that_ends_on_sigterm_gets_no_sigkill(self):
         self.killpg(alive_after=signal.SIGTERM)
-        self.assertTrue(execution_tree._stop_group(4242, 0.2))
+        self.assertTrue(execution_tree.stop_group(4242, 0.2))
         self.assertEqual(self.sent, [signal.SIGTERM])
         # The leader is our child: an unreaped one keeps the group present.
         self.assertIn(4242, self.reaped)
 
     def test_a_group_that_ignores_sigterm_gets_sigkill(self):
         self.killpg(alive_after=9)
-        self.assertTrue(execution_tree._stop_group(4242, 0.2))
+        self.assertTrue(execution_tree.stop_group(4242, 0.2))
         self.assertEqual(self.sent, [signal.SIGTERM, 9])
 
     def test_a_group_that_never_empties_is_not_reported_gone(self):
         self.killpg()
-        self.assertFalse(execution_tree._stop_group(4242, 0.2))
+        self.assertFalse(execution_tree.stop_group(4242, 0.2))
         self.assertEqual(self.sent, [signal.SIGTERM, 9])
 
     def test_a_group_already_gone_is_gone(self):
         self.killpg(error=ProcessLookupError())
-        self.assertTrue(execution_tree._stop_group(4242, 0.2))
+        self.assertTrue(execution_tree.stop_group(4242, 0.2))
 
     def test_a_group_we_may_not_signal_is_not_reported_gone(self):
         self.killpg(error=PermissionError(errno.EPERM, "not ours"))
-        self.assertFalse(execution_tree._stop_group(4242, 0.2))
+        self.assertFalse(execution_tree.stop_group(4242, 0.2))
 
     def test_pid_0_and_1_are_refused(self):
         self.killpg()
         for pid in (0, 1):
-            self.assertFalse(execution_tree._stop_group(pid, 0.2))
+            self.assertFalse(execution_tree.stop_group(pid, 0.2))
         self.assertEqual(self.sent, [])
 
     def test_it_never_waits_through_popen(self):
@@ -1503,7 +1558,7 @@ class TestStopGroup(IsolatedCase):
         proc = mock.Mock(pid=4242, returncode=None)
         self.killpg(alive_after=signal.SIGTERM)
         with (
-            mock.patch.object(execution_tree._stop, "active", [proc]),
+            mock.patch.object(execution_tree.stop_state, "active", [proc]),
             mock.patch.object(execution_tree.os, "_exit", TestStopOnSigterm.fake_exit),
             self.assertRaises(_Exited),
         ):
@@ -1644,7 +1699,7 @@ class TestGroupKill(IsolatedCase):
     def test_execute_reports_orphans_when_the_group_survives(self):
         real = execution_tree.terminate_tree
         with (
-            mock.patch.object(execution_tree, "_group_alive", lambda pgid: True),
+            mock.patch.object(execution_tree, "group_alive", lambda pgid: True),
             mock.patch.object(execution_tree, "terminate_tree", lambda proc, grace=0.0: real(proc, 0.4)),
         ):
             outcome = execution.execute(python_code(SILENT_HANG), cwd=self.project, timeout=1)
@@ -1668,7 +1723,7 @@ class TestGroupKill(IsolatedCase):
         self.addCleanup(kill_group, cli_pid)
         self.assertTrue(execution_tree.kill_tree(worker.pid))
         deadline = time.monotonic() + 5
-        while execution_tree._group_alive(cli_pid) and time.monotonic() < deadline:
+        while execution_tree.group_alive(cli_pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assert_group_gone(cli_pid)
 
@@ -1690,7 +1745,7 @@ class TestGroupKill(IsolatedCase):
         # Bounded: a handler that hangs fails here instead of being SIGKILLed.
         self.assertEqual(worker.wait(timeout=30), 128 + signal.SIGTERM)
         deadline = time.monotonic() + 5
-        while execution_tree._group_alive(cli_pid) and time.monotonic() < deadline:
+        while execution_tree.group_alive(cli_pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assert_group_gone(cli_pid)
 
@@ -1734,7 +1789,7 @@ class TestPidLiveness(IsolatedCase):
         # Its own process group, like every other terminate_tree test here:
         # on POSIX terminate_tree signals the whole group, and a child sharing
         # the runner's group kills the test run itself.
-        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch._spawn_kwargs())
+        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch.spawn_kwargs())
         # A handle of our own keeps the pid from being handed to another
         # process once Popen lets go of its own, and makes this the case that
         # matters: a dead process someone still holds open.
@@ -1889,13 +1944,13 @@ class TestSuspendedTime(IsolatedCase):
 
 class TestSharedConstants(unittest.TestCase):
     def test_the_shared_execution_constants_have_one_definition(self):
-        """``execution_common`` alone assigns ``IS_WINDOWS`` and ``_POLL_SECONDS``;
+        """``execution_common`` alone assigns ``IS_WINDOWS`` and ``POLL_SECONDS``;
         every other module imports them by name, so each has a binding of its
         own, and a patch on one module reaches only the code in that module."""
         from orchestra import execution_common
 
         package = os.path.join(SCRIPTS_DIR, "orchestra")
-        shared = ("IS_WINDOWS", "_POLL_SECONDS")
+        shared = ("IS_WINDOWS", "POLL_SECONDS")
         assigned = set()
         for dirpath, dirnames, filenames in os.walk(package):
             dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
@@ -1916,17 +1971,13 @@ class TestSharedConstants(unittest.TestCase):
         self.assertEqual(assigned, {("execution_common.py", name) for name in shared})
         readers = {
             execution: shared,
-            execution_drain: ("_POLL_SECONDS",),
+            execution_drain: ("POLL_SECONDS",),
             execution_launch: ("IS_WINDOWS",),
             execution_tree: shared,
         }
         for module, names in readers.items():
             for name in names:
                 self.assertIs(getattr(module, name), getattr(execution_common, name), (module.__name__, name))
-        self.assertIs(execution.IS_WINDOWS, execution_common.IS_WINDOWS)
-        self.assertIs(execution_tree._POLL_SECONDS, execution_common._POLL_SECONDS)
-        self.assertFalse(hasattr(execution_drain, "IS_WINDOWS"))
-        self.assertFalse(hasattr(execution_launch, "_POLL_SECONDS"))
 
 
 if __name__ == "__main__":

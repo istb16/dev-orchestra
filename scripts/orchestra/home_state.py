@@ -6,20 +6,20 @@ trust after such a run cannot live there: the digests ``start`` took of the
 cast and the frozen test commands, the digests of the human gates, a scope
 stop, and the markers of the runs still live. They live here, under
 ``DEV_ORCHESTRA2_HOME`` (``config_paths.global_config_dir``), and this module
-is the one owner of that state (T2 plan, section 4a):
+is the one owner of that state:
 
 ==========================  ============================================
 ``workflows/<wf>.json``     the cast and test-command digests; ``<wf>.cast.lock``
-                            beside it is held while a cast is written or replaced (T6)
+                            beside it is held while a cast is written or replaced
 ``gates/<wf>.json``         the digests of the gate records in ``state.json``
 ``stop.json``               the recorded scope stop
 ``live/<pid>.json``         live-run markers
 ``batches/<batch>/``        a unit batch's lock, stop flag and outcomes
-``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``, T3)
-``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log (T4)
-``ranges/<sha12>.json``     the inert worktree a range review is running in (T5)
-``projects/<hash>.json``    a Project's decision digests, and the sha of its record (T7)
-``worktrees/<hash>.json``   the Project task a worktree is running (T7)
+``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``)
+``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log
+``ranges/<sha12>.json``     the inert worktree a range review is running in
+``projects/<hash>.json``    a Project's decision digests, and the sha of its record
+``worktrees/<hash>.json``   the Project task a worktree is running
 ``config-log.jsonl``        what ``config set`` changed, and the human's words for it
 ==========================  ============================================
 
@@ -35,14 +35,14 @@ A workflow is run under one home. Native Windows and WSL are two homes, and
 a workflow started under one has no digest under the other, which
 ``cast.load`` names rather than guessing.
 
-The live-run marker is what a human gate checks (section 4c): a gate command
-is refused while any stage that launches a role or runs role-written code is
-live. A marker is live when its pid is alive and ``execution_tree
-.process_started`` still gives the token it was written with; where that
-token cannot be read (macOS), an alive pid counts as live -- failing closed,
-at the cost of an occasional false refusal when a pid is reused. Dead
-markers are removed when a run takes its own (``prune_dead_markers``); a
-reader of the markers removes nothing.
+The live-run marker is what a human gate checks: a gate command is refused
+while any stage that launches a role or runs role-written code is live. A
+marker is live when its pid is alive and ``process_started``
+still gives the token it was written with; where that token cannot be read
+(macOS), an alive pid counts as live -- failing closed, at the cost of an
+occasional false refusal when a pid is reused. Dead markers are removed when a
+run takes its own (``prune_dead_markers``); a reader of the markers removes
+nothing.
 """
 
 from __future__ import annotations
@@ -52,9 +52,9 @@ import hashlib
 import json
 import os
 import time
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_paths, execution_tree, stop_kinds, verified
+from . import config_paths, execution_tree, git_pointers, stop_kinds, verified
 from . import workspace as ws
 from .providers.base import writable_roots
 
@@ -67,14 +67,13 @@ PARTIAL_APPLY = stop_kinds.PARTIAL_APPLY
 #: The kinds a scope stop records (``stop_kinds.STOP_KINDS``).
 STOP_KINDS: Tuple[str, ...] = stop_kinds.STOP_KINDS
 
-#: Kinds an earlier version recorded, which ``read_stop`` and ``status`` still
-#: read and :func:`record_stop` no longer writes: T2's ``denied``.
-LEGACY_STOP_KINDS: Tuple[str, ...] = ("denied",)
-
-#: The workflow record's key for the digest of ``execution/instructions.json`` (T4 plan, 1.7).
+#: The workflow record's key for the digest of ``execution/instructions.json``.
 INSTRUCTIONS_KEY = "instructions"
 
-#: The workflow record's key for the digest of a cast being replaced (T6; :func:`begin_cast_change`).
+#: The workflow record's key for the commit its change starts from (:func:`record_review_base`).
+REVIEW_BASE_KEY = "review_base"
+
+#: The workflow record's key for the digest of a cast being replaced (:func:`begin_cast_change`).
 CAST_PENDING_KEY = "cast_pending"
 
 #: Why a home inside the repository is refused.
@@ -94,95 +93,16 @@ def home_dir() -> str:
 
 
 def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> str:
-    """git's common directory for ``root``, absolute; ``HomeStateError`` outside a repository.
-
-    Read from the filesystem, as git itself finds it -- the nearest ``.git``
-    up from ``root``: a directory is the common directory, and a linked
-    worktree's ``gitdir:`` file names its own git dir, whose ``commondir``
-    names the shared one -- and never by running git: a recorded scope stop
-    is read through the store, and that check makes no git call (T2 plan, 4a).
-
-    ``may_open`` is for a ``root`` nobody vouches for: it is asked of each
-    directory a file names, before anything there is opened, and one it says
-    no to is a ``HomeStateError``.
-    """
-    current = os.path.abspath(root)
-    while not os.path.lexists(os.path.join(current, ".git")):
-        parent = os.path.dirname(current)
-        if parent == current:
-            raise HomeStateError("%s is not inside a git repository" % root)
-        current = parent
-    marker = os.path.join(current, ".git")
-    if os.path.isdir(marker):
-        return marker
-    git_dir = _pointed_git_dir(marker, may_open)
+    """:func:`git_pointers.common_dir`, its refusal a ``HomeStateError``."""
     try:
-        with open(os.path.join(git_dir, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
-            shared = handle.readline().strip()
-    except OSError:
-        return git_dir  # a submodule's git dir, or a worktree git dir without one: its own
-    return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
-
-
-def main_checkout(root: str) -> Optional[str]:
-    """The main checkout ``root`` is a linked worktree of; None unless git's pointers say so both ways.
-
-    ``root``'s ``.git`` file is no proof of belonging: anyone can write one
-    that names a trusted repository. So its git dir must lie directly under
-    the common directory's ``worktrees/``, where only that repository's owner
-    writes, and the ``gitdir`` file there must point back to ``root``. A
-    relative path in it, as ``worktree.useRelativePaths`` writes, is read
-    from the git dir. A ``.git`` that is a link is refused: resolved, it would
-    be the worktree it was linked to. None too for a main checkout, a
-    submodule, and a worktree of a repository whose git dir is not a ``.git``.
-    """
-    marker = os.path.join(root, ".git")
-    if os.path.islink(marker) or not os.path.isfile(marker):
-        return None
-    try:
-        git_dir = os.path.realpath(_pointed_git_dir(marker, None))
-        common = os.path.realpath(common_dir(root))
-        with open(os.path.join(git_dir, "gitdir"), encoding="utf-8", errors="surrogateescape") as handle:
-            back = os.path.normpath(os.path.join(git_dir, handle.readline().strip()))
-        agree = (
-            os.path.normcase(os.path.basename(common)) == ".git"
-            and _same_dir(os.path.dirname(git_dir), os.path.join(common, "worktrees"))
-            and os.path.normcase(os.path.basename(back)) == ".git"
-            and _same_dir(os.path.dirname(back), root)
-        )
-    except (HomeStateError, OSError, ValueError):  # ValueError: a path with a NUL in it
-        return None
-    return os.path.dirname(common) if agree else None
-
-
-def _same_dir(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
-
-
-def _pointed_git_dir(marker: str, may_open: Optional[Callable[[str], bool]]) -> str:
-    """The git dir the ``gitdir:`` file ``marker`` names; ``HomeStateError`` when it is no such file."""
-    try:
-        with open(marker, encoding="utf-8", errors="surrogateescape") as handle:
-            first = handle.readline().strip()
-    except OSError as exc:
-        raise HomeStateError("%s cannot be read: %s" % (marker, exc)) from exc
-    if not first.startswith("gitdir:"):
-        raise HomeStateError("%s is neither a git directory nor a gitdir file" % marker)
-    return _named_dir(os.path.dirname(marker), first[len("gitdir:") :].strip(), marker, may_open)
-
-
-def _named_dir(base: str, name: str, file: str, may_open: Optional[Callable[[str], bool]]) -> str:
-    """The directory ``file`` names as ``name``, seen from ``base``; refused when ``may_open`` says no."""
-    found = os.path.normpath(os.path.join(base, name))
-    if may_open is not None and not may_open(found):
-        raise HomeStateError("%s names %s, which is not opened" % (file, found))
-    return found
+        return git_pointers.common_dir(root, may_open)
+    except git_pointers.PointerError as exc:
+        raise HomeStateError(str(exc)) from exc
 
 
 def repo_id_of(common: str) -> str:
     """The store name of a repository whose common directory is ``common``."""
-    key = os.path.normcase(os.path.realpath(common))
-    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+    return ws.short_hash(ws.real_key(common))
 
 
 def repo_id(root: str, may_open: Optional[Callable[[str], bool]] = None) -> str:
@@ -229,24 +149,20 @@ class Store(NamedTuple):
         return os.path.join(self.base, "batches", _safe(batch))
 
     def drive_dir(self, workflow: str) -> str:
-        """Where ``drive`` keeps its lock, heartbeat, status and log for ``workflow`` (T4 plan, 2.6)."""
+        """Where ``drive`` keeps its lock, heartbeat, status and log for ``workflow``."""
         return os.path.join(self.base, "drive", _safe(workflow))
 
     def task_path(self, task: str) -> str:
         """The sticky ``merged`` cache of ``task``, named by a hash so no task id is a path step."""
-        name = hashlib.sha256(str(task).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-        return os.path.join(self.base, "tasks", "%s.json" % name)
+        return os.path.join(self.base, "tasks", "%s.json" % ws.short_hash(str(task)))
 
     def project_path(self, project: str) -> str:
         """The record of the Project ``project``, named by a hash as a task's is."""
-        name = hashlib.sha256(str(project).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-        return os.path.join(self.base, "projects", "%s.json" % name)
+        return os.path.join(self.base, "projects", "%s.json" % ws.short_hash(str(project)))
 
     def worktree_path(self, root: str) -> str:
         """The registry entry of the worktree at ``root``, the same however its path is written."""
-        key = os.path.normcase(os.path.realpath(root))
-        name = hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-        return os.path.join(self.base, "worktrees", "%s.json" % name)
+        return os.path.join(self.base, "worktrees", "%s.json" % ws.short_hash(ws.real_key(root)))
 
 
 def _safe(name: str) -> str:
@@ -278,8 +194,8 @@ def open_store(root: str, home: Optional[str] = None) -> Store:
     """
     common = common_dir(root)
     found = home_dir() if home is None else os.path.abspath(home)
-    main_tree = [os.path.dirname(common)] if os.path.basename(common) == ".git" else []
-    refusal = inside_refusal(found, root, main_tree)
+    main = git_pointers.main_of(common)
+    refusal = inside_refusal(found, root, [main] if main is not None else [])
     if refusal:
         raise HomeStateError(refusal)
     return Store(found, repo_id_of(common))
@@ -303,11 +219,6 @@ def digest_of(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _read(path: str) -> Optional[Dict[str, Any]]:
-    data = ws.read_json(path, None)
-    return data if isinstance(data, dict) else None
-
-
 def record_workflow(store: Store, workflow: str, files: Dict[str, str]) -> Dict[str, Any]:
     """Record the sha256 of each file ``start`` wrote (name -> digest), once.
 
@@ -326,7 +237,7 @@ def record_workflow(store: Store, workflow: str, files: Dict[str, str]) -> Dict[
 
 def workflow_digests(store: Store, workflow: str) -> Optional[Dict[str, str]]:
     """The digests ``start`` recorded for ``workflow``, or None when this home has none."""
-    data = _read(store.workflow_path(workflow))
+    data = ws.read_object(store.workflow_path(workflow))
     files = data.get("files") if data else None
     if not isinstance(files, dict):
         return None
@@ -340,7 +251,7 @@ def cast_digests(store: Store, workflow: str, name: str) -> Optional[Tuple[str, 
     file is then the old content or the new, never anything else. None when
     this home has no digest for the file.
     """
-    data = _read(store.workflow_path(workflow))
+    data = ws.read_object(store.workflow_path(workflow))
     files = data.get("files") if data else None
     if data is None or not isinstance(files, dict) or name not in files:
         return None
@@ -357,7 +268,7 @@ def begin_cast_change(store: Store, workflow: str, digest: str) -> None:
     """
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         if data is None:
             raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
         data[CAST_PENDING_KEY] = digest
@@ -372,7 +283,7 @@ def promote_cast(store: Store, workflow: str, name: str, digest: str) -> None:
     """
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         files = data.get("files") if data else None
         if data is None or not isinstance(files, dict) or data.get(CAST_PENDING_KEY) != digest:
             raise HomeStateError("workflow %s has no such pending cast in the 2.0 home" % workflow)
@@ -387,22 +298,43 @@ def record_instructions(store: Store, workflow: str, digest: str) -> None:
     ``start`` calls it after :func:`record_workflow`. ``HomeStateError`` when
     the workflow has no record here, or already has an instructions digest.
     """
+    _add_once(store, workflow, INSTRUCTIONS_KEY, digest, "its instructions")
+
+
+def _add_once(store: Store, workflow: str, key: str, value: str, what: str) -> None:
+    """Add ``key`` to the workflow's record; ``HomeStateError`` when there is no record, or it has one."""
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         if data is None:
             raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
-        if data.get(INSTRUCTIONS_KEY) is not None:
-            raise HomeStateError("workflow %s already has its instructions recorded" % workflow)
-        data[INSTRUCTIONS_KEY] = digest
+        if data.get(key) is not None:
+            raise HomeStateError("workflow %s already has %s recorded" % (workflow, what))
+        data[key] = value
         ws.write_json(path, data)
 
 
 def instructions_digest(store: Store, workflow: str) -> Optional[str]:
-    """The digest ``start`` recorded for ``instructions.json``; None for a workflow started before T4."""
-    data = _read(store.workflow_path(workflow))
+    """The digest ``start`` recorded for ``instructions.json``; None when it recorded none."""
+    data = ws.read_object(store.workflow_path(workflow))
     found = data.get(INSTRUCTIONS_KEY) if data else None
     return found if isinstance(found, str) and found else None
+
+
+def record_review_base(store: Store, workflow: str, commit: str) -> None:
+    """Add the commit ``HEAD`` was at on ``start`` ("" for none yet) to the workflow's record, once.
+
+    The code review takes the change from it, so no role may move it.
+    ``HomeStateError`` when the workflow has no record here, or already has a base.
+    """
+    _add_once(store, workflow, REVIEW_BASE_KEY, commit, "its review base")
+
+
+def review_base(store: Store, workflow: str) -> Optional[str]:
+    """The commit ``start`` recorded, "" when there was none yet; None when it recorded nothing."""
+    data = ws.read_object(store.workflow_path(workflow))
+    found = data.get(REVIEW_BASE_KEY) if data else None
+    return found if found == "" or ws.is_tree_id(found) else None
 
 
 def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
@@ -419,7 +351,7 @@ def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     digest = digest_of(value)
     with ws.file_lock(path):
-        data = _read(path) or {"schema": SCHEMA, "workflow": workflow, "gates": {}}
+        data = ws.read_object(path) or {"schema": SCHEMA, "workflow": workflow, "gates": {}}
         found = data.get("gates")
         gates: Dict[str, Any] = found if isinstance(found, dict) else {}
         gates[name] = digest
@@ -434,7 +366,7 @@ def clear_gate(store: Store, workflow: str, name: str) -> None:
     if not os.path.lexists(path):
         return
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         gates = data.get("gates") if data else None
         if data is not None and isinstance(gates, dict) and gates.pop(name, None) is not None:
             ws.write_json(path, data)
@@ -442,7 +374,7 @@ def clear_gate(store: Store, workflow: str, name: str) -> None:
 
 def gate_digests(store: Store, workflow: str) -> Dict[str, str]:
     """Every gate digest recorded for ``workflow``; ``{}`` when none is."""
-    data = _read(store.gate_path(workflow))
+    data = ws.read_object(store.gate_path(workflow))
     gates = data.get("gates") if data else None
     return {str(k): str(v) for k, v in gates.items()} if isinstance(gates, dict) else {}
 
@@ -463,6 +395,26 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
     if digest_of(value) != recorded:
         return "gate record edited: %s in state.json differs from the digest in the 2.0 home" % name
     return ""
+
+
+def gate_pin(
+    store: Store, workflow: str, name: str
+) -> Tuple[Callable[[Dict[str, Any]], None], Callable[[Any], bool]]:
+    """The ``pin`` and ``pin_holds`` a record's writer takes for the gate record ``name``.
+
+    ``pin`` raises :class:`HomeStateError` when the home cannot be written.
+    """
+
+    def pin(entry: Dict[str, Any]) -> None:
+        try:
+            record_gate(store, workflow, name, entry)
+        except OSError as exc:
+            raise HomeStateError(str(exc)) from exc
+
+    def pin_holds(entry: Any) -> bool:
+        return not gate_problem(store, workflow, name, entry)
+
+    return pin, pin_holds
 
 
 # --------------------------------------------------------------------------- settings
@@ -494,8 +446,7 @@ def record_config_change(store: Store, entry: Dict[str, Any]) -> None:
 
 def home_id(store: Store) -> str:
     """A short name of this home for a record in the repository, without its path."""
-    key = os.path.normcase(os.path.realpath(store.home))
-    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
+    return ws.short_hash(ws.real_key(store.home), 12)
 
 
 class ProjectRecord(NamedTuple):
@@ -518,7 +469,7 @@ def project_record(store: Store, project: str) -> ProjectRecord:
     path = store.project_path(project)
     if not os.path.lexists(path):
         return ProjectRecord()
-    data = _read(path)
+    data = ws.read_object(path)
     decisions = data.get("decisions") if data else None
     sha = data.get("sha256") if data else None
     definition = data.get("definition") if data else None
@@ -563,7 +514,7 @@ def add_worktree(store: Store, root: str, project: str, task: str, workflow: str
 
 def _worktree_entry(store: Store, path: str) -> Optional[Dict[str, str]]:
     """The entry at ``path``, or None when a field is missing or the root is not the one it is named for."""
-    data = _read(path) or {}
+    data = ws.read_object(path) or {}
     entry = {name: data.get(name) for name in WORKTREE_FIELDS}
     if not all(isinstance(value, str) for value in entry.values()) or not entry["root"]:
         return None
@@ -615,7 +566,7 @@ def set_worktree_branch(store: Store, root: str, branch: str) -> bool:
     if not os.path.lexists(path):
         return False
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         if data is None:
             return False
         if data.get("branch") != branch:
@@ -646,17 +597,14 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
     The same stop (workflow, kind and detail) again adds nothing: a batch's is
     recorded by the unit that found it and by the coordinator.
 
-    ``ValueError`` for a kind not in :data:`STOP_KINDS`, a legacy kind
-    (:data:`LEGACY_STOP_KINDS`) included: one recorded earlier is still read.
+    ``ValueError`` for a kind not in :data:`STOP_KINDS`.
     """
-    if kind in LEGACY_STOP_KINDS:
-        raise ValueError("stop kind %r is read from older records, no longer recorded" % kind)
     if kind not in STOP_KINDS:
         raise ValueError("unknown stop kind %r" % kind)
     os.makedirs(store.base, exist_ok=True)
     entry = {"kind": kind, "workflow": workflow, "detail": detail, "at": ws.utcnow(), "pid": os.getpid()}
     with ws.file_lock(store.stop_path):
-        existing = _read(store.stop_path)
+        existing = ws.read_object(store.stop_path)
         if existing is not None:
             found = existing.get("later")
             later: List[Any] = found if isinstance(found, list) else []
@@ -668,6 +616,15 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
             entry = dict(entry, schema=SCHEMA)
         ws.write_json(store.stop_path, entry)
     return entry
+
+
+def recorded_at(stop: Mapping[str, Any], workflow: str, kind: str, detail: Any) -> Optional[str]:
+    """When the stop ``workflow``, ``kind`` and ``detail`` name was recorded, in ``stop``
+    (:func:`record_stop`'s return): the first one's ``at``, or that of one in ``later``."""
+    asked = {"workflow": workflow, "kind": kind, "detail": detail}
+    later = stop.get("later")
+    known = [stop, *(later if isinstance(later, list) else [])]
+    return next((one.get("at") for one in known if _same_stop(asked, one)), stop.get("at"))
 
 
 def _same_stop(entry: Dict[str, Any], known: Any) -> bool:
@@ -686,7 +643,7 @@ def read_stop(store: Store) -> Optional[Dict[str, Any]]:
     """
     if not os.path.lexists(store.stop_path):
         return None
-    data = _read(store.stop_path)
+    data = ws.read_object(store.stop_path)
     if data is None:
         return {"kind": "unreadable", "detail": "%s cannot be read" % store.stop_path}
     return data
@@ -736,7 +693,7 @@ def set_batch_stop_held(directory: str, batch: str, kind: str, detail: Any) -> D
     the lock go, so no other unit's compare can come between the two.
     """
     path = os.path.join(directory, BATCH_STOP)
-    existing = _read(path)
+    existing = ws.read_object(path)
     if existing is not None:
         return existing
     entry = {
@@ -760,7 +717,7 @@ def batch_stopped(store: Store, batch: str) -> Optional[Dict[str, Any]]:
     path = os.path.join(store.batch_dir(batch), BATCH_STOP)
     if not os.path.lexists(path):
         return None
-    return _read(path) or {"kind": "unreadable", "detail": "%s cannot be read" % path}
+    return ws.read_object(path) or {"kind": "unreadable", "detail": "%s cannot be read" % path}
 
 
 #: The batch's own record: who coordinates it, and its units.
@@ -801,7 +758,7 @@ def record_batch(
 
 def read_batch(store: Store, batch: str) -> Optional[Dict[str, Any]]:
     """``batch``'s record, or None."""
-    return _read(os.path.join(store.batch_dir(batch), BATCH_RECORD))
+    return ws.read_object(os.path.join(store.batch_dir(batch), BATCH_RECORD))
 
 
 def _unit_outcome_path(store: Store, batch: str, unit: str) -> str:
@@ -823,7 +780,7 @@ def write_unit_outcome(store: Store, batch: str, unit: str, outcome: Dict[str, A
 
 def read_unit_outcome(store: Store, batch: str, unit: str) -> Optional[Dict[str, Any]]:
     """The outcome a unit worker wrote, or None when it wrote none (it died, or was cancelled)."""
-    return _read(_unit_outcome_path(store, batch, unit))
+    return ws.read_object(_unit_outcome_path(store, batch, unit))
 
 
 # --------------------------------------------------------------------------- live markers
@@ -844,8 +801,8 @@ def holding_live(
     """Hold this process's live marker for ``stage`` while the block runs.
 
     ``root`` is the worktree the run is in and ``container`` its workspace
-    container, both recorded resolved. Only a marker an older version wrote
-    lacks one of them, and nothing tells what that run watches.
+    container, both recorded resolved. A marker that lacks one of them cannot
+    be read, and nothing tells what that run watches.
 
     Written before the block and removed after it, however it ends. One
     marker per process: a nested hold keeps the outer one, so the marker is
@@ -854,7 +811,7 @@ def holding_live(
     pid = os.getpid()
     path = _marker_path(store, pid)
     if path in _HELD:
-        yield _read(path) or {}
+        yield ws.read_object(path) or {}
         return
     os.makedirs(store.live_dir, exist_ok=True)
     prune_dead_markers(store)
@@ -884,13 +841,7 @@ def marker_live(marker: Dict[str, Any], pid: int) -> bool:
     The pid must be alive, and its start token must be the recorded one.
     With no token to read now (macOS), or none recorded, an alive pid is live.
     """
-    if not execution_tree.pid_alive(pid):
-        return False
-    now = execution_tree.process_started(pid)
-    recorded = marker.get("started")
-    if now is None or recorded is None:
-        return True
-    return str(recorded) == now
+    return execution_tree.same_process(pid, marker.get("started")) is not False
 
 
 def _markers(store: Store) -> Iterator["tuple[str, Dict[str, Any], bool]"]:
@@ -909,7 +860,7 @@ def _markers(store: Store) -> Iterator["tuple[str, Dict[str, Any], bool]"]:
             continue
         pid = int(stem)
         path = os.path.join(store.live_dir, name)
-        marker = _read(path) or {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
+        marker = ws.read_object(path) or {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
         if marker.get("pid") != pid:
             marker = {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
         yield path, marker, marker_live(marker, pid)
@@ -980,9 +931,9 @@ def range_markers(store: Store) -> List["tuple[Dict[str, Any], bool]"]:
 def read_range_marker(file: str) -> "tuple[Dict[str, Any], bool]":
     """The range marker at ``file`` as :func:`range_markers` gives it; one that is gone is not readable."""
     name = os.path.basename(file)
-    marker = _read(file) or {}
+    marker = ws.read_object(file) or {}
     head, path, pid = marker.get("head"), marker.get("path"), marker.get("pid")
     known = ws.is_tree_id(head) and isinstance(path, str) and str(head)[:12] == os.path.splitext(name)[0]
-    if not known or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+    if not known or not ws.is_pid(pid):
         return {"file": name, "path": "", "head": ""}, False
     return marker, marker_live({"started": marker.get("pid_started")}, pid)

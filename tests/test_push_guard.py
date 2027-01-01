@@ -1,9 +1,10 @@
 """``orchestra.push_guard``: layer 1, the ``LaunchSpec`` hash and the CLI's
-own git hardening (N5, N6).
+own git hardening.
 
-N6 runs real git against a bare remote in a temporary directory. Every case
-first pushes unguarded and sees the remote's refs advance, so a guarded
-failure is the guard and never a remote that could not be reached anyway.
+``TestLayerOneWithRealGit`` runs real git against a bare remote in a temporary
+directory. Every case first pushes unguarded and sees the remote's refs
+advance, so a guarded failure is the guard and never a remote that could not be
+reached anyway.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import helpers
 
 from orchestra import push_guard, roles
 
-#: What N5 plants in the parent environment; none of it may reach the child.
+#: What is planted in the parent environment; none of it may reach the child.
 PLANTED = {
     "GIT_ASKPASS": "/planted/askpass",
     "SSH_ASKPASS": "/planted/ssh-askpass",
@@ -57,7 +58,7 @@ def child_env(env: Mapping[str, str]) -> Dict[str, str]:
 
 class TestLayerOneEnvironment(unittest.TestCase):
     def test_every_planted_variable_is_absent_in_the_child(self):
-        """N5: each of these is absent; the provider's declared auth variable survives."""
+        """Each of these is absent; the provider's declared auth variable survives."""
         env = {**os.environ, **INHERITED_CONFIG, **PLANTED, AUTH: "kept-token"}
         seen = child_env(push_guard.guard_env(env, keep=(AUTH,)))
         for name in PLANTED:
@@ -72,7 +73,7 @@ class TestLayerOneEnvironment(unittest.TestCase):
         self.assertEqual(seen["PATH"], os.environ["PATH"])
 
     def test_overrides_cannot_re_enable_a_transport_or_a_token(self):
-        """Applied after the caller's overrides, as ``_child_env`` will (part B)."""
+        """Applied after the caller's overrides, as ``_child_env`` does."""
         overrides = {
             "GIT_ALLOW_PROTOCOL": "file:https:ssh",
             "GIT_TERMINAL_PROMPT": "1",
@@ -138,7 +139,7 @@ def make_repo(path: str) -> None:
 
 @unittest.skipUnless(helpers.has_git(), "git is not installed")
 class TestLayerOneWithRealGit(unittest.TestCase):
-    """N6: under ``guard_env`` no transport is allowed, by path or by URL."""
+    """Under ``guard_env`` no transport is allowed, by path or by URL."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="push-guard-")
@@ -312,7 +313,7 @@ class TestLaunchSpec(unittest.TestCase):
         )
 
     def test_a_launch_in_a_subdirectory_reads_the_config_up_to_the_work_tree_top(self):
-        """R8: the top's config, and any between it and the launch directory."""
+        """The top's config, and any between it and the launch directory."""
         tmp = tempfile.mkdtemp(prefix="launch-spec-")
         self.addCleanup(shutil.rmtree, tmp, True)
         os.makedirs(os.path.join(tmp, ".git"))
@@ -342,7 +343,7 @@ class TestLaunchSpec(unittest.TestCase):
 
 
 class TestAgentConfigHashes(unittest.TestCase):
-    """F6: ``agent_config_hashes`` for a linked worktree, outside any work
+    """``agent_config_hashes`` for a linked worktree, outside any work
     tree, for the placeholder cwd, and with a config in the launch directory."""
 
     KEY = ".codex/config.toml"

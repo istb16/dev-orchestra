@@ -9,13 +9,13 @@ A plan opts in with a ``## Units`` heading holding a fenced ``yaml`` block::
         depends_on: []
 
 and a ``### Unit: <name>`` section per unit with its steps. A plan without the
-heading is a single run, exactly as before units existed. The serial parts of
-a long plan are written the same way, as units chained by ``depends_on``.
+heading is a single run. The serial parts of a long plan are written the same
+way, as units chained by ``depends_on``.
 
 Units that may run at the same time -- neither depends on the other, however
 indirectly -- must not list overlapping files, so their results can be merged
-back without one undoing the other. ``units check`` holds a plan to that, and
-to the rest of ``validate``, before anything runs.
+back without one undoing the other. ``validate`` holds a plan to that, and to
+the rest of its rules, before anything runs.
 
 The state of each unit is kept in ``execution/units.json``. Every
 read-modify-write of it holds ``locked(workspace)``.
@@ -24,10 +24,8 @@ read-modify-write of it holds ``locked(workspace)``.
 from __future__ import annotations
 
 import fnmatch
-import os
 import re
-import unicodedata
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import approval as approval_mod
 from . import miniyaml
@@ -46,14 +44,6 @@ _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _UNITS_HEADING = "Units"
 _UNIT_HEADING_RE = re.compile(r"^Unit:\s*(\S+)\s*$")
 _FILES_HEADING = "Files to Modify"
-_STEPS_HEADING = "Implementation Steps"
-#: What ``without_units`` renames ``## Units`` to: prose only, no ``units`` command reads it.
-PARTS_HEADING = "Parts (one run)"
-_STEP_RE = re.compile(r"^(\d+)\.")
-#: The second line of a section ``with_units`` generates.
-_GENERATED_RE = re.compile(r"Implementation Steps ([0-9, \-]+); files: ")
-_STEP_RANGE_LIMIT = 1000
-_STRING_LIMIT = 200
 _GOAL_HEADING = "Goal"
 _GLOB_CHARS = "*?["
 
@@ -66,7 +56,7 @@ FAILED = "failed"
 CANCELLED = "cancelled"
 CONFLICTED = "conflicted"
 
-#: ``units merge`` left conflicts for an agent to resolve. The next free code
+#: A merge left conflicts for an agent to resolve. The next free code
 #: after ``questions.EXIT_QUESTIONS_PENDING``.
 EXIT_CONFLICTS = 7
 
@@ -116,13 +106,10 @@ def _sections(plan_text: str) -> List["tuple[int, str, int, int]"]:
     return sections
 
 
-def _body(plan_text: str, level: int, title_matches: Callable[[str], bool]) -> Optional[List[str]]:
-    """The lines under the first heading of ``level`` whose title passes ``title_matches``."""
-    lines = plan_text.splitlines()
-    for found_level, title, start, end in _sections(plan_text):
-        if found_level == level and title_matches(title):
-            return lines[start + 1 : end]
-    return None
+def _body(plan_text: str, title: str) -> Optional[List[str]]:
+    """The lines under the first ``## <title>``, or None with none."""
+    span = heading_span(plan_text, 2, title)
+    return None if span is None else plan_text.splitlines()[span[0] + 1 : span[1]]
 
 
 def heading_span(plan_text: str, level: int, title: str) -> Optional["tuple[int, int]"]:
@@ -153,236 +140,13 @@ def _yaml_block(lines: List[str]) -> Optional[str]:
     return None
 
 
-class Span(NamedTuple):
-    """Where ``## Units`` stands in a plan, as 0-based line indexes (end exclusive)."""
-
-    #: The heading line, and one past the span's last line (the next ``##`` or the end).
-    start: int
-    end: int
-    #: The first yaml block's opening fence, and one past its closing fence; None with no block.
-    yaml_start: Optional[int]
-    yaml_end: Optional[int]
-
-
-def _yaml_range(lines: List[str], offset: int) -> Optional["tuple[int, int]"]:
-    """The line range of the first fenced ``yaml`` block in ``lines``, fences included."""
-    opened: Optional[int] = None
-    for fenced in plan_text_mod.fenced_lines(lines):
-        if opened is None:
-            if fenced.part == plan_text_mod.OPEN and fenced.info.lower().split()[:1] in (["yaml"], ["yml"]):
-                opened = fenced.number
-            continue
-        if fenced.part == plan_text_mod.CLOSE:
-            return offset + opened, offset + fenced.number + 1
-    return None
-
-
-def units_span(plan_text: str) -> Optional[Span]:
-    """The lines of the plan's ``## Units`` and of its yaml block; None when it has no ``## Units``."""
-    lines = plan_text.splitlines()
-    for level, title, start, end in _sections(plan_text):
-        if level == 2 and title.strip() == _UNITS_HEADING:
-            found = _yaml_range(lines[start + 1 : end], start + 1)
-            return Span(start, end, found[0] if found else None, found[1] if found else None)
-    return None
-
-
-def units_text(plan_text: str) -> Optional[str]:
-    """The exact text of ``## Units``, heading to the line before the next ``##``; None when there is none."""
-    span = units_span(plan_text)
-    if span is None:
-        return None
-    return "".join(plan_text.splitlines(keepends=True)[span.start : span.end])
-
-
-def section_names(plan_text: str, outside_units: bool = True) -> List[str]:
-    """The names of the plan's ``### Unit:`` sections, in order.
-
-    With ``outside_units`` those inside the ``## Units`` span are left out.
-    """
-    span = units_span(plan_text) if outside_units else None
-    names: List[str] = []
-    for level, title, start, _ in _sections(plan_text):
-        match = _UNIT_HEADING_RE.match(title.strip()) if level == 3 else None
-        if match and not (span is not None and span.start <= start < span.end):
-            names.append(match.group(1))
-    return names
-
-
-def _terminated(line: str) -> str:
-    return line if line.endswith(("\n", "\r")) else line + "\n"
-
-
-def _block(units: Sequence[Unit]) -> str:
-    """The fenced yaml block for ``units``, ending in a newline."""
-    entries = [
-        {"name": unit.name, "kind": unit.kind, "files": list(unit.files), "depends_on": list(unit.depends_on)}
-        for unit in units
-    ]
-    dumped = miniyaml.dumps({"units": entries})
-    return "```yaml\n%s%s```\n" % (dumped, "" if dumped.endswith("\n") else "\n")
-
-
-def _insert_span(plan_text: str, text: str) -> str:
-    """``text`` as a new ``## Units``: before ``## Implementation Steps``, else at the end."""
-    lines = plan_text.splitlines(keepends=True)
-    at = len(lines)
-    for level, title, start, _ in _sections(plan_text):
-        if level == 2 and title.strip() == _STEPS_HEADING:
-            at = start
-            break
-    before, after = lines[:at], lines[at:]
-    if after:
-        text = _terminated(text)
-    elif before:
-        before[-1] = _terminated(before[-1])
-        if before[-1].strip():
-            before.append("\n")
-    return "".join(before) + text + "".join(after)
-
-
-def with_units(plan_text: str, units: Sequence[Unit], steps_by_name: Dict[str, str]) -> str:
-    """The plan with ``units`` as its ``## Units`` block; nothing outside that section changes.
-
-    An existing yaml block is replaced and its prose and ``### Unit:`` sections
-    stay. A ``## Units`` with no block gets the block right after its heading.
-    A plan with none gets a new section before ``## Implementation Steps``, or
-    at the end. A unit with no ``### Unit:`` section in the plan gets one at
-    the end of the span: "Implementation Steps <steps>; files: <files>".
-    """
-    block = _block(units)
-    have = set(section_names(plan_text, outside_units=False))
-    generated = [
-        "### Unit: %s\nImplementation Steps %s; files: %s\n\n"
-        % (unit.name, steps_by_name.get(unit.name, ""), ", ".join(unit.files))
-        for unit in units
-        if unit.name not in have
-    ]
-    span = units_span(plan_text)
-    if span is None:
-        return _insert_span(plan_text, "## %s\n\n%s\n%s" % (_UNITS_HEADING, block, "".join(generated)))
-    lines = plan_text.splitlines(keepends=True)
-    if span.yaml_start is not None and span.yaml_end is not None:
-        inner = [*lines[span.start : span.yaml_start], block, *lines[span.yaml_end : span.end]]
-    else:
-        inner = [_terminated(lines[span.start]), block, "\n", *lines[span.start + 1 : span.end]]
-    if generated:
-        if inner[-1].strip():
-            inner[-1] = _terminated(inner[-1])
-            inner.append("\n")
-        inner += generated
-    return "".join(lines[: span.start] + inner + lines[span.end :])
-
-
-def without_units(plan_text: str) -> str:
-    """The plan as a single run: ``## Units`` loses its yaml block and becomes ``## Parts (one run)``.
-
-    Its prose and ``### Unit:`` sections stay. A plan with no ``## Units`` is returned as it is.
-    """
-    span = units_span(plan_text)
-    if span is None:
-        return plan_text
-    lines = plan_text.splitlines(keepends=True)
-    head = lines[span.start]
-    renamed = "## %s%s" % (PARTS_HEADING, head[len(head.rstrip("\r\n")) :])
-    rest = lines[span.start + 1 :]
-    if span.yaml_start is not None and span.yaml_end is not None:
-        base = span.start + 1
-        rest = lines[base : span.yaml_start] + lines[span.yaml_end :]
-    return "".join([*lines[: span.start], renamed, *rest])
-
-
-def restore_span(plan_text: str, span_text: str) -> str:
-    """The plan with ``span_text``, a ``## Units`` section kept earlier, in place of its own, verbatim.
-
-    A plan with no ``## Units`` gets it where a new one goes.
-    """
-    span = units_span(plan_text)
-    if span is None:
-        return _insert_span(plan_text, span_text)
-    lines = plan_text.splitlines(keepends=True)
-    after = lines[span.end :]
-    if after:
-        span_text = _terminated(span_text)
-    return "".join(lines[: span.start]) + span_text + "".join(after)
-
-
-def same_split(first: Sequence[Unit], second: Sequence[Unit]) -> bool:
-    """Whether two lists of units are one split: same names, kinds, files and dependencies, in any order."""
-
-    def key(units: Sequence[Unit]) -> List["tuple[str, str, tuple[str, ...], tuple[str, ...]]"]:
-        return sorted(
-            (
-                unit.name,
-                unit.kind,
-                tuple(sorted({normalise(path) for path in unit.files})),
-                tuple(sorted(set(unit.depends_on))),
-            )
-            for unit in units
-        )
-
-    return key(first) == key(second)
-
-
-def only_units_changed(original: str, new: str) -> bool:
-    """Whether ``new`` differs from ``original`` only inside ``## Units``.
-
-    - no ``## Units`` before, one after: removing it gives back the original
-      (trailing newlines aside, which a new section at the end may add);
-    - one before and after: the lines before and after it are the same;
-    - one before, none after (a single run): the heading is renamed to
-      ``## Parts (one run)`` and the yaml block is gone, nothing else changed;
-    - none either way: the text is the same.
-    """
-    old_lines = original.splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
-    before, after = units_span(original), units_span(new)
-    if before is None:
-        if after is None:
-            return new == original
-        if after.yaml_start is None:
-            return False
-        rest = new_lines[: after.start] + new_lines[after.end :]
-        return "".join(rest).rstrip("\r\n") == original.rstrip("\r\n")
-    if after is None:
-        removed = 0
-        rest = old_lines[before.start + 1 :]
-        if before.yaml_start is not None and before.yaml_end is not None:
-            removed = before.yaml_end - before.yaml_start
-            rest = old_lines[before.start + 1 : before.yaml_start] + old_lines[before.yaml_end :]
-        if (
-            len(new_lines) != len(old_lines) - removed
-            or new_lines[: before.start] != old_lines[: before.start]
-        ):
-            return False
-        match = plan_text_mod.HEADING_TEXT_RE.match(new_lines[before.start].rstrip("\r\n"))
-        titled = (
-            bool(match)
-            and len(match.group(1)) == 2
-            and plan_text_mod.heading_title(match.group(2)) == PARTS_HEADING
-        )
-        return titled and new_lines[before.start + 1 :] == rest
-    if after.yaml_start is None:
-        return False
-    return (
-        new_lines[: after.start] == old_lines[: before.start]
-        and new_lines[after.end :] == old_lines[before.end :]
-        and all(section(new, name) == section(original, name) for name in section_names(original))
-    )
-
-
-def valid_name(name: str) -> bool:
-    """Whether ``name`` is a unit name: a slug, ``[a-z0-9][a-z0-9_-]*``, and nothing after it."""
-    return bool(_NAME_RE.fullmatch(name))
-
-
 def parse(plan_text: str) -> List[Unit]:
     """The units of a plan, in the order it lists them; [] when it has no ``## Units``.
 
     Raises ``UnitsError`` for a block that is not a list of units: each entry
     needs a slug ``name``, a known ``kind`` and a non-empty list of ``files``.
     """
-    body = _body(plan_text, 2, lambda title: title.strip() == _UNITS_HEADING)
+    body = _body(plan_text, _UNITS_HEADING)
     if body is None:
         return []
     block = _yaml_block(body)
@@ -430,7 +194,7 @@ def section(plan_text: str, name: str) -> str:
 
 def goal(plan_text: str) -> str:
     """The text under the plan's ``## Goal``; "" when there is none."""
-    body = _body(plan_text, 2, lambda title: title.strip() == _GOAL_HEADING) or []
+    body = _body(plan_text, _GOAL_HEADING) or []
     return "\n".join(body).strip()
 
 
@@ -466,79 +230,9 @@ def header(unit: Unit, plan_text: str, checks_skipped: bool, unit_tests: str = "
     return "\n".join(lines) + "\n"
 
 
-def _demoted(plan_text: str) -> str:
-    """A unit's own plan without its ``## Units``, every heading below ``### Unit:``.
-
-    Moved down by as many levels as put its top heading at level 4, so no
-    heading of it ends the ``### Unit:`` section it goes under.
-    """
-    lines = plan_text.splitlines()
-    units_at = [
-        (start, end)
-        for level, title, start, end in _sections(plan_text)
-        if level == 2 and title.strip() == _UNITS_HEADING
-    ]
-    if units_at:
-        start, end = units_at[0]
-        lines = lines[:start] + lines[end:]
-    kept = "\n".join(lines)
-    levels = [level for level, _, _, _ in _sections(kept)]
-    shift = max(0, 4 - min(levels)) if levels else 0
-    out: List[str] = []
-    headings = {index for _, _, index in _headings(lines)}
-    for index, line in enumerate(lines):
-        match = plan_text_mod.HEADING_TEXT_RE.match(line) if index in headings else None
-        if match:
-            hashes = match.group(1)
-            line = line[: match.start(1)] + "#" * min(len(hashes) + shift, 6) + line[match.end(1) :]
-        out.append(line)
-    return "\n".join(out).strip() + "\n"
-
-
-def join(parts: Sequence["tuple[str, str]"]) -> str:
-    """One plan from per-unit plans, given as (name, plan text) in the order they go in.
-
-    Each part's ``## Units`` must hold just its own unit. The joined plan's
-    ``## Goal`` and ``## Files to Modify`` hold each part's, under the part's
-    name, so ``goal`` and ``warnings`` read them as they read any plan; its
-    ``## Units`` lists them all, and each part follows under ``### Unit: <name>``.
-    Raises ``UnitsError`` for a part that cannot be read so.
-    """
-    entries: List[Dict[str, Any]] = []
-    bodies: List[str] = []
-    goals: List[str] = []
-    file_lists: List[str] = []
-    for name, plan_text in parts:
-        found = parse(plan_text)
-        if [unit.name for unit in found] != [name]:
-            listed = ", ".join(unit.name for unit in found) or "no unit"
-            raise UnitsError(
-                "%s: its plan's ## Units must hold the one unit %s, not %s" % (name, name, listed)
-            )
-        unit = found[0]
-        entries.append(
-            {"name": unit.name, "kind": unit.kind, "files": unit.files, "depends_on": unit.depends_on}
-        )
-        bodies.append("### Unit: %s\n\n%s" % (name, _demoted(plan_text)))
-        # Moved down as the part's body is, so no heading of it is taken for a unit's.
-        part_goal = goal(plan_text)
-        if part_goal:
-            goals.append("### %s\n\n%s" % (name, _demoted(part_goal)))
-        part_files = "\n".join(_files_body(plan_text)).strip()
-        if part_files:
-            file_lists.append("### %s\n\n%s" % (name, _demoted(part_files)))
-    shared = ""
-    if goals:
-        shared += "## %s\n\n%s\n" % (_GOAL_HEADING, "\n".join(goals))
-    if file_lists:
-        shared += "## %s\n\n%s\n" % (_FILES_HEADING, "\n".join(file_lists))
-    block = miniyaml.dumps({"units": entries})
-    return "# Plan\n\n%s## %s\n\n```yaml\n%s```\n\n%s" % (shared, _UNITS_HEADING, block, "\n".join(bodies))
-
-
 def _files_body(plan_text: str) -> List[str]:
     """The lines under ``## Files to Modify``."""
-    return _body(plan_text, 2, lambda title: title.strip() == _FILES_HEADING) or []
+    return _body(plan_text, _FILES_HEADING) or []
 
 
 _TOKEN_RE = re.compile(r"`([^`\s]+)`")
@@ -562,74 +256,7 @@ def listed_files(plan_text: str) -> List[str]:
     return [normalise(path) for path in file_tokens(plan_text)]
 
 
-def literal_listed_files(plan_text: str) -> List[str]:
-    """``listed_files`` without the globs and directories: the entries that each name one file."""
-    return [entry for entry in listed_files(plan_text) if not is_glob(entry) and not entry.endswith("/")]
-
-
-def plan_step_numbers(plan_text: str) -> Set[int]:
-    """The numbers of the top-level numbered items directly under ``## Implementation Steps``.
-
-    Items under a ``###`` subsection, and lines in a code fence, are not counted.
-    """
-    lines = plan_text.splitlines()
-    body: List[str] = []
-    for level, title, start, end in _sections(plan_text):
-        if level == 2 and title.strip() == _STEPS_HEADING:
-            body = lines[start + 1 : end]
-            break
-    numbers: Set[int] = set()
-    for fenced in plan_text_mod.fenced_lines(body):
-        if fenced.part:
-            continue
-        if plan_text_mod.HEADING_TEXT_RE.match(fenced.text):
-            break
-        match = _STEP_RE.match(fenced.text)
-        if match:
-            numbers.add(int(match.group(1)))
-    return numbers
-
-
-def parse_steps(value: str) -> List[int]:
-    """The step numbers in "1-3, 5": each item is ``n`` or ``a-b`` with ``a <= b``; no repeats.
-
-    Raises ``ValueError`` for anything else, and for a range of over 1000 numbers.
-    """
-    found: List[int] = []
-    for item in value.split(","):
-        item = item.strip()
-        match = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", item)
-        if not match:
-            raise ValueError("steps: cannot read %r" % item)
-        low = int(match.group(1))
-        high = int(match.group(2)) if match.group(2) is not None else low
-        if high < low or high - low >= _STEP_RANGE_LIMIT:
-            raise ValueError("steps: bad range %r" % item)
-        found.extend(number for number in range(low, high + 1) if number not in found)
-    return found
-
-
 # --------------------------------------------------------------------------- checks
-
-
-def clean_string(value: Any) -> bool:
-    """Whether ``value`` is safe in a plan: one line, no backtick, no leading ``#``, <= 200 chars.
-
-    One line means no control character and no line or paragraph separator
-    anywhere, a trailing newline included.
-    """
-    if not isinstance(value, str) or len(value) > _STRING_LIMIT:
-        return False
-    if any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value):
-        return False
-    return len(value.splitlines()) <= 1 and "`" not in value and not value.lstrip().startswith("#")
-
-
-def generated_steps(section_text: str) -> Optional[str]:
-    """The steps a generated section names ("Implementation Steps 1-2; files: ..."); None otherwise."""
-    lines = section_text.splitlines()
-    match = _GENERATED_RE.match(lines[1]) if len(lines) > 1 else None
-    return match.group(1) if match else None
 
 
 def safe_path(path: str) -> bool:
@@ -640,46 +267,6 @@ def safe_path(path: str) -> bool:
     if not text or text.startswith("/") or re.match(r"^[A-Za-z]:", text):
         return False
     return ".." not in text.split("/")
-
-
-def in_scope(
-    path: str, plan_text: str, architect_units: Sequence[Unit], known_files: Optional[Sequence[str]]
-) -> bool:
-    """Whether a judge may name ``path``: it is repo-relative and the plan already authorises it.
-
-    Authorised is one of: (a) a literal entry of Files to Modify, equal after
-    ``normalise``; (b) a literal short entry there (``config.py``) that the
-    path ends with after a ``/``, the path is one of ``known_files``, and it
-    is the only one of them that so ends; (c) an entry of the architect's own
-    units, equal, globs included. A listed glob or directory authorises no new
-    path, and a short entry that several known files end with authorises none.
-    """
-    if not safe_path(path):
-        return False
-    wanted = normalise(path)
-    if any(normalise(entry) == wanted for unit in architect_units for entry in unit.files):
-        return True
-    listed = literal_listed_files(plan_text)
-    if wanted in listed:
-        return True
-    if known_files is None or wanted not in known_files:
-        return False
-    for entry in listed:
-        if not ends_with_short_name(wanted, entry):
-            continue
-        if [known for known in known_files if known == entry or ends_with_short_name(known, entry)] == [
-            wanted
-        ]:
-            return True
-    return False
-
-
-def ends_with_short_name(path: str, entry: str) -> bool:
-    """Whether ``entry`` is a short name (no ``/``: ``config.py``) that ``path`` ends with after a ``/``.
-
-    ``src/config.py`` ends with ``config.py``; ``src/xconfig.py`` does not.
-    """
-    return "/" not in entry and path.endswith("/" + entry)
 
 
 def normalise(path: str) -> str:
@@ -733,7 +320,7 @@ def known_files(root: str) -> Optional[List[str]]:
     code, out, _ = ws.git_bytes(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], root)
     if code != 0:
         return None
-    return sorted({os.fsdecode(raw) for raw in out.split(b"\0") if raw and not raw.endswith(b"/")})
+    return sorted({ws.decode_name(raw) for raw in out.split(b"\0") if raw and not raw.endswith(b"/")})
 
 
 def named_files(entry: str, files: Sequence[str]) -> Set[str]:
@@ -796,6 +383,93 @@ def ancestors(units: Sequence[Unit]) -> Dict[str, Set[str]]:
     return found
 
 
+def _name_problems(units: Sequence[Unit], plan_text: Optional[str]) -> List[str]:
+    """Names listed twice, dependencies that name no other unit, and units with no section of the plan."""
+    problems: List[str] = []
+    seen: Set[str] = set()
+    for unit in units:
+        if unit.name in seen:
+            problems.append("duplicate unit name %r" % unit.name)
+        seen.add(unit.name)
+    for unit in units:
+        for dep in unit.depends_on:
+            if dep not in seen:
+                problems.append("%s: depends on unknown unit %r" % (unit.name, dep))
+            elif dep == unit.name:
+                problems.append("%s: depends on itself" % unit.name)
+        if plan_text is not None and not section(plan_text, unit.name):
+            problems.append("%s: the plan has no ### Unit: %s section" % (unit.name, unit.name))
+    return problems
+
+
+#: The repository's files each entry of a unit's ``files`` names, by (unit name, entry).
+_Named = Dict["tuple[str, str]", Set[str]]
+
+
+def _overlap_problems(units: Sequence[Unit], above: Dict[str, Set[str]], named: _Named) -> List[str]:
+    """Units that may run at the same time and list a file in common."""
+    problems: List[str] = []
+    for index, first in enumerate(units):
+        for second in units[index + 1 :]:
+            if first.name in above[second.name] or second.name in above[first.name]:
+                continue
+            for a in first.files:
+                known = named.get((first.name, a), set())
+                clash = [
+                    b for b in second.files if overlaps(a, b) or known & named.get((second.name, b), set())
+                ]
+                if clash:
+                    problems.append(
+                        "%s and %s may run in parallel but both list %s%s"
+                        % (first.name, second.name, a, "" if clash == [a] else " (%s)" % ", ".join(clash))
+                    )
+    return problems
+
+
+def _integration_problems(units: Sequence[Unit], above: Dict[str, Set[str]]) -> List[str]:
+    """More than one integration unit, or one that does not come last."""
+    integration = [unit for unit in units if unit.kind == INTEGRATION]
+    if len(integration) > 1:
+        return ["more than one integration unit: %s" % ", ".join(unit.name for unit in integration)]
+    if not integration:
+        return []
+    last = integration[0]
+    missing = [unit.name for unit in units if unit.name != last.name and unit.name not in above[last.name]]
+    if not missing:
+        return []
+    return [
+        "%s: an integration unit must depend on every other unit, and does not on %s"
+        % (last.name, ", ".join(missing))
+    ]
+
+
+def _hub_problems(units: Sequence[Unit], hub_paths: Sequence[str], named: _Named) -> List[str]:
+    """Hub files listed by a unit that is not the integration unit."""
+    problems: List[str] = []
+    for unit in units:
+        if unit.kind == INTEGRATION:
+            continue
+        for path in unit.files:
+            hubs = [hub for hub in hub_paths if overlaps(path, hub)]
+            if hubs:
+                problems.append(
+                    "%s: %s is a hub file (implementation.hub_paths: %s); "
+                    "only the integration unit may list it" % (unit.name, path, ", ".join(hubs))
+                )
+                continue
+            held = sorted(
+                found
+                for found in named.get((unit.name, path), set())
+                if any(overlaps(found, hub) for hub in hub_paths)
+            )
+            if held:
+                problems.append(
+                    "%s: %s holds hub file %s (implementation.hub_paths); "
+                    "only the integration unit may list it" % (unit.name, path, ", ".join(held))
+                )
+    return problems
+
+
 def validate(
     units: Sequence[Unit],
     hub_paths: Sequence[str],
@@ -810,84 +484,19 @@ def validate(
     overlap, and so does an entry naming a hub file. The text rules still
     apply, for files that do not exist yet.
     """
-    problems: List[str] = []
-    names = [unit.name for unit in units]
-    seen: Set[str] = set()
-    for name in names:
-        if name in seen:
-            problems.append("duplicate unit name %r" % name)
-        seen.add(name)
-    for unit in units:
-        for dep in unit.depends_on:
-            if dep not in seen:
-                problems.append("%s: depends on unknown unit %r" % (unit.name, dep))
-            elif dep == unit.name:
-                problems.append("%s: depends on itself" % unit.name)
-        if plan_text is not None and not section(plan_text, unit.name):
-            problems.append("%s: the plan has no ### Unit: %s section" % (unit.name, unit.name))
+    problems = _name_problems(units, plan_text)
     if problems:
         return problems
     cycle = _cycle(units)
     if cycle:
         return ["dependency cycle: %s" % " -> ".join(cycle)]
-
-    named: Dict["tuple[str, str]", Set[str]] = {}
+    named: _Named = {}
     if known_files is not None:
         named = {(unit.name, path): named_files(path, known_files) for unit in units for path in unit.files}
-
-    def clashes(first: Unit, a: str, second: Unit, b: str) -> bool:
-        if overlaps(a, b):
-            return True
-        return bool(named) and bool(named[(first.name, a)] & named[(second.name, b)])
-
     above = ancestors(units)
-    for index, first in enumerate(units):
-        for second in units[index + 1 :]:
-            if first.name in above[second.name] or second.name in above[first.name]:
-                continue
-            for a in first.files:
-                clash = [b for b in second.files if clashes(first, a, second, b)]
-                if clash:
-                    problems.append(
-                        "%s and %s may run in parallel but both list %s%s"
-                        % (first.name, second.name, a, "" if clash == [a] else " (%s)" % ", ".join(clash))
-                    )
-
-    integration = [unit for unit in units if unit.kind == INTEGRATION]
-    if len(integration) > 1:
-        problems.append("more than one integration unit: %s" % ", ".join(unit.name for unit in integration))
-    elif integration:
-        last = integration[0]
-        missing = [name for name in names if name != last.name and name not in above[last.name]]
-        if missing:
-            problems.append(
-                "%s: an integration unit must depend on every other unit, and does not on %s"
-                % (last.name, ", ".join(missing))
-            )
-
-    if len(units) >= 2:
-        for unit in units:
-            if unit.kind == INTEGRATION:
-                continue
-            for path in unit.files:
-                hubs = [hub for hub in hub_paths if overlaps(path, hub)]
-                if hubs:
-                    problems.append(
-                        "%s: %s is a hub file (implementation.hub_paths: %s); "
-                        "only the integration unit may list it" % (unit.name, path, ", ".join(hubs))
-                    )
-                    continue
-                held = sorted(
-                    found
-                    for found in named.get((unit.name, path), set())
-                    if any(overlaps(found, hub) for hub in hub_paths)
-                )
-                if held:
-                    problems.append(
-                        "%s: %s holds hub file %s (implementation.hub_paths); "
-                        "only the integration unit may list it" % (unit.name, path, ", ".join(held))
-                    )
-    return problems
+    problems = _overlap_problems(units, above, named) + _integration_problems(units, above)
+    # A unit alone has no other to share a hub file with.
+    return problems + (_hub_problems(units, hub_paths, named) if len(units) >= 2 else [])
 
 
 def warnings(units: Sequence[Unit], plan_text: str) -> List[str]:
@@ -1016,17 +625,12 @@ def runs_in_place(units: Sequence[Unit], state: Dict[str, Any], name: str) -> bo
     return True
 
 
-def pass_key(workspace: ws.Workspace, stage: str) -> str:
-    """What a pass of ``stage`` is keyed on in the ledger (``Ledger.consume``).
+def pass_key(workspace: ws.Workspace) -> str:
+    """What a pass of the implementer is keyed on in the ledger (``Ledger.consume``).
 
-    For the implementer, the approved plan's sha256 and, once a question was
-    asked, the digest of the answers: a plan approved anew is a new pass, and
-    so are its units run again under other answers. For the architect,
-    the sha256 of the last approved plan, or "" before any approval: there is
-    no plan yet when the per-unit architects run.
+    The approved plan's sha256 and, once a question was asked, the digest of
+    the answers: a plan approved anew is a new pass, and so are its units run
+    again under other answers.
     """
-    if stage == "architect":
-        approved = workspace.read_state().get(approval_mod.STAGE)
-        return str(approved.get("sha256") or "") if isinstance(approved, dict) else ""
     answers = questions_mod.decisions_digest(workspace.read_state())
     return approval_mod.read_plan(workspace)[1] + (":%s" % answers if answers else "")

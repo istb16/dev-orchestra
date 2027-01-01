@@ -1,13 +1,12 @@
-"""``doctor``: whether this checkout's 2.0 setup and records are sound (T3 plan, section 7).
+"""``doctor``: whether this checkout's 2.0 setup and records are sound.
 
-Why a module of its own, and why not 1.x's ``doctor``. 1.x's checked the
-providers and the reviewer panel, which 2.0 does in ``start`` (the cast);
-it stays deleted. What 2.0 needs checked between workflows is what no stage
-looks at by itself: that the configuration loads clean, that the 2.0 home
-can be used, that the reply-language hooks are not stale, that each
-workflow's records verify (the chain, an edit not yet recorded, a gate in
-``state.json`` with no line in ``approvals.jsonl``), that no range review
-left its worktree behind, and that a task cached as merged is still on main.
+The providers and the seats are checked by ``start`` (the cast). What is
+checked here, between workflows, is what no stage looks at by itself: that the
+configuration loads clean, that every user adapter was loaded, that the 2.0
+home can be used, that the reply-language hooks are not stale, that each
+workflow's records verify (the chain, an edit not yet recorded, a gate in ``state.json`` with no line in
+``approvals.jsonl``), that no range review left its worktree behind, and that a
+task cached as merged is still on main.
 
 It reads, and writes nothing but the home's ``merged`` cache (as ``report
 metrics`` does). Under a scope stop it makes no git call: the merged check
@@ -19,7 +18,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List
 
-from . import claude_hooks, config_policy, home_state, host, metrics, stage_gate, worktrees
+from . import claude_hooks, config_policy, home_state, host, metrics, providers, stage_gate, worktrees
 from . import config as config_mod
 from . import tasks as tasks_mod
 from . import workspace as ws
@@ -66,6 +65,12 @@ def _config(ctx: Any, found: Findings) -> None:
         found.ok("config", "the configuration is valid")
 
 
+def _adapters(found: Findings) -> None:
+    for left_out in providers.user_provider_errors():
+        reason = ws.redact(left_out["error"])
+        found.problem("adapters", "%s was not loaded: %s" % (left_out["path"], reason))
+
+
 def _home(ctx: Any, found: Findings) -> None:
     try:
         store = ctx.store or home_state.open_store(ctx.root)
@@ -107,7 +112,9 @@ def _home_problem(path: str) -> str:
 def _hooks(found: Findings) -> None:
     report = claude_hooks.status(host.PLUGIN_ROOT)
     state = str(report.get("status") or "")
-    if state in (claude_hooks.STATUS_STALE, claude_hooks.STATUS_UNREADABLE):
+    if state == claude_hooks.STATUS_UNREADABLE:
+        found.problem("hooks", "the reply-language hooks cannot be checked: %s" % report.get("error"))
+    elif state == claude_hooks.STATUS_STALE:
         found.problem("hooks", "the reply-language hooks are %s: run `hooks install`" % state)
     else:
         found.ok("hooks", "hooks status: %s" % state)
@@ -175,7 +182,7 @@ def _ranges(ctx: Any, found: Findings) -> None:
     for marker, _ in markers:
         if not marker["path"]:
             found.note("ranges", "the range marker %s cannot be read: it is ignored" % marker["file"])
-    held = {os.path.normcase(os.path.realpath(str(m["path"]))) for m, live in markers if live}
+    held = {ws.real_key(str(m["path"])) for m, live in markers if live}
     left = [str(m["path"]) for m, live in markers if not live and os.path.lexists(str(m["path"]))]
     directory = worktrees.units_dir(ctx.root)
     if os.path.isdir(directory) and not ws.is_link(directory):
@@ -184,7 +191,7 @@ def _ranges(ctx: Any, found: Findings) -> None:
                 left.append(os.path.join(directory, name))
     seen: Dict[str, str] = {}
     for path in left:
-        seen.setdefault(os.path.normcase(os.path.realpath(path)), path)
+        seen.setdefault(ws.real_key(path), path)
     for key, path in seen.items():
         if key not in held:
             text = "%s was left by a range review; the next one removes it, if git lists it" % path
@@ -195,6 +202,7 @@ def check(ctx: Any, stopped: bool) -> Findings:
     """Every check, in order; under a stop (``stopped``) the merged check is skipped."""
     found = Findings()
     _config(ctx, found)
+    _adapters(found)
     _home(ctx, found)
     _hooks(found)
     every = tasks_mod.members(ctx.root, ctx.workspace.container)

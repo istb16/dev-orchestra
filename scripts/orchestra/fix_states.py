@@ -1,4 +1,4 @@
-"""What a fix check's event may say, and whether a fix still owes one (T5): a leaf with no package imports.
+"""What a fix check's event may say, and whether a fix still owes one: a leaf with no package imports.
 
 ``fix_check`` (which makes the check) and ``stage_gate`` (which refuses
 ``accept`` and another ``fix`` without it) both read these, so neither

@@ -24,12 +24,18 @@ from helpers import IsolatedCase, present
 
 from orchestra import ledger as ledger_mod
 from orchestra.providers import Usage
-from orchestra.providers.claude import parse_stream_usage
+from orchestra.providers import claude as claude_module
+from orchestra.providers.base import json_lines
 from orchestra.providers.codex import parse_usage_text
 
 
 def stream(*events):
     return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def parse_stream_usage(stdout: str):
+    """The cost of a run that printed ``stdout``."""
+    return claude_module._usage_from_events(json_lines(stdout))
 
 
 def _uninstalled():
@@ -129,17 +135,7 @@ class TestClaudeUsage(unittest.TestCase):
         assert usage is not None
         self.assertEqual(usage.input_tokens, 8200)
 
-    def test_the_cost_is_read_as_reported_and_declared_cumulative(self):
-        """``total_cost_usd`` covers the resumed chain (#381); the orchestrator subtracts.
-
-        The subtraction, and the non-cumulative path that keeps the figure, are
-        covered in ``test_architect_resume``.
-        """
-        from orchestra.providers.base import Provider
-        from orchestra.providers.claude import ClaudeProvider
-
-        self.assertTrue(ClaudeProvider.resume_cost_cumulative)
-        self.assertFalse(Provider.resume_cost_cumulative)
+    def test_the_cost_is_read_as_reported(self):
         usage = parse_stream_usage(stream(RESULT))
         assert usage is not None
         self.assertAlmostEqual(present(usage.cost_usd), 0.0421)
@@ -263,8 +259,7 @@ class TestLedgerAccount(IsolatedCase):
         """`load` hands back a blank ledger once one has been idle past
         `session_idle_reset_seconds`, which is right for a budget and wrong for
         the account: the account refuses nothing, so resetting it only hides
-        what was spent. Reported from real use as "tokens show says no runs
-        while state.json holds 446,430"."""
+        what was spent."""
         self.book.record_usage("review", self.measured(input_tokens=446430))
         state = self.cli_workspace().read_state()
         idle = float(state["ledger"]["last_activity_monotonic"])

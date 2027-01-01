@@ -1,30 +1,36 @@
-"""What the CLI proposes after each command, and whether a command follows a proposal (T3 plan, section 3).
+"""What the CLI proposes after each command, and whether a command follows a proposal.
 
 Why its own module. ``next.json`` says which commands the pipeline expects
 next (``allowed[]``), and ``interventions.conclude`` counts a mutating
 command that matches none of them as an ``off-path-command``. The proposal
 and the matching are pure functions of what they are given -- the
-``status.report`` view and the command that just ran -- so the table can be
+``proposal_view`` and the command that just ran -- so the table can be
 tested row by row with no workflow on disk, and so ``status`` (which shows
 ``next``) and ``conclude`` (which writes it) can never disagree.
 
-``view`` is ``status.report``'s dict, read for these keys (a missing one
-reads as empty):
+``view`` is what ``proposal_view.proposal_view`` built, read for these keys
+(a missing one reads as empty):
 
-* ``questions.open``: the ids of the open questions;
+* ``questions.open``: the ids of the open questions, and ``.round_owed``: whether the first plan waits
+  for a round of the architect's questions (``questions.round_owed``);
 * ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
-  design findings still open; added to the view by T3 PR 1, part B), and
-  ``.skip`` (``state``, ``reason``): ``stage_gate.design_review_skip``. While no
-  review is owed the ``design approve`` entry carries the reason (``skipped``);
+  design findings still open), and ``.skip`` (``state``, ``reason``):
+  ``stage_gate.design_review_skip``. While no review is owed the ``design
+  approve`` entry carries the reason (``skipped``);
+* ``design_review.no_round`` and ``code_review.no_round``: whether another round would be refused for
+  certain (``stage_gate.design_round_closed``, ``code_round_capped``). Absent when not;
+* ``design_review.round_stands``: whether the plan can be approved over its last design round
+  (``stage_gate.round_stands``);
+* ``units_left``: after ``questions *``, the units of a started plan that are not merged;
+* ``approval.state``: whether the plan is approved as it is;
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
 * ``delegation.offer``: whether ``design delegate`` may still approve the plan
   (``stage_gate.delegation_open``), and ``.failed``: after its exit 5, the
   ``{name, why}`` of each condition that sent the plan to the human, which
   the ``design approve`` entry carries;
-* ``whole_change_owed``: ``stage_gate.whole_change_owed``, which the caller
-  adds;
+* ``whole_change_owed``: ``stage_gate.whole_change_owed``;
 * ``written``: whether the plan's code is in the working tree already
-  (``stage_gate.written``), for the proposal after ``design approve``;
+  (``stage_gate.written``), for the proposal after ``design approve`` and ``questions *``;
 * ``fix_due``: whether, with that code written, the triaged round still has a
   ``fix`` to take (``stage_gate.fix_due``). Absent when not, and under any
   ``gates.level`` but ``A``;
@@ -42,9 +48,11 @@ reads as empty):
   that exited 5, whether that is why. Absent under any other level;
 * ``review_owed``: after an ``implement`` that exited 5, whether the plan needs a design review it
   never had (``stage_gate.approval_skip``), which comes before the human's approval;
-* ``plan_fixed``: whether code was written in a workflow whose settings skip the design review:
-  ``design`` refuses then, so what stands in its place is the review owed, or the human's approval.
-  Absent when not;
+* ``plan_fixed``: whether code was written: ``design`` refuses then, so what stands in its place is a
+  design review, the human's approval, or the steps of the code. Absent when not;
+* ``round_done``: whether ``review`` would be refused because the tree had its round
+  (``stage_gate.round_done``): the steps after that round stand in its place. Absent when not;
+* ``range``: on a range or sweep workflow, alone: what is left to do there;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
@@ -55,7 +63,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence
 
-#: The exits the table reads (T2's command table).
+#: The exits the table reads.
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
@@ -110,7 +118,15 @@ def _ids(section: Mapping[str, Any], key: str) -> List[str]:
 
 
 def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """``allowed[]`` after ``issued_by`` ran, per the table of section 3.
+    """``allowed[]`` after ``issued_by`` ran, with no ``review`` in it that the gate would refuse."""
+    found = _proposed(view, issued_by)
+    if view.get("round_done") and any(item["command"] == "review" for item in found):
+        return _after_success(view, "review")
+    return found
+
+
+def _proposed(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The table of :func:`propose`.
 
     A crash or a detached foreground (``exit`` null) proposes nothing; so do
     exit 1 and a budget's exit 3. A refusal (exit 2) proposes the refused
@@ -214,20 +230,41 @@ def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return steps
 
 
+def _after_late_answer(view: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The steps after an answer given once code is written: no plan follows from it."""
+    design = _section(view, "design_review")
+    if _section(view, "approval").get("state") == "approved":
+        return _after_success(view, "design approve")
+    if _skip(view).get("state") in (SKIPPED, PENDING):
+        return [_human_approval(view)]
+    if not design.get("no_round"):
+        return [entry("design review")]
+    if design.get("round_stands") or design.get("final_pass") == "done":
+        return [_human_approval(view)]
+    # Neither a review nor an approval is left: code that is whole goes on as it is, a part of it nowhere.
+    return [] if view.get("units_left") else [entry("test")]
+
+
 def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]]:
     if isinstance(view.get("range"), Mapping):
         return _after_range(_section(view, "range"))
     design = _section(view, "design_review")
     code = _section(view, "code_review")
     if command == "start":
-        return [entry("questions ask"), entry("questions record"), entry("design")]
+        first = [entry("questions ask"), entry("questions record")]
+        return first if _section(view, "questions").get("round_owed") else [*first, entry("design")]
     if command in QUESTIONS:
-        if view.get("plan_fixed"):  # an answer changed under the code: no plan follows from it
-            return [entry("design review") if _skip(view).get("state") == OWED else _human_approval(view)]
-        return [entry("design")]
+        if view.get("plan_fixed"):
+            return _after_late_answer(view)
+        return [entry("questions ask" if _section(view, "questions").get("round_owed") else "design")]
     if command == "design":
         if _skip(view).get("state") in (SKIPPED, PENDING):
-            return [_human_approval(view), entry("design review"), entry("design")]
+            review = [] if design.get("no_round") else [entry("design review")]
+            return [_human_approval(view), *review, entry("design")]
+        if design.get("no_round"):
+            done = design.get("final_pass") == "done"
+            approve = [_approval(view)] if done or design.get("round_stands") else []
+            return approve if done else [*approve, entry("design")]
         found = [entry("design review")]
         if design.get("final_pass") == "done":
             found.append(_approval(view))
@@ -260,10 +297,12 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command in ("implement", "fix"):
         return [entry("test")]
     if command == "test":
-        found = [entry("review")]
-        if code.get("final_pass") == "done":
-            found.append(_accept(view))
-        return found
+        unsettled = _ids(code, "unsettled")
+        if unsettled:  # the next round waits for them
+            return [entry("triage", ids=unsettled)]
+        if code.get("final_pass") != "done":
+            return [entry("review")]
+        return [_accept(view)] if code.get("no_round") else [entry("review"), _accept(view)]
     if command in ("review", "triage"):
         unsettled = _ids(code, "unsettled")
         if unsettled:
@@ -297,7 +336,8 @@ def _same_scalar(given: Any, allowed: Any) -> bool:
 def entry_matches(allowed: Mapping[str, Any], invocation: InvocationLike) -> bool:
     """Whether ``invocation`` is the ``allowed`` entry: the name equal; each key argument, a list
     one a subset of the entry's and a scalar one equal. ``invocation.args`` holds only key arguments,
-    so ``--note``, ``--detach`` and the like play no part."""
+    so ``--note``, ``--detach`` and the like play no part. Nor does the sweep a finding is named with
+    (``NAME:c01/F1``): a newer sweep changes how it is reached, as it does ``--since``."""
     if str(allowed.get("command") or "") != invocation.command:
         return False
     found = allowed.get("args")
@@ -310,7 +350,7 @@ def entry_matches(allowed: Mapping[str, Any], invocation: InvocationLike) -> boo
             bound = list(limit) if isinstance(limit, (list, tuple)) else ([] if _unset(limit) else [limit])
             if key not in wanted:
                 continue  # an entry that names no list allows any
-            if not set(map(str, items)) <= set(map(str, bound)):
+            if not {str(v).rpartition(":")[2] for v in items} <= {str(v).rpartition(":")[2] for v in bound}:
                 return False
         elif not _same_scalar(value, limit):
             return False

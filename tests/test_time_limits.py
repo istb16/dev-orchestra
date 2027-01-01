@@ -1,9 +1,7 @@
 """Deadlines and poll intervals are numbers of seconds above zero (#272).
 
-Every one of them used to pass whatever it was given: ``0`` or a negative
-stalled a run at once, ``true`` was one second, and a word ended a run on a
-traceback with its in-flight entry left open. How the 1.x command line read
-them stayed with it (#461); the check it read them with is here.
+Unchecked, ``0`` or a negative stalls a run at once, ``true`` is one second, and
+a word ends a run on a traceback with its in-flight entry left open.
 """
 
 from __future__ import annotations
@@ -49,7 +47,7 @@ class TestClaudeIdleTimeoutOption(IsolatedCase):
 
     def test_config_validate_reports_it(self):
         data = config_mod.default_config()
-        data["implementer"] = {
+        data["roles"]["implementer"] = {
             "provider": "claude",
             "model": {"family": "default"},
             "options": {"idle_timeout": "abc"},
@@ -110,14 +108,14 @@ class TestConfiguredDeadlinesAreChecked(IsolatedCase):
         """``config show`` loads unvalidated, and must not report a deadline no run would get."""
         self.write(
             ".dev-orchestra.yaml",
-            "version: 1\nreview:\n  timeout_seconds: 1000000001\n  idle_timeout_seconds: 1000000001\n"
+            "version: 2\nreview:\n  timeout_seconds: 1000000001\n  idle_timeout_seconds: 1000000001\n"
             "run:\n  timeout_seconds:\n    architect: 1000000001\n",
         )
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (1800, "default"))
         self.assertEqual(config_mod.review_timeout(loaded), (1800, "default"))
         self.assertEqual(config_mod.idle_timeout(loaded, "review"), (300, "default"))
-        self.write(".dev-orchestra.yaml", "version: 1\nrun:\n  timeout_seconds:\n    architect: 1000000000\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nrun:\n  timeout_seconds:\n    architect: 1000000000\n")
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (10**9, "project"))
 

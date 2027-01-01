@@ -1,9 +1,6 @@
 """The host 2.0 runs under, and the reply-language hooks it is given: Claude Code only.
 
-1.x's ``hosts`` also described what Antigravity loads from a plugin root, for
-the installers and ``doctor``; 2.0 has neither yet (T10 and T3), so only the
-Claude Code half is rewritten here. Three things the commands need from the
-host:
+Three things the commands need from the host:
 
 - whether a command runs inside a Claude Code session (:func:`in_claude_code`),
   which decides whether the hook relay is repointed at this checkout;
@@ -40,6 +37,9 @@ UNINSTALL_COMMAND = "dev-orchestra2 hooks uninstall"
 
 RESTART_NOTE = "Claude Code picks up hooks at session start; start a new session (or review them in /hooks)."
 SILENT_NOTE = "the hooks stay silent until language.reply is set"
+UNREADABLE_NOTE = (
+    "the configuration cannot be read, so the hooks stay silent: `dev-orchestra2 doctor` says why"
+)
 
 
 def in_claude_code(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -121,6 +121,7 @@ def _backup_line(change: claude_hooks.Change) -> None:
 
 def hooks_install(dry_run: bool, cwd: str) -> int:
     """``hooks install``: add the reply-language hooks, or bring them up to date."""
+    readable, tag = claude_hooks.configured_reply(cwd)  # before anything is written
     try:
         change = claude_hooks.install(PLUGIN_ROOT, dry_run=dry_run)
     except claude_hooks.HooksError as exc:
@@ -142,8 +143,9 @@ def hooks_install(dry_run: bool, cwd: str) -> int:
     if change.changed and not change.dry_run:
         out(RESTART_NOTE)
     _hooks_disabled_note()
-    readable, tag = claude_hooks.configured_reply(cwd)
-    if readable and not tag:
+    if not readable:
+        err("warning: %s" % UNREADABLE_NOTE)
+    elif not tag:
         out("note: %s" % SILENT_NOTE)
     return 0
 

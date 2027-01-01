@@ -191,10 +191,8 @@ authors can find it.
   changed, with exit 5 until you approve. `roles.approver` names the
   approver's seat and `budgets.approver` (default 3) limits its runs, both
   global only; a workflow started before this has no approver and asks you.
-  `design.require_approval` is gone: in the global config, any value but null
-  is refused, at `start` too, and in a project's it is ignored with a warning.
-  Remove the line, and where it was `true` or `auto` set `gates.level: B`;
-  where it was `false`, C. `questions answer --delegate` now needs `--text`, the
+  `design.require_approval` is gone: where it was `true` or `auto` set
+  `gates.level: B`; where it was `false`, C. `questions answer --delegate` now needs `--text`, the
   words you left the question in. `design` is refused once `implement` has
   run in the workflow, even if the plan was approved again since, and `design
   approve` proposes `test` when the code is already written. An answer changed
@@ -279,25 +277,45 @@ authors can find it.
   it with `design review` or `cast set --stage design_review --add`. A human
   approves every plan whose review was skipped, at every `gates.level`, and
   `status`, the approval and `accept` name the setting and its file. The
-  default and `quality` now say `true`; `auto` is read as `true`.
+  default and `quality` now say `true`; `auto` is no longer a value.
 - **2.0 refuses a configuration that is not valid, and says what has no effect**
-  (#470). `start` exits 2 and lists every problem of both files. `start` and
-  `doctor` warn of an unknown key, an old name, `review.design.enabled: auto`
-  and a project file that loosens a gate. `effort: null` now clears an
-  inherited effort. A project file wins whichever way it names a role, by its
-  own block or under `roles:`; one file that names a role both ways is
-  refused, and so is a `max_iterations` of 0.
+  (#470). `start` exits 2 and lists every problem of both files, a key it does
+  not know among them, with the file that holds it. `start` and `doctor` warn
+  of a project file that loosens a gate. `effort: null` now clears an
+  inherited effort. A `max_iterations` of 0 is refused.
+- **2.0 seats every role under `roles:`** (#470). `roles.<role>` takes
+  `provider`, `model` and `options`; the top-level `architect`, `implementer`
+  and `review_fixer` are gone, the last one being `roles.fixer`. An entry that
+  names another provider than the one below it, in the global file, the preset
+  or the defaults, no longer takes that one's model and options. A file says
+  `version: 2`, or none; any other version is refused.
 - **2.0 drops the settings that did nothing** (#470): a reviewer's `when`,
   `high_risk_model` and `relevance`; `model_tiers`; `optimization.auto_tier`,
   `low_risk_max_files`, `low_risk_max_lines`, `skip_unneeded_roles`,
   `narrow_re_reviews` and `risk_judge`; `design.resume`;
   `review.start_before_tests`; `workspace.stale_notice_days`; the `risk_judge`
   and `units_judge` blocks with their budgets and deadlines; and
-  `instructions.orchestrator`. A file that still sets one loads, with a warning.
+  `instructions.orchestrator`.
 - **2.0 moves four settings** (#470): `orchestrator`, which only seated the
   fix checker, is `roles.fix_checker`; `optimization.level` is
   `review.max_findings`; `progress.interval_seconds` and `progress.updates` are
-  `progress.wait_seconds`. The old names are still read, with a warning.
+  `progress.wait_seconds`. Only the new names are read: a 1.x file is
+  converted, and in a 2.0 file an old name is refused as a key it does not
+  know.
+- **2.0 converts a 1.x configuration file once, on first use** (#470). The
+  project file is rewritten and its original kept beside it as
+  `.dev-orchestra.1x.yaml`; 1.x cannot read the converted one. 1.x's global
+  file is left as it is, and a converted one written to 2.0's place when 2.0
+  has none. The command names each key it changed and each one it left out,
+  with the reason. The file also lists those left out at its top. Comments are
+  not taken over. Nothing is converted while a run is live in the repository.
+- **Messages name only what 2.0 has** (#470): a clash of reviewer ids no longer
+  sends the user to `reviewer set`, nor a refused option to `--extra`.
+- **2.0 no longer resumes a CLI session** (#470): every role starts a fresh one.
+  The `verified/<provider>-resume.json` records are neither read nor written and
+  can be deleted. `smoke_live.py` checks on fresh runs that a CLI ignores the
+  repository's hooks and config. A provider adapter of your own loses the
+  `resume_*` members, the `resume_session` argument and `session_init`.
 
 ### Fixed
 

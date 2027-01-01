@@ -1,4 +1,4 @@
-"""The tests rule (T5 PR 1): a tests finding must name a failing input and the wrong result, or it is low."""
+"""The tests rule: a tests finding must name a failing input and the wrong result, or it is low."""
 
 from __future__ import annotations
 

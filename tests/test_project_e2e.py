@@ -1,4 +1,4 @@
-"""A Project of three tasks from its first save to ``merged``, on the mock provider (T7).
+"""A Project of three tasks from its first save to ``merged``, on the mock provider.
 
 Real linked worktrees, and every command as a user types it. The two tasks
 that depend on nothing run at once: what the second does while the first's

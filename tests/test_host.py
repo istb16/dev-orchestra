@@ -1,4 +1,4 @@
-"""``host`` and the ``hooks`` commands (P11).
+"""``host`` and the ``hooks`` commands.
 
 The hooks are installed, reported and removed through the CLI, in Claude
 Code's settings under this test's own ``CLAUDE_CONFIG_DIR``. The relay is
@@ -16,6 +16,7 @@ from unittest import mock
 from helpers import IsolatedCase, run_cli
 
 from orchestra import claude_hooks, host
+from orchestra import config as config_mod
 from orchestra.execution import DELEGATED_ENV
 
 
@@ -53,6 +54,30 @@ class TestTheHooksCommands(IsolatedCase):
         self.assertIn("Removed", out)
         code, out, _ = run_cli("--json", "hooks", "status")
         self.assertEqual(json.loads(out)["status"], claude_hooks.STATUS_NOT_INSTALLED)
+
+    def test_a_configuration_that_cannot_be_read_is_said_and_found_before_anything_is_written(self):
+        with open(config_mod.global_config_path(), "wb") as handle:
+            handle.write("language:\n  reply: ja\n".encode("utf-16"))
+        code, _, err = run_cli("hooks", "install")
+        self.assertEqual(code, 0)
+        self.assertIn(host.UNREADABLE_NOTE, err)
+        self.assertEqual(run_cli("hooks", "status")[0], 0)
+        os.remove(self.settings)
+        failing = mock.patch.object(claude_hooks, "configured_reply", side_effect=RuntimeError("boom"))
+        with failing, self.assertRaisesRegex(RuntimeError, "boom"):
+            run_cli("hooks", "install")
+        self.assertFalse(os.path.exists(self.settings))
+
+    def test_settings_that_cannot_be_written_back_are_refused(self):
+        raw = b'{"a": "\\ud800"}'
+        with open(self.settings, "wb") as handle:
+            handle.write(raw)
+        code, _, err = run_cli("hooks", "install")
+        self.assertEqual(code, 2)
+        self.assertIn("is not valid Unicode", err)
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(handle.read(), raw)
+        self.assertEqual(os.listdir(self.claude_dir), ["settings.json"])
 
     def test_unreadable_settings_exit_2(self):
         with open(self.settings, "w", encoding="utf-8") as handle:

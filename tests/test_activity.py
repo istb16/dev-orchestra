@@ -8,7 +8,7 @@ import os
 import posixpath
 import threading
 import unittest
-from typing import Any, List, cast
+from typing import Any, cast
 from unittest import mock
 
 from helpers import IsolatedCase, present
@@ -274,15 +274,13 @@ class TestSink(IsolatedCase):
         with open(path or self.path, encoding="utf-8") as handle:
             return [json.loads(line) for line in handle]
 
-    def test_every_line_is_clipped_before_it_is_written_or_echoed(self):
-        echoed: List[str] = []
-        sink = activity.Sink(self.path, echo=echoed.append)
+    def test_every_line_is_clipped_before_it_is_written(self):
+        sink = activity.Sink(self.path)
         token_line = "Read sk-ant-abcdefghijklmnopqrstuvwxyz"
         sink.add(activity.Activity([token_line, "\x1b[1mBash: git\x1b[0m", "\n"], 7))
         entries = self.entries()
-        self.assertEqual([entry["line"] for entry in entries], echoed)
-        self.assertEqual(echoed[1], "Bash: git")
-        self.assertNotIn("abcdefghijklmnop", echoed[0])
+        self.assertEqual(entries[1]["line"], "Bash: git")
+        self.assertNotIn("abcdefghijklmnop", entries[0]["line"])
         self.assertEqual([entry["n"] for entry in entries], [1, 2])
         self.assertEqual(entries[0]["tokens"], 7)
 
@@ -337,14 +335,6 @@ class TestSink(IsolatedCase):
         self.assertTrue(report["dropped"])
         self.assertEqual([line["n"] for line in report["lines"]], [500, 503])
 
-    def test_the_echo_stops_at_its_limit(self):
-        echoed: List[str] = []
-        sink = activity.Sink(echo=echoed.append)
-        with mock.patch.object(activity, "ECHO_LIMIT", 2):
-            sink.add(activity.Activity(["a", "b", "c", "d"], None))
-            sink.say("done: ok")
-        self.assertEqual(echoed, ["a", "b", activity.ECHO_CUT, "done: ok"])
-
     def test_tool_lines_carry_wall_clock_time(self):
         sink = activity.Sink(self.path)
         with mock.patch.object(activity.time, "time", return_value=1_790_000_000.04):
@@ -354,27 +344,6 @@ class TestSink(IsolatedCase):
         self.assertEqual(entries[0]["t"], 1_790_000_000.0)
         # A token count alone is no tool line, and carries no time.
         self.assertNotIn("t", entries[1])
-
-    def test_quiet_seconds_count_from_the_last_tool_line(self):
-        clock = [100.0]
-        with mock.patch.object(activity.time, "monotonic", side_effect=lambda: clock[0]):
-            sink = activity.Sink()
-            clock[0] = 130.0
-            self.assertEqual(sink.quiet_seconds(), 30.0)
-            sink.add(activity.Activity(["Read a.py"], None))
-            clock[0] = 145.0
-            self.assertEqual(sink.quiet_seconds(), 15.0)
-            # A token count alone does not end a silent stretch.
-            sink.add(activity.Activity([], 40))
-            self.assertEqual(sink.quiet_seconds(), 15.0)
-
-    def test_end_says_its_line_and_marks_the_run_over(self):
-        echoed: List[str] = []
-        sink = activity.Sink(echo=echoed.append)
-        self.assertFalse(sink.ended)
-        sink.end("done: ok")
-        self.assertTrue(sink.ended)
-        self.assertEqual(echoed, ["done: ok"])
 
     def test_recording_restores_the_previous_sink(self):
         outer, inner = activity.Sink(), activity.Sink()
@@ -469,20 +438,15 @@ class TestRead(IsolatedCase):
             report = present(activity.read(self.path, since=since))
             with self.subTest(since=since):
                 self.assertEqual(report["last_at"], 1_790_000_200.0)
-                self.assertEqual(report["last_s"], 2.0)
         for bad in ("soon", True, -1, None):
             self.write_lines(self.path, [timed(1, bad)])
             with self.subTest(t=bad):
                 self.assertIsNone(present(activity.read(self.path))["last_at"])
 
-    def test_a_file_from_before_t_and_one_with_no_tool_line(self):
-        self.write_lines(self.path, [self.entry(1), self.entry(2)])
-        report = present(activity.read(self.path, since=2))
-        self.assertIsNone(report["last_at"])
-        self.assertEqual(report["last_s"], 2.0)
+    def test_a_file_with_no_tool_line(self):
         self.write_lines(self.path, [json.dumps({"s": 3.0, "tokens": 50}) + "\n"])
         report = present(activity.read(self.path))
-        self.assertEqual((report["count"], report["last_at"], report["last_s"]), (0, None, None))
+        self.assertEqual((report["count"], report["last_at"]), (0, None))
 
 
 class TestWording(unittest.TestCase):

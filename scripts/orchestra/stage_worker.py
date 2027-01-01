@@ -4,11 +4,11 @@
 ``review`` and ``fix``, each with ``--detach``, make every check the
 foreground command makes, then start ``__worker --stage <name> --prompt-file
 P --job-file J`` with a ``stage_run`` in the job record
-(``stages_design.detach_stage``). ``implement`` starts one ``--stage unit``
+(``stage_detach.detach_stage``). ``implement`` starts one ``--stage unit``
 worker per unit of a batch the same way, with the batch in its
 ``stage_run`` (``stages_build``). The worker is the same handler run again,
 in-process, with the arguments the job recorded, once it has made sure
-nothing moved under it (T2 plan, 4b):
+nothing moved under it:
 
 1. its argv is the job's own (``worker.check_job``), and parses as exactly
    ``--stage``, ``--prompt-file`` and ``--job-file``;
@@ -25,9 +25,9 @@ job with the handler's exit code as ``stage_exit``: ``jobs wait`` exits with
 it, so a detached stage reports 3, 5, 6, 7 or 10 as the foreground one would.
 
 Whichever way it ends -- the handler's exit, 1 when the handler raised, or a
-refusal above at that refusal's own exit -- the worker writes ``next.json``
-for its stage (:func:`conclude`, T3 plan section 1), with no intervention
-kinds: the foreground counted those. A unit's worker writes none.
+refusal above at that refusal's own exit -- the worker writes ``next.json`` for
+its stage (:func:`conclude`), with no intervention kinds: the foreground
+counted those. A unit's worker writes none.
 
 A detached stage never reaches the single run's parser, its ``--mode`` or its
 ``--model``: the seat comes from the cast, as in the foreground.
@@ -54,6 +54,7 @@ from . import (
     stage_context,
     stage_gate,
     stages_build,
+    stages_delegate,
     stages_design,
     stages_review,
 )
@@ -67,7 +68,7 @@ from .worker import COMMAND, STAGE_FLAG, Refusal, check_job
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 #: The stage modules, each with a ``DETACHABLE`` of its own ``pipeline.DETACHED`` rows.
-STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design, stages_build, stages_review)
+STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design, stages_delegate, stages_build, stages_review)
 
 #: A detached stage's handler: ``handler(ctx, detach, **args)``, ``args`` being the job's.
 Handler = Callable[..., int]
@@ -81,7 +82,7 @@ def detachable() -> Dict[str, "tuple[str, Handler]"]:
     so is a ``pipeline.DETACHED`` row no module registers (its handler
     missing, or its module not in :data:`STAGE_MODULES`) or a registered
     command that is no such row: ``RuntimeError``, which ``--detach``
-    reports before it starts a job (``stages_design.detach_stage``).
+    reports before it starts a job (``stage_detach.detach_stage``).
     """
     merged: Dict[str, "tuple[str, Handler]"] = {}
     for module in STAGE_MODULES:
@@ -147,7 +148,7 @@ def _checked(
     if asked != {"stage": args.stage, "args": stage_run.get("args")}:
         raise StageRefusal("the prompt file does not hold the stage and arguments the job recorded")
     # Before open_context, which asks git for the top: after a scope stop no git call may
-    # follow (T2 plan, 4a), and a unit started after its batch stopped is refused here.
+    # follow, and a unit started after its batch stopped is refused here.
     stopped = stage_context.stop_before_git(workspace.root, workspace.workflow)
     if stopped:
         raise StageRefusal(stopped.message, stopped.exit)
@@ -190,9 +191,9 @@ def _invocation(job: Dict[str, Any]) -> Optional[interventions.Invocation]:
 
 def _view(
     workspace: ws.Workspace, ctx: Optional[stage_context.Context], command: str, code: int
-) -> Dict[str, Any]:
-    """The view ``next_steps.propose`` reads (``status.proposal_view``); empty when it cannot be built."""
-    from . import status as status_mod  # lazy: only a worker that concludes reads it
+) -> Optional[Dict[str, Any]]:
+    """The view ``next_steps.propose`` reads (``proposal_view``); None when it cannot be built."""
+    from . import proposal_view as view_mod  # lazy: only a worker that concludes reads it
 
     try:
         if ctx is None:
@@ -201,9 +202,10 @@ def _view(
             ctx = stage_context.open_context(
                 workspace.root, workspace.workflow, container=workspace.container
             )
-        return status_mod.proposal_view(ctx, command, code)
-    except Exception:  # a view that cannot be built proposes from nothing
-        return {}
+        return view_mod.proposal_view(ctx, command, code)
+    except Exception as exc:  # a view that cannot be built proposes nothing
+        err("worker: the next step could not be worked out: %s" % exc)
+        return None
 
 
 def conclude(
@@ -215,25 +217,27 @@ def conclude(
 ) -> None:
     """Write ``next.json`` for the stage this worker ran (or was refused), at ``code``; no kinds.
 
-    Every path of :func:`run` ends here (T3 plan, section 1): the handler's
-    exit, 1 when it raised, and a refusal in :func:`_checked` at its own exit
-    (2, 10, ...). The foreground counted the command's kinds already. A
-    unit's worker writes nothing: its coordinator concludes after the batch.
+    Every path of :func:`run` ends here: the handler's exit, 1 when it raised,
+    and a refusal in :func:`_checked` at its own exit (2, 10, ...). The
+    foreground counted the command's kinds already. A unit's worker writes
+    nothing: its coordinator concludes after the batch.
     """
     invocation = _invocation(job)
     if invocation is None:
         return
     job_id = os.path.splitext(os.path.basename(job_file))[0]
+    view = _view(workspace, ctx, invocation.command, code)
     try:
         interventions.conclude(
             workspace,
             code,
-            view=_view(workspace, ctx, invocation.command, code),
+            view=view or {},
+            no_view=view is None,
             job=job_id,
             worker=True,
             invocation=invocation,
         )
-    except records.RecordsError as exc:
+    except (records.RecordsError, OSError) as exc:
         err("worker: the stage's records were not written: %s" % exc)
 
 

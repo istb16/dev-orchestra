@@ -1,8 +1,8 @@
 """Which read-only seats and write-role options are refused or warned about.
 
-What comes from the project file is refused where it could loosen a run; a
-read-only seat on a provider that cannot be held to reading is warned about.
-So is a project file that loosens a review or approval gate it may still set.
+What comes from the project file is refused where it could loosen a run. A
+project file that loosens a review or approval gate it may still set is
+warned about.
 Importing this module loads the provider registry.
 """
 
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shlex
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -20,27 +19,19 @@ from .config import (
     ASK_QUESTIONS_MODES,
     CODE_PANEL,
     DESIGN_PANEL,
-    FIX_CHECKER_KEY,
     ROLES_KEY,
-    WRITE_ROLES,
     LoadedConfig,
-    ReviewerOrigin,
     ask_questions_mode,
     design_review_mode,
     get_path,
     read_only_seats,
-    removed_key_warnings,
-    rename_notes,
     reviewer_seats,
+    role_key,
     role_seats,
-    unknown_key_warnings,
     workspace_dir_in,
 )
 from .providers import (
-    REFUSED_ENFORCEMENT,
-    WARNED_ENFORCEMENT,
     get_provider,
-    unenforced_warning,
     warned_enforcement,
 )
 from .workspace import is_int, redact_value
@@ -51,9 +42,9 @@ from .workspace import is_int, redact_value
 class RawArgs(NamedTuple):
     """The raw ``options.args`` one read-only run would get, and whose they are."""
 
-    #: ``architect`` or ``reviewers[0]``.
+    #: ``roles.architect`` or ``reviewers[0]``.
     label: str
-    #: ``architect`` or ``reviewer <id>``.
+    #: ``role architect`` or ``reviewer <id>``.
     display: str
     #: Set for a reviewer only.
     reviewer_id: str
@@ -82,16 +73,7 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
     for seat in read_only_seats(loaded.data, loaded.design_reviewer_origins):
         args = _string_args(seat.spec)
         if seat.kind == "role":
-            layer = loaded.layer_of("%s.options.args" % seat.role)
-            provider_layer = loaded.layer_of([seat.role, "provider"])
-        elif seat.kind == "v2_role":
-            # ``roles.<role>`` is {provider, model}: no raw arguments, but for
-            # the fix checker's, which its 1.x block may still hold. The
-            # provider is the file's that names it.
-            layer = "default"
-            if seat.label == FIX_CHECKER_KEY:
-                args = _string_args({"options": loaded.fix_checker_options.values})
-                layer = loaded.fix_checker_options.layers.get("args", "default")
+            layer = loaded.layer_of([ROLES_KEY, seat.role, "options", "args"])
             provider_layer = loaded.layer_of([ROLES_KEY, seat.role, "provider"])
         else:
             if seat.panel == "design":
@@ -125,12 +107,12 @@ def _project_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
     under review -- and a branch that names its own reviewers' directories
     can widen what they read to anything the user can.
     """
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     return [
         (
             entry,
             "%s: options.args is set in the project config (%s); read-only roles take raw "
-            "arguments only from the global config or from --extra" % (entry.display, name),
+            "arguments only from the global config" % (entry.display, name),
         )
         for entry in read_only_raw_args(loaded)
         if entry.layer == "project" and entry.args
@@ -144,46 +126,35 @@ def _project_seat_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
     could otherwise choose its own write-capable reviewer. The same seat from
     the global file or the global preset's fit runs, warned.
     """
-    return [
-        (entry, message)
-        for entry, message in _project_provider_seats(loaded)
-        if warned_enforcement(entry.provider) is not None
-    ]
-
-
-def _project_provider_seats(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
-    """Every read-only seat whose provider came with the project file, with
-    the refusal it meets should that provider not hold it to reading."""
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     seats: List[Tuple[RawArgs, str]] = []
     for entry in read_only_raw_args(loaded):
-        if entry.provider_layer != "project":
+        provider = entry.provider
+        if entry.provider_layer != "project" or warned_enforcement(provider) is None:
             continue
-        if entry.reviewer_id or entry.label.startswith(("reviewers[", "review.design.reviewers[")):
-            panel = DESIGN_PANEL if entry.panel == "design" else CODE_PANEL
-            message = project_reviewer_refusal(entry.display, entry.provider, name, panel.extras)
+        if entry.label.startswith(ROLES_KEY + "."):
+            message = (
+                "%s: provider %s is set in the project config (%s); a read-only seat on %s is taken "
+                "only from the global config -- if this is intended, run `%s` and remove it from %s"
+                % (
+                    entry.display,
+                    provider,
+                    name,
+                    provider,
+                    _set_command(entry.label + ".provider", provider),
+                    name,
+                )
+            )
         else:
-            path = "%s.provider" % entry.label
-            message = project_seat_refusal(entry.display, entry.provider, name, path)
+            panel = DESIGN_PANEL if entry.panel == "design" else CODE_PANEL
+            message = (
+                "%s: the reviewers list comes from the project config (%s) and this reviewer is on %s; "
+                "reviewers on %s are taken only from the global config -- if this is intended, set %s "
+                "there, with this reviewer in the list, and remove it from %s"
+                % (entry.display, name, provider, provider, panel.extras, name)
+            )
         seats.append((entry, message))
     return seats
-
-
-def project_provider_refusals(loaded: LoadedConfig) -> Dict[str, str]:
-    """``label`` -> the refusal of a read-only seat whose provider came with
-    the project file, to apply when that provider reports, live, a status in
-    ``WARNED_ENFORCEMENT``.
-
-    For the run paths: an adapter whose report is not static is not asked by
-    ``project_raw_arg_refusals``, which never starts a CLI, so the run that
-    has the live report decides.
-    """
-    return {entry.label: message for entry, message in _project_provider_seats(loaded)}
-
-
-def reviewer_provider_refusals(loaded: LoadedConfig, panel: str = "code") -> Dict[str, str]:
-    """The same, by reviewer id, for the review path of ``panel`` (``code`` or ``design``)."""
-    return _panel_view(loaded, panel, _project_provider_seats(loaded))
 
 
 def _panel_view(loaded: LoadedConfig, panel: str, pairs: Sequence[Tuple[RawArgs, str]]) -> Dict[str, str]:
@@ -204,25 +175,6 @@ def _panel_view(loaded: LoadedConfig, panel: str, pairs: Sequence[Tuple[RawArgs,
     view = {key: message for key, message in code.items() if key and key not in seated}
     view.update((key, message) for key, message in own.items() if key)
     return view
-
-
-def project_seat_refusal(display: str, provider: str, file_name: str, provider_path: str) -> str:
-    """Why a read-only role on ``provider`` is not taken from the project file."""
-    return (
-        "%s: provider %s is set in the project config (%s); a read-only seat on %s is taken "
-        "only from the global config -- if this is intended, run `%s` and remove it from %s"
-        % (display, provider, file_name, provider, _set_command(provider_path, provider), file_name)
-    )
-
-
-def project_reviewer_refusal(display: str, provider: str, file_name: str, key: str) -> str:
-    """Why a reviewer on ``provider`` is not taken from the project file; ``key`` would add it globally."""
-    return (
-        "%s: the reviewers list comes from the project config (%s) and this reviewer is on %s; "
-        "reviewers on %s are taken only from the global config -- if this is intended, set %s "
-        "there, with this reviewer in the list, and remove it from %s"
-        % (display, file_name, provider, provider, key, file_name)
-    )
 
 
 def _all_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
@@ -247,147 +199,6 @@ def reviewer_raw_arg_refusals(loaded: LoadedConfig, panel: str = "code") -> Dict
     return _panel_view(loaded, panel, _all_refused(loaded))
 
 
-class Refusal(NamedTuple):
-    """Why one read-only run is refused: the bare reason, and whether the project file decided it.
-
-    The caller words the line: ``run`` names the role before a reason of
-    its own provider, and none before one taken from the project file.
-    """
-
-    reason: str
-    from_project: bool
-
-
-def read_only_arg_refusals(
-    loaded: LoadedConfig,
-    label: str,
-    provider: Any,
-    mode: str,
-    extra: Sequence[str],
-    options: Any,
-) -> List[Refusal]:
-    """Why one read-only run is refused its arguments; none when they pass.
-
-    The first check that refuses decides: raw arguments, or a seat on a
-    provider that cannot be held to reading, that came with the project file
-    (by ``label``); then the arguments the provider refuses for ``mode``.
-    Asks no CLI, so it can run before ``--print-command``.
-    """
-    from_project = project_raw_arg_refusals(loaded).get(label)
-    if from_project:
-        return [Refusal(from_project, True)]
-    problems = provider.read_only_arg_problems(mode, list(extra), options)
-    return [Refusal(problem, False) for problem in problems]
-
-
-def read_only_enforcement_gate(
-    loaded: LoadedConfig, label: str, provider: Any, provider_name: str
-) -> Tuple[List[Refusal], str]:
-    """``(refusals, warning)``: the provider's read-only enforcement, judged before anything is spent.
-
-    The refusals when the run is refused, otherwise the warning to give once,
-    if any. Only for a CLI that is there: a missing one is reported by the
-    run as missing (127), not as one whose enforcement could not be read.
-    """
-    if not provider.detect().installed:
-        return [], ""
-    enforcement = provider.read_only_enforcement()
-    if enforcement.get("status") in REFUSED_ENFORCEMENT:
-        return [Refusal(str(enforcement.get("detail")), False)], ""
-    if enforcement.get("status") in WARNED_ENFORCEMENT:
-        # The live report, for an adapter whose report is not static and so
-        # was not asked by ``project_raw_arg_refusals``: a project file does
-        # not choose it either.
-        from_project = project_provider_refusals(loaded).get(label)
-        if from_project:
-            return [Refusal(from_project, True)], ""
-        return [], unenforced_warning(provider_name, enforcement)
-    return [], ""
-
-
-def read_only_gate(
-    loaded: LoadedConfig,
-    label: str,
-    provider: Any,
-    provider_name: str,
-    mode: str,
-    extra: Sequence[str] = (),
-    options: Any = None,
-) -> Tuple[List[Refusal], str]:
-    """``(refusals, warning)`` of one read-only run: its arguments, then its enforcement.
-
-    What ``run`` checks of a read-only role, in one call, for a caller that
-    has nothing to do between the two (``--print-command`` has).
-    """
-    refused = read_only_arg_refusals(loaded, label, provider, mode, extra, options)
-    if refused:
-        return refused, ""
-    return read_only_enforcement_gate(loaded, label, provider, provider_name)
-
-
-def read_only_enforcement_warnings(
-    data: Dict[str, Any],
-    refused: Sequence[str] = (),
-    design_origins: Optional[Sequence[ReviewerOrigin]] = None,
-) -> List[str]:
-    """One line per read-only seat whose provider cannot be held to reading.
-
-    ``data`` is merged configuration, so the wizard can ask about its scratch.
-    ``which()`` is not asked: such a provider's status is static, so the line
-    is the same whether or not its CLI is installed. ``refused`` holds the
-    labels already refused (``project_raw_arg_refusals``), which are not also
-    warned about. ``design_origins`` tells a design seat a file wrote from a
-    copy of its code seat (``reviewer_seats``).
-    """
-    warned = _enforcement_warned_seats(data, refused, design_origins)
-    return [line for _label, _reviewer_id, line in warned]
-
-
-def _enforcement_warned_seats(
-    data: Dict[str, Any],
-    refused: Sequence[str] = (),
-    design_origins: Optional[Sequence[ReviewerOrigin]] = None,
-) -> List[Tuple[str, str, str]]:
-    """``(label, reviewer id, line)`` for every warned read-only seat.
-
-    The seats ``doctor`` reports enforcement for: the read-only roles and
-    every reviewer of either panel.
-    """
-    found: List[Tuple[str, str, str]] = []
-    for seat in read_only_seats(data, design_origins):
-        if seat.label in refused:
-            continue
-        name = str(seat.spec.get("provider") or "")
-        enforcement = warned_enforcement(name)
-        if enforcement is not None:
-            line = "%s: %s" % (seat.display, unenforced_warning(name, enforcement))
-            found.append((seat.label, seat.reviewer_id, line))
-    return found
-
-
-def reviewer_enforcement_warnings(
-    data: Dict[str, Any],
-    refused: Sequence[str] = (),
-    panel: str = "code",
-    design_origins: Optional[Sequence[ReviewerOrigin]] = None,
-) -> Dict[str, str]:
-    """The warned reviewers' lines by reviewer id, for the review path of ``panel``.
-
-    A design seat with no seat of its own warns as its code seat does; see
-    ``_panel_view``.
-    """
-    warned = [entry for entry in _enforcement_warned_seats(data, refused, design_origins) if entry[1]]
-    design_seats = [seat for seat in reviewer_seats(data, design_origins) if seat.panel == "design"]
-    design_labels = {seat.label for seat in design_seats}
-    code = {reviewer_id: line for label, reviewer_id, line in warned if label not in design_labels}
-    if panel != "design":
-        return code
-    seated = {seat.reviewer_id for seat in design_seats}
-    lines = {reviewer_id: line for reviewer_id, line in code.items() if reviewer_id not in seated}
-    lines.update((reviewer_id, line) for label, reviewer_id, line in warned if label in design_labels)
-    return lines
-
-
 def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     """``label`` -> why that implement-mode run is refused. Empty when nothing is.
 
@@ -395,15 +206,10 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     write role is honoured: neither one of those options, named whatever its
     value, nor any raw argument, whatever it is. No flag spelling is looked
     at, so none can slip past.
-
-    The 1.x write roles are looked at. A writing role ``roles:`` names
-    (``roles.implementer``, ``roles.fixer``) has no options to look at: an
-    entry there is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``), and its
-    seat carries none (``config_v2``).
     """
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     refused: Dict[str, str] = {}
-    for seat in role_seats(loaded.data, WRITE_ROLES):
+    for seat in role_seats(loaded.data, writes=True):
         provider = str(seat.spec.get("provider") or "")
         try:
             local_only = list(get_provider(provider).local_only_options) if provider else []
@@ -411,7 +217,7 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
             continue  # an unknown provider or a broken adapter is validate's to report
         if not local_only:
             continue
-        options = [seat.role, "options"]
+        options = [ROLES_KEY, seat.role, "options"]
         named = [key for key in local_only if loaded.layer_of([*options, key]) == "project"]
         args = loaded.layer_of([*options, "args"]) == "project" and bool(_string_args(seat.spec))
         if not named and not args:
@@ -419,8 +225,7 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
         keys = " / ".join(["options.%s" % key for key in local_only] + ["options.args"])
         refused[seat.label] = (
             "%s: %s is set in the project config (%s); on %s the permission bypass and raw "
-            "arguments are taken only from the global config or from --extra"
-            % (seat.display, keys, name, provider)
+            "arguments are taken only from the global config" % (seat.display, keys, name, provider)
         )
     return refused
 
@@ -499,33 +304,25 @@ class Ignored(NamedTuple):
 def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     """One entry per setting the project file makes that only the global config may.
 
-    ``config.vetted_project_layer`` has already left them out, a
+    ``config.compose`` has already left them out, a
     ``workspace.dir`` a link takes out of the repository where the workspace
     is resolved in ``loaded.root``; this says so, in the same repository,
     with what is in force instead and the command that would set it.
     """
     if not loaded.project_layer:
         return []  # nothing to leave out, and no repository to ask git for
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     used = workspace_dir_in(loaded.root, loaded.data, loaded.global_layer, loaded.project_layer)
     entries: List[Ignored] = []
     for key, value in config_trust.ignored(loaded.project_layer, loaded.root):
-        if key in config_trust.TESTS_KEYS or key == config_trust.TESTS:
+        if key == config_trust.TESTS or key in config_trust.TESTS_KEYS:
             entries.append(_tests_ignored(loaded, key, value, name))
             continue
         if key in config_trust.PARENT_BLOCKS:
             entries.append(_parent_ignored(key, value, name))
             continue
-        if key in config_trust.GLOBAL_ONLY_KEYS or key in config_trust.GLOBAL_ONLY_BLOCKS:
+        if key != config_trust.WORKSPACE_DIR:
             entries.append(_global_only_ignored(loaded, key, value, name))
-            continue
-        if key == config_trust.APPROVAL:
-            line = "%s is set in the project config (%s) and is ignored: %s" % (
-                key,
-                name,
-                config_trust.APPROVAL_REMOVED,
-            )
-            entries.append(Ignored(line, False, key))
             continue
         how = ""
         if not config_trust.outside_repository(value):
@@ -630,7 +427,7 @@ def _global_only_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) 
 
 
 def project_ignored_warnings(loaded: LoadedConfig) -> List[str]:
-    """``project_ignored`` as lines: what ``config validate`` and ``review run`` warn about."""
+    """``project_ignored`` as lines: what ``start``, ``doctor`` and ``config show`` say."""
     return [entry.line for entry in project_ignored(loaded)]
 
 
@@ -644,20 +441,12 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
-    if key == config_trust.APPROVAL:
-        return config_trust.APPROVAL_REMOVED
     if key in config_trust.PARENT_BLOCKS:
         return (
             "%s must be a mapping: in the project config (%s) this value would replace %s, which is "
             "taken only from the global config" % (key, file_name, _held_blocks(key))
         )
-    plain = (
-        key == config_trust.TESTS
-        or key in config_trust.TESTS_KEYS
-        or key in config_trust.GLOBAL_ONLY_KEYS
-        or key in config_trust.GLOBAL_ONLY_BLOCKS
-    )
-    what = key if plain else "a %s outside the repository" % key
+    what = "a %s outside the repository" % key if key == config_trust.WORKSPACE_DIR else key
     return (
         "%s is taken only from the global config: the project config (%s) can come with the branch "
         "under review -- run `%s` instead" % (what, file_name, _set_command(key, ignored_value))
@@ -678,8 +467,18 @@ class _Gate(NamedTuple):
     looser: Callable[[LoadedConfig, LoadedConfig], str]
 
 
-def _ids(panel: Sequence[Any]) -> List[str]:
-    return [str(seat["id"]) for seat in panel if isinstance(seat, dict) and seat.get("id")]
+def _by_id(panel: Sequence[Any]) -> Dict[str, Tuple[Any, ...]]:
+    """Each seat of ``panel`` by its id: what it runs, and what it looks for."""
+    return {
+        str(seat["id"]): (
+            seat.get("provider"),
+            seat.get("model") or None,
+            seat.get("options") or None,
+            seat.get("role") or "general",
+        )
+        for seat in panel
+        if isinstance(seat, dict) and seat.get("id")
+    }
 
 
 def _dropped(now: Sequence[Any], before: Sequence[Any]) -> List[Any]:
@@ -697,16 +496,49 @@ def _int(value: Any) -> Optional[int]:
     return value if is_int(value) else None
 
 
+def _panel_changes(now: Sequence[Any], before: Sequence[Any], name: str) -> str:
+    """The seats of ``before`` gone from ``now``, and the ones kept in name only."""
+    new, old = _by_id(now), _by_id(before)
+    dropped = [seat for seat in old if seat not in new]
+    changed = [seat for seat in old if seat in new and new[seat] != old[seat]]
+    said = ["drops %s from the %s panel" % (_listed(dropped), name)] if dropped else []
+    if changed:
+        said.append(
+            "changes the provider, model, options or role of %s in the %s panel" % (_listed(changed), name)
+        )
+    return " and ".join(said)
+
+
 def _code_panel(now: LoadedConfig, before: LoadedConfig) -> str:
-    dropped = _dropped(_ids(now.reviewers()), _ids(before.reviewers()))
-    return "drops %s from the code review panel" % _listed(dropped) if dropped else ""
+    return _panel_changes(now.reviewers(), before.reviewers(), "code review")
+
+
+def _one_seat(
+    role: str, panel: Callable[[LoadedConfig], Sequence[Any]] = lambda _loaded: ()
+) -> Callable[[LoadedConfig, LoadedConfig], str]:
+    """A ``roles:`` entry, which takes every seat of ``role``, whatever its ``panel`` says."""
+
+    def replaced(now: LoadedConfig, before: LoadedConfig) -> str:
+        entry = get_path(now.data, role_key(role))
+        if not isinstance(entry, dict) or entry == get_path(before.data, role_key(role)):
+            return ""
+        runs = [
+            tuple(seat.get(key) or None for key in ("provider", "model", "options"))
+            for seat in (entry, *panel(before))
+        ]
+        if len(runs) > 1 and all(run == runs[0] for run in runs):
+            return ""  # as its seats ran already
+        model = entry.get("model")
+        family = model.get("family") if isinstance(model, dict) else None
+        return "puts every seat of the role on %s/%s" % (entry.get("provider"), family or "its default model")
+
+    return replaced
 
 
 def _design_panel(now: LoadedConfig, before: LoadedConfig) -> str:
     if not (now.has_design_panel() or before.has_design_panel()):
         return ""  # both run the code panel, which is reported on its own
-    dropped = _dropped(_ids(now.design_reviewers()), _ids(before.design_reviewers()))
-    return "drops %s from the design review panel" % _listed(dropped) if dropped else ""
+    return _panel_changes(now.design_reviewers(), before.design_reviewers(), "design review")
 
 
 def _lower(read: Callable[[LoadedConfig], Any]) -> Callable[[LoadedConfig, LoadedConfig], str]:
@@ -783,6 +615,15 @@ def _recheck(now: LoadedConfig, before: LoadedConfig) -> str:
 _GATES = (
     _Gate("reviewers", ("reviewers",), _code_panel),
     _Gate("review.design.reviewers", ("reviewers", "review.design.reviewers"), _design_panel),
+    *(
+        _Gate(role_key(role), (role_key(role),), _one_seat(role, *panel))
+        for role, *panel in (
+            ("code_reviewer", LoadedConfig.reviewers),
+            ("design_reviewer", LoadedConfig.design_reviewers),
+            ("sweep_reviewer", LoadedConfig.reviewers),
+            ("fix_checker",),  # not the approver: a project file has no say in it, and the cast says so
+        )
+    ),
     _Gate(
         "review.code.max_iterations",
         ("review.code.max_iterations",),
@@ -815,49 +656,19 @@ def project_loosening_notices(loaded: LoadedConfig) -> List[str]:
     file writes is compared, so a panel dealt differently around a project's
     implementer is not one. These still take effect -- a repository may
     review less on purpose -- but the file can come with the branch under
-    review, so ``start`` and ``doctor`` say so (:func:`setting_warnings`).
+    review, so ``start`` and ``doctor`` say so (:func:`file_warnings`).
     A reviewer instruction the project file writes is said the same way.
     """
     return _gate_notices(loaded) + instructions.project_notices(loaded)
 
 
-def setting_warnings(loaded: LoadedConfig) -> List[str]:
-    """What ``start`` and ``doctor`` say of settings that load but may not do what was meant.
-
-    Unknown and removed keys, old names, an ``auto`` design review, and each
-    gate the project file loosens. What a project file may not set at all is
-    ``project_ignored``'s.
-    """
-    written = (loaded.global_written, loaded.project_written)
-    return [
-        *unknown_key_warnings(*written),
-        *removed_key_warnings(*written),
-        *rename_notes(*written),
-        *_auto_warnings(loaded),
-        *project_loosening_notices(loaded),
-    ]
-
-
 def file_warnings(loaded: LoadedConfig) -> List[str]:
     """Every warning ``doctor`` and ``start``, refused or not, give of the two files."""
-    return [*project_ignored_warnings(loaded), *setting_warnings(loaded)]
-
-
-def _auto_warnings(loaded: LoadedConfig) -> List[str]:
-    """``review.design.enabled: auto``, which each file may still say and which means ``true``."""
-    key = "review.design.enabled"
-    layers = (("global", loaded.global_layer), ("project", loaded.project_layer))
-    return [
-        "%s in the %s file: auto reads as true -- write true" % (key, name)
-        for name, layer in layers
-        if str(get_path(layer, key)).strip().lower() == "auto"
-    ]
+    return [*project_ignored_warnings(loaded), *project_loosening_notices(loaded)]
 
 
 def _gate_notices(loaded: LoadedConfig) -> List[str]:
     """``project_loosening_notices`` for the review and approval gates."""
-    # The layer is normalised, so a gate lists only the current names and a file
-    # that still writes an old one (config_keys.RENAMED_KEYS, MOVED_KEYS) is caught as well.
     project = loaded.project_layer
     written = {key for gate in _GATES for key in gate.written if get_path(project, key) is not None}
     if not written:
@@ -865,7 +676,7 @@ def _gate_notices(loaded: LoadedConfig) -> List[str]:
     before = loaded.without_project()
     if before is None:
         return []
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     notices: List[str] = []
     for gate in _GATES:
         if not written.intersection(gate.written):

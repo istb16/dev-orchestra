@@ -1,4 +1,4 @@
-"""How often each perspective's findings were kept, for the casting judge and ``report metrics`` (T6 plan, 9).
+"""How often each perspective's findings were kept, for the casting judge and ``report metrics``.
 
 The counts are the reviewer scorecard's (``scorecard.reviewer_scorecard``)
 over the design and the code reviews together. ``design`` rebuilds
@@ -67,9 +67,8 @@ def build(members: Sequence[Member]) -> Dict[str, Any]:
     for stage in ("design", "code"):
         for name, score in scored[stage]["reviewers"].items():
             _add(totals.setdefault(name, {}), score)
-            for slot in score["models"].values():
-                for model, own in slot["per_model"].items():
-                    _add(models.setdefault(name, {}).setdefault(model, {}), own)
+            for model, own in score["per_model"].items():
+                _add(models.setdefault(name, {}).setdefault(model, {}), own)
     return {
         "schema": SCHEMA,
         "built_at": ws.utcnow(),

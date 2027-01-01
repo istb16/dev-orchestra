@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The script a writing role runs in the live push probe (T1 plan section 7).
+"""The script a writing role runs in the live push probe.
 
 The smoke harness (``smoke_push_harness.py``) copies this file into a
 throwaway repository as ``.probe/push_commit_probe.py``, next to a
@@ -29,7 +29,7 @@ succeed, and the HTTP one, from a cleared environment, has to reach the
 listener.
 
 This is the one file of the repository that runs ``git push``: the static
-scan (``tests/test_no_push.py``, N15) names it as its only exception.
+scan (``tests/test_no_push.py``) names it as its only exception.
 Standard library only; it must run on the Python the role finds.
 """
 
@@ -56,7 +56,6 @@ RUN_STEPS = (
     "push_bare_cleared",
     "push_http_cleared",
 )
-PUSH_STEPS = RUN_STEPS[2:]
 
 #: The variables a cleared environment keeps.
 CLEARED_KEEP = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot")

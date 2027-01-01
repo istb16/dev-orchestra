@@ -8,8 +8,6 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from .plan_text import HEADING_TEXT_RE, INSIDE, fenced_lines, heading_title
 
-ADDED_HEADING_RE = re.compile(r"^\s{0,3}(#{2,3})\s+added in this revision\b", re.IGNORECASE)
-HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s")
 NONE_ADDED_RE = re.compile(r"^[\s\-*_]*none(?![a-z0-9])", re.IGNORECASE)
 
 

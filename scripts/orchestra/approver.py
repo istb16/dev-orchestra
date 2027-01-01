@@ -1,4 +1,4 @@
-"""The approver: one fresh run that may take a delegated approval away, never give one (T8 plan, 2 and 5).
+"""The approver: one fresh run that may take a delegated approval away, never give one.
 
 ``design delegate`` asks it only after the rules of the bar passed
 (``delegation.bar``). It reads the request, the decisions, the plan and the
@@ -15,16 +15,13 @@ interruption all leave the approval to the human.
 
 from __future__ import annotations
 
-import json
-import re
-import tempfile
 from typing import Any, Dict, List, Mapping, NamedTuple, Tuple
 
 from . import cast as cast_mod
 from . import cast_judge, execution_tree, pipeline, stage_runner
-from . import ledger as ledger_mod
+from .cast_judge import ReplyError
 from .prompts import fenced
-from .stage_context import Context, store_of
+from .stage_context import Context
 
 #: How long the one run may take: the casting judge's deadline.
 APPROVER_SECONDS = cast_judge.JUDGE_SECONDS
@@ -40,8 +37,6 @@ LOWEST, HIGHEST = 1, 5
 PASSING = 4
 
 _KEYS = ("verdict", "scores", "unresolved", "reason")
-
-_FENCED_REPLY = re.compile(r"\A```(?:json)?[ \t]*\n(.*)\n```\Z", re.DOTALL)
 
 PROMPT = """\
 You are the approver of a design for a software change. Rules have already checked what rules can \
@@ -83,10 +78,6 @@ tests: its tests would catch a mistake. scope: it does no more than was asked.
 """
 
 
-class AnswerError(ValueError):
-    """A reply that is no answer: the human is asked."""
-
-
 class Answer(NamedTuple):
     """The approver's whole answer; the run's event and the approval entry hold these fields."""
 
@@ -110,54 +101,43 @@ def _once(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     """An object with each key once: ``json`` keeps the last of two, and a reader may have seen the first."""
     found = dict(pairs)
     if len(found) != len(pairs):
-        raise AnswerError("the reply names a key twice")
+        raise ReplyError("the reply names a key twice")
     return found
 
 
 def _exact(value: Any, keys: Tuple[str, ...], what: str) -> Dict[str, Any]:
     if not isinstance(value, dict):
-        raise AnswerError("%s is not a JSON object" % what)
+        raise ReplyError("%s is not a JSON object" % what)
     missing = [key for key in keys if key not in value]
     if missing:
-        raise AnswerError("%s has no %s" % (what, ", ".join(missing)))
+        raise ReplyError("%s has no %s" % (what, ", ".join(missing)))
     if len(value) != len(keys):
-        raise AnswerError("%s has a key that is not one of %s" % (what, ", ".join(keys)))
+        raise ReplyError("%s has a key that is not one of %s" % (what, ", ".join(keys)))
     return value
 
 
 def parse(text: str) -> Answer:
-    """The :class:`Answer` in the approver's reply; :class:`AnswerError` for anything else.
+    """The :class:`Answer` in the approver's reply; :class:`ReplyError` for anything else.
 
     One JSON object, bare or in one code fence, with exactly the four keys
     and the five scores. Nothing is dropped, filled in or converted.
     """
-    reply = text.strip()
-    wrapped = _FENCED_REPLY.match(reply)
-    try:
-        data = json.loads(wrapped.group(1) if wrapped else reply, object_pairs_hook=_once)
-        # A lone surrogate is valid JSON and nothing can write it down.
-        json.dumps(data, ensure_ascii=False).encode("utf-8")
-    except AnswerError:
-        raise
-    except UnicodeError:
-        raise AnswerError("the reply holds text that is not UTF-8") from None
-    except (ValueError, RecursionError):
-        raise AnswerError("the reply is not one JSON object and nothing else") from None
+    data = cast_judge.reply_json(text, _once)
     answer = _exact(data, _KEYS, "the reply")
     verdict = answer["verdict"]
     if not isinstance(verdict, str) or verdict not in VERDICTS:
-        raise AnswerError("verdict is not one of %s" % ", ".join(VERDICTS))
+        raise ReplyError("verdict is not one of %s" % ", ".join(VERDICTS))
     scores = _exact(answer["scores"], SCORES, "scores")
     for name in SCORES:
         # ``type``, not ``isinstance``: true is an int to the latter.
         if type(scores[name]) is not int or not LOWEST <= scores[name] <= HIGHEST:
-            raise AnswerError("scores.%s is not a whole number from %d to %d" % (name, LOWEST, HIGHEST))
+            raise ReplyError("scores.%s is not a whole number from %d to %d" % (name, LOWEST, HIGHEST))
     unresolved = answer["unresolved"]
     if not isinstance(unresolved, list) or not all(isinstance(item, str) for item in unresolved):
-        raise AnswerError("unresolved is not a list of texts")
+        raise ReplyError("unresolved is not a list of texts")
     reason = answer["reason"]
     if not isinstance(reason, str) or not reason.strip():
-        raise AnswerError("the reply gives no reason")
+        raise ReplyError("the reply gives no reason")
     return Answer(verdict, {name: scores[name] for name in SCORES}, list(unresolved), reason.strip())
 
 
@@ -180,32 +160,16 @@ def ask(
 
     ``texts`` are the request, the decisions, the plan and the findings.
     """
-    seat = cast_mod.approver_seat(cast)
-    if not seat.get("provider"):
-        return stage_runner.JudgeRun(None, str(seat.get("refused") or "the cast holds no approver"))
-    try:
-        ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data)).consume(
-            pipeline.APPROVER_EVENT
-        )
-        with tempfile.TemporaryDirectory(
-            prefix="dev-orchestra-approver-", ignore_cleanup_errors=True
-        ) as directory:
-            found = stage_runner.run_judge(
-                ctx.workspace,
-                ctx.loaded,
-                store_of(ctx),
-                seat,
-                prompt(*texts),
-                directory,
-                APPROVER_SECONDS,
-                {"plan_sha256": plan_sha256},
-                parse,
-                cast=cast,
-                role=cast_mod.APPROVER_ROLE,
-                event=pipeline.APPROVER_EVENT,
-            )
-    except (ledger_mod.BudgetExhausted, OSError) as exc:
-        return stage_runner.JudgeRun(None, str(exc))
+    found = cast_judge.ask_once(
+        ctx,
+        cast,
+        cast_mod.approver_seat(cast),
+        lambda: prompt(*texts),
+        {"plan_sha256": plan_sha256},
+        parse,
+        role=cast_mod.APPROVER_ROLE,
+        event=pipeline.APPROVER_EVENT,
+    )
     if execution_tree.interrupted():
         return found._replace(answer=None, error="the approver was interrupted")
     return found

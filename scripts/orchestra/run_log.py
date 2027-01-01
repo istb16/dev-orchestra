@@ -1,4 +1,4 @@
-"""What a workflow's run log says each seat's run was: its stage, seat, price and result (T6).
+"""What a workflow's run log says each seat's run was: its stage, seat, price and result.
 
 Apart from ``metrics``, which reads the same runs per task and which no
 stage may load: the casting points (``cast_points``) price a cast from them
@@ -16,13 +16,8 @@ from . import workspace as ws
 from .review_common import PERSPECTIVES
 from .tasks import Member
 
-#: The run-log stages a run ends with: each cast seat's, the casting judge's and the approver's. The
-#: reviewing ones hold a round.
-RUN_STAGES: Tuple[str, ...] = (
-    *pipeline.CAST_EVENTS.values(),
-    pipeline.JUDGE_EVENT,
-    pipeline.APPROVER_EVENT,
-)
+#: The run-log stages a run ends with. The reviewing ones hold a round.
+RUN_STAGES: Tuple[str, ...] = pipeline.RUN_EVENTS
 REVIEW_STAGES = (pipeline.CAST_EVENTS["design_review"], pipeline.CAST_EVENTS["review"])
 
 
@@ -98,11 +93,6 @@ def rekeyed(item: Dict[str, Any]) -> Dict[str, Any]:
         for run in event.get("reviewers") or []:
             if isinstance(run, dict) and "id" in run:
                 run["id"] = perspective_of(run["id"])
-        plan = event.get("optimization")
-        if isinstance(plan, dict):
-            for record in plan.get("conditional") or []:
-                if isinstance(record, dict) and record.get("id"):
-                    record["id"] = perspective_of(record["id"])
     for report in item.get("rounds") or []:
         if not isinstance(report, dict):
             continue
@@ -120,10 +110,10 @@ def rekeyed(item: Dict[str, Any]) -> Dict[str, Any]:
 def _finished(event: Dict[str, Any]) -> Dict[str, Any]:
     """A review round's event as the scorecard reads it: a round whose seats all ran is finished.
 
-    2.0 records a round where every seat failed as ``failed``
-    (``stage_runner.finish_reviews``); 1.x recorded it ``ok``, and the
-    scorecard counts such a round as one no reviewer reviewed -- paid for,
-    with nothing to read. Its seats' entries say it ran.
+    A round where every seat failed is recorded as ``failed``
+    (``stage_runner.finish_reviews``), while the scorecard counts such a round
+    as one no reviewer reviewed -- paid for, with nothing to read. Its seats'
+    entries say it ran.
     """
     if event.get("status") == "failed" and any(isinstance(run, dict) for run in event.get("reviewers") or []):
         return dict(event, status="ok")
@@ -131,7 +121,7 @@ def _finished(event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def scorecard_inputs(group: Sequence[Member]) -> List[Dict[str, Any]]:
-    """One input per workflow and stage, as 1.x's ``cli_state._scorecard_inputs`` built them, re-keyed."""
+    """The scorecard's inputs: one per workflow and stage, each reviewer id re-keyed by its perspective."""
     inputs: List[Dict[str, Any]] = []
     for member in group:
         events = [_finished(event) for event in member.state.get("events") or [] if isinstance(event, dict)]

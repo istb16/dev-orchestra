@@ -19,7 +19,6 @@ from orchestra import config as config_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.config_common import MAX_PARALLEL_UNITS
-from orchestra.providers.base import RunResult
 
 #: One process charging one piece of a pass: argv is the scripts directory,
 #: the project, the workflow, the piece and the pass key; it prints whether
@@ -62,12 +61,6 @@ class TestAttemptBudgets(LedgerCase):
         with self.assertRaises(ledger_mod.BudgetExhausted) as ctx:
             book.consume("test")
         self.assertIn("budget of 2", str(ctx.exception))
-
-    def test_force_overrides_an_exhausted_budget(self):
-        book = self.book(test=1)
-        book.consume("test")
-        book.consume("test", force=True)
-        self.assertEqual(book.remaining("test"), 0)
 
     def test_an_unbudgeted_stage_is_never_refused(self):
         book = self.book()
@@ -230,17 +223,6 @@ class TestRuntimeBudget(LedgerCase):
         book = self.book()
         token = book.begin("implementer")
         self.assertEqual(book.in_flight()[token]["epoch"], ledger_mod._epoch(book.load()))
-
-    def test_an_entry_from_before_the_stamp_existed_still_charges(self):
-        """Its presence in *this* ledger is the proof no reset has happened."""
-        book = self.book()
-        token = book.begin("implementer")
-        ledger = book.load()
-        del ledger["in_flight"][token]["epoch"]
-        book._write(ledger)
-        book.end(token, "ok", charged_seconds=50)
-        self.assertEqual(book.runtime_used(), 50)
-        self.assertNotIn("charge_skipped", self.workspace.read_state()["events"][-1])
 
     def test_an_entry_stamped_with_another_epoch_charges_nothing(self):
         book = self.book()
@@ -475,45 +457,6 @@ class TestInFlightHeartbeat(LedgerCase):
         book = self.book()
         self.assertEqual(book.remaining("test"), ledger_mod.DEFAULT_BUDGETS["test"])
 
-    def test_a_ledger_with_neither_key_is_identified_by_its_start_time(self):
-        started = "2026-09-16T00:00:00+00:00"
-        ws.write_json(
-            self.workspace.state_path,
-            {
-                "version": 1,
-                "runs": [],
-                "ledger": {
-                    "started_at": started,
-                    "last_activity_monotonic": time.time(),
-                    "attempts": {"test": 1},
-                },
-            },
-        )
-        book = self.book()
-        self.assertEqual(book.workflow_id(), started)
-        self.assertEqual(book.load()["attempts"], {"test": 1})
-
-    def test_a_ledger_with_only_the_old_workflow_key_is_identified_by_its_start_time(self):
-        """The ``workflow`` key from before 0.4.2 is no longer renamed ``epoch``."""
-        started = "2026-09-16T00:00:00+00:00"
-        ws.write_json(
-            self.workspace.state_path,
-            {
-                "version": 1,
-                "runs": [],
-                "ledger": {
-                    "workflow": "old",
-                    "started_at": started,
-                    "last_activity_monotonic": time.time(),
-                    "attempts": {"test": 1},
-                },
-            },
-        )
-        book = self.book()
-        self.assertEqual(book.workflow_id(), started)
-        self.assertNotEqual(book.workflow_id(), "old")
-        self.assertEqual(book.load()["attempts"], {"test": 1})
-
 
 class TestTokenReportOf(LedgerCase):
     """The pure account behind ``token_report``, for a ledger already read."""
@@ -530,17 +473,6 @@ class TestTokenReportOf(LedgerCase):
         report = ledger_mod.token_report_of({})
         self.assertEqual(report["totals"]["runs"], 0)
         self.assertEqual((report["complete"], report["priced"]), (False, True))
-
-
-class TestEndStatus(unittest.TestCase):
-    def test_ok_stalled_or_failed(self):
-        self.assertEqual(ledger_mod.end_status(RunResult(True, 0, "", "", ["x"], 1.0)), "ok")
-        stalled = RunResult(False, 124, "", "", ["x"], 1.0, stalled=True)
-        self.assertEqual(ledger_mod.end_status(stalled), "stalled")
-        # A run past its deadline is a failure to the ledger; the judge's own status says timed_out.
-        timed_out = RunResult(False, 124, "", "", ["x"], 1.0, timed_out=True)
-        self.assertEqual(ledger_mod.end_status(timed_out), "failed")
-        self.assertEqual(ledger_mod.end_status(RunResult(False, 1, "", "", ["x"], 1.0)), "failed")
 
 
 class TestSummary(LedgerCase):
@@ -704,7 +636,7 @@ class TestOneAttemptPerPass(LedgerCase):
             plain.consume("implementer")
 
     def test_refund_keeps_what_another_process_spent_in_between(self):
-        """F1: only this run's receipts come back; another coordinator's spend in between stays."""
+        """Only this run's receipts come back; another coordinator's spend in between stays."""
         book = self.book(implementer=5)
         book.consume("implementer", piece="z", key=self.PLAN)
         mine = [book.take("implementer", piece="a", key=self.PLAN)]

@@ -21,7 +21,7 @@ import os
 import stat
 import sys
 import tempfile
-from typing import Dict, List, NamedTuple, Optional, Sequence
+from typing import Container, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import atomic_file
 from . import units as units_mod
@@ -41,9 +41,6 @@ _ABSENT_MODE = "000000"
 _LINK_MODE = "120000"
 _SUBMODULE_MODE = "160000"
 _EXECUTABLE_MODE = "100755"
-
-#: How much of a file is looked at for a NUL byte, as git does.
-_BINARY_PROBE = 8000
 
 _IS_WINDOWS = sys.platform.startswith("win")
 
@@ -108,7 +105,9 @@ def raw_changes(
     index = 0
     while index + 1 < len(fields) and fields[index].startswith(b":"):
         old_mode, new_mode, old_blob, new_blob, _ = fields[index][1:].decode("ascii").split(" ")
-        path = os.fsdecode(fields[index + 1])
+        path = ws.decode_name(fields[index + 1])
+        if ws.misnamed(fields[index + 1]):
+            raise MergeError("the unit's trees name a file whose name is not UTF-8: %r" % path)
         if not _plain_path(path):
             raise MergeError("the unit's trees name a path that is not a plain relative one: %r" % path)
         changes.append((path, old_mode, new_mode, old_blob, new_blob))
@@ -153,21 +152,18 @@ def _blob(root: str, path: str, blob: str, checkout: bool = False) -> bytes:
     return out
 
 
-def _stored(root: str, path: str) -> str:
+def _stored(root: str, path: str, raw: bool = False) -> str:
     """The blob id the working file at ``path`` would be stored as; nothing is written.
 
     Compared by blob, the user's file and the unit's trees agree on line
     endings: under ``core.autocrlf`` a file checked out with CRLF is stored
-    with LF, as the trees hold it.
+    with LF, as the trees hold it. ``raw`` converts nothing: a file committed
+    with CRLF is held so in the trees, which ``hash-object`` does not know.
     """
-    code, out, err = ws.git_bytes(["hash-object", "--", path], root)
+    code, out, err = ws.git_bytes(["hash-object", *(["--no-filters"] if raw else []), "--", path], root)
     if code != 0:
         raise MergeError("git hash-object %s failed: %s" % (path, err.strip()))
     return out.decode("ascii", errors="replace").strip()
-
-
-def _is_binary(*versions: Optional[bytes]) -> bool:
-    return any(version is not None and b"\0" in version[:_BINARY_PROBE] for version in versions)
 
 
 def _merge_text(root: str, name: str, current: bytes, base: bytes, unit: bytes) -> "tuple[bytes, bool]":
@@ -202,37 +198,46 @@ def _linked_parent(root: str, path: str) -> bool:
     the repository.
     """
     parts = path.split("/")
-    for depth in range(1, len(parts)):
-        if ws.is_link(os.path.join(root, *parts[:depth])):
-            return True
+    if ws.linked_on_path(root, parts[:-1]):
+        return True
     inside = os.path.realpath(os.path.join(root, *parts))
     return not inside.startswith(os.path.join(os.path.realpath(root), ""))
 
 
-def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") -> FileMerge:
+def _emptied(root: str, path: str, deleted: Container[str]) -> bool:
+    """Whether ``path`` is a real directory that goes once the ``deleted`` files do: it holds no other."""
+    full = os.path.join(root, path)
+    if ws.is_link(full) or not os.path.isdir(full):
+        return False
+    names = ["%s/%s" % (path, name) for name in os.listdir(full)]
+    return bool(names) and all(name in deleted or _emptied(root, name, deleted) for name in names)
+
+
+def _blocked(root: str, path: str, deleted: Container[str]) -> str:
+    """What in the working tree keeps a file from being written at ``path``; "" when nothing does."""
+    if _linked_parent(root, path):
+        return "a directory above it is a link in the working tree"
+    parts = path.split("/")
+    above = ["/".join(parts[:depth]) for depth in range(1, len(parts))]
+    if any(each not in deleted and os.path.isfile(os.path.join(root, each)) for each in above):
+        return "a directory above it is a file in the working tree"
+    full = os.path.join(root, path)
+    if os.path.islink(full) or (os.path.lexists(full) and not os.path.isfile(full)):
+        return "" if _emptied(root, path, deleted) else "not a regular file in the working tree"
+    return ""
+
+
+def _merge_file(
+    root: str, name: str, change: "tuple[str, str, str, str, str]", deleted: Container[str] = ()
+) -> FileMerge:
+    """One file's merge, given the files the same merge is to have ``deleted`` by then."""
     path, base_mode, unit_mode, base_blob, unit_blob = change
     full = os.path.join(root, path)
-    if _linked_parent(root, path):
-        return FileMerge(
-            path,
-            CONFLICT,
-            None,
-            None,
-            unit_mode,
-            _unit_copy(root, path, unit_mode, unit_blob),
-            "a directory above it is a link in the working tree",
-        )
-    if os.path.islink(full) or (os.path.lexists(full) and not os.path.isfile(full)):
-        return FileMerge(
-            path,
-            CONFLICT,
-            None,
-            None,
-            unit_mode,
-            _unit_copy(root, path, unit_mode, unit_blob),
-            "not a regular file in the working tree",
-        )
-    current = atomic_file.current_bytes(full)
+    blocked = _blocked(root, path, deleted)
+    if blocked:
+        theirs = _unit_copy(root, path, unit_mode, unit_blob)
+        return FileMerge(path, CONFLICT, None, None, unit_mode, theirs, blocked)
+    current = None if os.path.isdir(full) else atomic_file.current_bytes(full)
     for mode in (base_mode, unit_mode):
         if mode in (_LINK_MODE, _SUBMODULE_MODE):
             kind = "a symlink" if mode == _LINK_MODE else "a submodule"
@@ -248,6 +253,8 @@ def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") 
     if current_id == unit_id:
         return FileMerge(path, SAME, None, current, unit_mode, None, "")
     if unit_id is None:
+        if _stored(root, path, raw=True) == base_id:
+            return FileMerge(path, DELETE, None, current, unit_mode, None, "", base_mode)
         return FileMerge(
             path, CONFLICT, None, current, unit_mode, None, "the unit deleted it, the working tree changed it"
         )
@@ -267,7 +274,7 @@ def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") 
     mine = current
     base = b"" if base_id is None else _blob(root, path, base_id, checkout=True)
     unit = theirs
-    if _is_binary(mine, base, unit):
+    if any(ws.nul_in(version) for version in (mine, base, unit)):
         return FileMerge(path, CONFLICT, None, current, unit_mode, theirs, "a binary file")
     merged, conflicted = _merge_text(root, name, mine, base, unit)
     if conflicted:
@@ -290,9 +297,19 @@ def plan_merge(
     merge; anything else -- a binary, a delete against a change, a symlink or
     a submodule -- a conflict that keeps the user's version. Raises
     ``MergeError`` when git cannot say. ``literal_excludes`` as :func:`raw_changes`.
+
+    The unit's deletions come first: a file may take the place of a directory
+    they empty, and a directory that of a file.
     """
     changes = raw_changes(root, base, result, excludes, literal_excludes)
-    return [_merge_file(root, name, change) for change in changes]
+    merges: List[FileMerge] = []
+    deleted: Set[str] = set()
+    for change in sorted(changes, key=lambda each: each[2] != _ABSENT_MODE):
+        merge = _merge_file(root, name, change, deleted)
+        merges.append(merge)
+        if merge.action == DELETE:
+            deleted.add(merge.path)
+    return merges
 
 
 def _set_mode(path: str, result: FileMerge) -> None:
@@ -392,7 +409,13 @@ def _undo(
     ``apply`` made for new files, go too, deepest first, while they are empty.
     """
     left: List[str] = []
+
+    def remove_made() -> None:
+        for directory in sorted(made, key=len, reverse=True):
+            _remove_if_empty(directory)
+
     for full, previous, written, mode in reversed(done):
+        remove_made()  # one may stand where a file goes back
         try:
             if previous is None:
                 if atomic_file.current_bytes(full) != written:
@@ -404,8 +427,7 @@ def _undo(
                 os.chmod(full, mode)
         except (OSError, atomic_file.Raced):
             left.append(full)
-    for directory in sorted(made, key=len, reverse=True):
-        _remove_if_empty(directory)
+    remove_made()
     return left
 
 
@@ -494,11 +516,11 @@ def working_digest(root: str, path: str) -> Optional[str]:
 
 
 def conflict_files(root: str, conflicts: Sequence[FileMerge]) -> List[Dict[str, object]]:
-    """Each conflict as ``units merge`` records it, read after ``apply``.
+    """Each conflict as it is recorded, read after ``apply``.
 
     ``markers`` says the file was written with conflict markers; for one
     without, ``sha256`` is ``working_digest`` of the version the merge kept,
-    which ``--resolved`` compares against.
+    which ``implement --continue`` compares against.
     """
     found: List[Dict[str, object]] = []
     for result in conflicts:
@@ -526,6 +548,11 @@ def untouched(root: str, recorded: object) -> List[str]:
     return found
 
 
+def brief_path(workspace: ws.Workspace, name: str) -> str:
+    """Where :func:`write_brief` writes unit ``name``'s conflicts: ``units/<name>-conflicts.md``."""
+    return os.path.join(workspace.units_dir, "%s-conflicts.md" % name)
+
+
 def write_brief(
     workspace: ws.Workspace,
     name: str,
@@ -533,7 +560,7 @@ def write_brief(
     plan_text: str,
     touched_by: Dict[str, List[str]],
 ) -> str:
-    """Write ``units/<name>-conflicts.md`` for the agent that resolves the conflicts; its path.
+    """Write :func:`brief_path` for the agent that resolves the conflicts; its path.
 
     ``touched_by`` maps each earlier-merged unit that changed one of the
     conflicting files to those files. The brief holds the files, the plan's
@@ -567,6 +594,6 @@ def write_brief(
             "",
             (units_mod.section(plan_text, other) or "(no section)\n").rstrip(),
         ]
-    path = os.path.join(workspace.units_dir, "%s-conflicts.md" % name)
+    path = brief_path(workspace, name)
     ws.write_text(path, "\n".join(lines) + "\n")
     return path

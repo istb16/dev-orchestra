@@ -25,8 +25,8 @@ from unittest import mock
 from helpers import IsolatedCase, has_git, remove_tree
 
 from orchestra import config as config_mod
+from orchestra import release, review_snapshot, review_tests, worktrees
 from orchestra import review as review_mod
-from orchestra import review_snapshot
 from orchestra import workspace as ws
 
 LOCKFILE = json.dumps({"packages": {"p%d" % i: {"version": "1.0.%d" % i} for i in range(200)}}, indent=2)
@@ -117,10 +117,6 @@ class TestWithheldRendering(unittest.TestCase):
     def test_nothing_withheld_produces_no_note(self):
         self.assertEqual(review_mod.render_withheld([]), "")
 
-    def test_an_uncounted_file_makes_the_total_a_lower_bound(self):
-        line = review_mod.withheld_lines([{"added": 10, "deleted": 2}, {"added": None, "deleted": None}])
-        self.assertEqual(line, "12+")
-
 
 # --------------------------------------------------------------------------- snapshot
 
@@ -197,10 +193,10 @@ class TestSnapshotExclusions(IsolatedCase):
         meta = review_mod.create_snapshot(self.workspace)
         self.assertTrue(meta["empty"])
         self.assertTrue(meta["withheld"])
-        with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
-        self.assertIn("withheld", str(ctx.exception))
-        self.assertIn("--no-exclude", str(ctx.exception))
+        prompt = review_mod.build_review_prompt({"id": "r"}, self.workspace, "").text
+        self.assertIn("No diff to show: the contents of every changed file are withheld.", prompt)
+        self.assertIn("- package-lock.json (+", prompt)
+        self.assertIn("package-lock.json (+", review_mod.nothing_shown_note(meta))
 
     def test_a_binary_file_is_withheld_without_inventing_a_line_count(self):
         self.write("logo.min.js", "\x00\x01binary-ish\x00")
@@ -335,28 +331,8 @@ class TestUntrackedFileNames(IsolatedCase):
         self.assertTrue(meta["empty"])  # nothing else changed, so nothing to review
         note = review_mod.render_withheld(meta["withheld"])
         self.assertIn("big.bin (over 512,000 bytes, not read)", note)
-        self.assertNotIn("--no-exclude", note)
-        with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
-        self.assertIn(
-            "unread -- review them by hand: big.bin (over 512,000 bytes, not read)", str(ctx.exception)
-        )
-        self.assertNotIn("--no-exclude", str(ctx.exception))
-
-    def test_excluded_and_unread_files_get_their_own_advice(self):
-        """--no-exclude brings back what a pattern withheld, never what was not read."""
-        self.write("big.bin", "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1))
-        self.write("yarn.lock", "# resolved\n" * 3)
-        meta = review_mod.create_snapshot(self.workspace, incremental=False)
-        self.assertEqual(
-            sorted((entry["path"], entry.get("reason", "")) for entry in meta["withheld"]),
-            [("big.bin", "over 512,000 bytes, not read"), ("yarn.lock", "")],
-        )
-        with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
-        message = str(ctx.exception)
-        self.assertIn("as generated or vendored (yarn.lock) -- re-snapshot with --no-exclude", message)
-        self.assertIn("unread -- review them by hand: big.bin (over 512,000 bytes, not read)", message)
+        self.assertNotIn("review.exclude", note)
+        self.assertIn("big.bin (over 512,000 bytes, not read)", review_mod.nothing_shown_note(meta))
 
     def test_an_oversize_file_a_pattern_matches_is_withheld_for_its_size(self):
         """The same order as an incremental round: size first, then patterns."""
@@ -368,15 +344,13 @@ class TestUntrackedFileNames(IsolatedCase):
         )
 
     def test_a_nested_repository_is_not_part_of_the_change(self):
-        """git lists it as ``sub/``: never content, so not withheld and not a path
+        """``git add -A`` makes a gitlink of it: never content, so not withheld and not a path
         that could make a round high-risk."""
-        nested = os.path.join(self.project, "auth-service")
-        os.makedirs(nested)
-        subprocess.run(["git", "init", "-q"], cwd=nested, check=True, capture_output=True)
+        self.nested_repo()
         meta = review_mod.create_snapshot(self.workspace, incremental=False)
         self.assertTrue(meta["empty"])
         self.assertEqual(meta["withheld"], [])
-        for key in ("files", "changed_paths", "condition_paths"):
+        for key in ("files", "changed_paths"):
             self.assertEqual(meta[key], [], key)
 
     def test_only_a_gitlink_the_user_does_not_track_is_left_out_of_a_tree_diff(self):
@@ -398,9 +372,14 @@ class TestUntrackedFileNames(IsolatedCase):
         commit("two")
         after = ws.write_tree(self.project)
         self.assertTrue(before and after and before != after)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), {"wt"})
+        self.assertEqual(self.left_out([before, after], ""), {"wt"})
         self.git("add", "wt")
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
+        self.assertEqual(self.left_out([before, after], ""), set())
+
+    def left_out(self, revisions, seen):
+        """The gitlinks between ``revisions`` that a change since the commit ``seen`` leaves out."""
+        links = review_snapshot._gitlinks(self.project, revisions)
+        return links - {entry["path"] for entry in self.change(revisions, seen).tracked}
 
     def nested_repo(self, text="one"):
         """An unignored nested repository ``wt`` whose one commit holds ``a.py``."""
@@ -435,20 +414,20 @@ class TestUntrackedFileNames(IsolatedCase):
     def test_a_submodule_deleted_since_the_previous_round_stays_in_the_change(self):
         """In neither ``HEAD`` nor the index any more, but in the head round 1 saw (#454)."""
         revisions, head = self.deleted_submodule(commit_removal=True)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, revisions, head), set())
+        self.assertEqual(self.left_out(revisions, head), set())
         # Only the previous head keeps it: a round 1 with no commit would drop it.
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, revisions, ""), {"wt"})
+        self.assertEqual(self.left_out(revisions, ""), {"wt"})
 
     def test_a_submodule_whose_removal_is_only_staged_stays_in_the_change(self):
         revisions, head = self.deleted_submodule(commit_removal=False)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, revisions, head), set())
+        self.assertEqual(self.left_out(revisions, head), set())
 
     def test_a_previous_head_that_cannot_be_read_leaves_nothing_out(self):
         """A pruned commit, a value that is no id, or none recorded: noise, never a lost change."""
         revisions, _ = self.deleted_submodule(commit_removal=True)
         for previous_head in ("0" * 40, "HEAD", None):
             self.assertEqual(
-                review_snapshot._untracked_gitlinks(self.project, revisions, previous_head),
+                self.left_out(revisions, previous_head),
                 set(),
                 previous_head,
             )
@@ -461,10 +440,10 @@ class TestUntrackedFileNames(IsolatedCase):
         before = ws.write_tree(self.project)
         self.nested_commit(nested, "two")
         after = ws.write_tree(self.project)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], head), {"wt"})
+        self.assertEqual(self.left_out([before, after], head), {"wt"})
 
     def test_a_gitlink_only_in_head_is_kept(self):
-        """Removed from the index but not committed: ``HEAD`` alone still tracks it (F5)."""
+        """Removed from the index but not committed: ``HEAD`` alone still tracks it."""
         nested = self.nested_repo()
         self.git("add", "wt")
         self.git("commit", "-qm", "submodule")
@@ -472,27 +451,24 @@ class TestUntrackedFileNames(IsolatedCase):
         before = ws.write_tree(self.project)
         self.nested_commit(nested, "two")
         after = ws.write_tree(self.project)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
+        self.assertEqual(self.left_out([before, after], ""), set())
 
     def test_a_nested_repository_added_or_deleted_between_rounds_is_left_out(self):
-        """One side of the diff has no gitlink at all (F6)."""
+        """One side of the diff has no gitlink at all."""
         before = ws.write_tree(self.project)
         nested = self.nested_repo()
         after = ws.write_tree(self.project)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), {"wt"})
+        self.assertEqual(self.left_out([before, after], ""), {"wt"})
         remove_tree(nested)
         gone = ws.write_tree(self.project)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [after, gone], ""), {"wt"})
+        self.assertEqual(self.left_out([after, gone], ""), {"wt"})
 
-    def tracked_diff(self, revisions, previous_head: Optional[str] = ""):
-        """``_tracked_diff`` for a fix-only round; by default round 1 had no commit to record."""
-        head = self.git("rev-parse", "HEAD").stdout.strip()
-        return review_snapshot._tracked_diff(
-            self.workspace, self.project, revisions, "tree diff", head, [], True, revisions[0], previous_head
-        )
+    def change(self, revisions, seen: Optional[str] = ""):
+        """``_change`` between two trees; by default no commit came before them."""
+        between = review_snapshot._Range(revisions[0], revisions[1], seen, "tree diff")
+        return review_snapshot._change(self.workspace, self.project, between, [])
 
     def test_an_attribute_hides_no_text_between_two_trees(self):
-        """The working tree's own diff keeps the user's attributes; a binary file is binary in both."""
         self.write("plain.py", "X = 1\n")
         before = ws.write_tree(self.project)
         self.write(".gitattributes", "hidden.py -diff\n")
@@ -504,39 +480,73 @@ class TestUntrackedFileNames(IsolatedCase):
             with self.subTest(attributes=name), contextlib.ExitStack() as stack:
                 if patched is not None:
                     stack.enter_context(mock.patch.object(ws, "no_attributes", return_value=patched))
-                result = self.tracked_diff([before, after])
+                result = self.change([before, after])
                 for line in ("+HIDDEN = 1", "+X = 2"):
                     self.assertEqual(result.diff.count(line), 1, line)
                 self.assertEqual(result.diff.count("Binary files"), 1)
                 self.assertEqual(result.withheld, [])
-        self.git("add", "-A")
-        _, diff, _ = review_snapshot._diff(self.project, ["HEAD"], ["hidden.py"])
-        self.assertIn("Binary files", diff)
 
-    def test_attributes_are_left_aside_between_two_trees_only(self):
+    def test_an_attribute_hides_no_text_on_the_first_round(self):
+        self.write(".gitattributes", "*.py -diff\n")
+        self.write("app.py", "A = 2\n")
+        self.write("new.py", "N = 1\n")
+        for name, patched in (("left aside", None), ("read, as git before 2.41 does", {})):
+            with self.subTest(attributes=name), contextlib.ExitStack() as stack:
+                if patched is not None:
+                    stack.enter_context(mock.patch.object(ws, "no_attributes", return_value=patched))
+                review_mod.create_snapshot(self.workspace)
+                diff = ws.read_text(self.workspace.snapshot_path)
+                self.assertIn("+A = 2", diff)
+                self.assertIn("+N = 1", diff)
+                self.assertNotIn("Binary files", diff)
+
+    def test_a_submodule_that_became_a_directory_does_not_show_what_is_withheld(self):
+        """``wt`` alone must not bring ``wt/go.sum`` along, nor ``wt/a.py`` a second time."""
+        nested = self.nested_repo()
         before = ws.write_tree(self.project)
-        self.write("plain.py", "X = 1\n")
+        remove_tree(os.path.join(nested, ".git"))
+        self.write("wt/go.sum", "secretly h1:x\n")
         after = ws.write_tree(self.project)
-        seen = []
+        between = review_snapshot._Range(before, after, "", "tree diff")
+        found = review_snapshot._change(self.workspace, self.project, between, ["*.sum"])
+        self.assertEqual([entry["path"] for entry in found.withheld], ["wt/go.sum"])
+        self.assertIn("-Subproject commit", found.diff)
+        self.assertEqual(found.diff.count("+TEXT = 'one'"), 1)
+        self.assertNotIn("h1:x", found.diff)
 
-        def recording(real):
-            def git(args, *rest, **keywords):
-                if "diff" in args:
-                    seen.append("GIT_ATTR_SOURCE" in (keywords.get("env") or {}))
+    def test_a_file_that_became_a_directory_is_named_alone_whatever_its_name(self):
+        for name in ("---", "\u65e5\u672c", "a b"):
+            with self.subTest(name=name):
+                self.write(name, "was = 1\n")
+                before = ws.write_tree(self.project)
+                os.remove(os.path.join(self.project, name))
+                self.write(name + "/go.sum", "secretly h1:x\n")
+                after = ws.write_tree(self.project)
+                between = review_snapshot._Range(before, after, "", "tree diff")
+                found = review_snapshot._change(self.workspace, self.project, between, ["*.sum"])
+                self.assertIn("-was = 1", found.diff)
+                self.assertNotIn("h1:x", found.diff)
+
+    def test_the_git_calls_do_not_grow_with_the_new_files(self):
+        def calls() -> int:
+            seen = []
+            real = subprocess.run
+
+            def run(args, *rest, **keywords):
+                seen.append(args[0])
                 return real(args, *rest, **keywords)
 
-            return git
+            scope = review_mod.ScopeRequest(30_000, ())
+            with mock.patch.object(subprocess, "run", run):
+                review_mod.create_snapshot(self.workspace, surrounding="enclosing", scope=scope)
+            return seen.count("git")
 
-        for revisions, aside in (([before, after], True), (["HEAD"], False)):
-            with (
-                self.subTest(revisions=len(revisions)),
-                mock.patch.object(ws, "git", recording(ws.git)),
-                mock.patch.object(ws, "git_bytes", recording(ws.git_bytes)),
-            ):
-                seen.clear()
-                review_snapshot._diff(self.project, revisions, ["plain.py"])
-                review_snapshot._numstat(self.project, revisions, [])
-                self.assertEqual(seen, [aside, aside])
+        self.write("new0.py", "def f0():\n    return 0\n")
+        calls()  # what git is asked once per process
+        one = calls()
+        for index in range(1, 12):
+            self.write("new%d.py" % index, "def f%d():\n    return 0\n" % index)
+        self.assertEqual(calls(), one)
 
     def test_a_blob_that_cannot_be_read_is_not_shown_as_text(self):
         before = ws.write_tree(self.project)
@@ -575,15 +585,15 @@ class TestUntrackedFileNames(IsolatedCase):
                     self.assertIn(line, review_snapshot.range_diff(self.project, old, new, entries))
 
     def test_a_previous_head_that_is_not_recorded_leaves_nothing_out(self):
-        """No head, or one that is no string, reaches ``_tracked_diff`` as None (#454)."""
+        """No head, or one that is no string, reaches ``_change`` as None (#454)."""
         self.assertIsNone(review_snapshot._recorded_head({}))
         self.assertIsNone(review_snapshot._recorded_head({"head": 5}))
         self.assertEqual(review_snapshot._recorded_head({"head": ""}), "")
         revisions, head = self.deleted_submodule(commit_removal=True)
         for previous_head in (None, head):
-            result = self.tracked_diff(revisions, previous_head)
+            result = self.change(revisions, previous_head)
             self.assertIn("wt", [entry["path"] for entry in result.tracked], previous_head)
-        dropped = self.tracked_diff(revisions, "")
+        dropped = self.change(revisions, "")
         self.assertNotIn("wt", [entry["path"] for entry in dropped.tracked])
 
     def test_changed_below_looks_at_the_rename_source_and_whole_directory_names(self):
@@ -598,7 +608,7 @@ class TestUntrackedFileNames(IsolatedCase):
         before = ws.write_tree(self.project)
         remove_tree(os.path.join(nested, ".git"))
         after = ws.write_tree(self.project)
-        result = self.tracked_diff([before, after])
+        result = self.change([before, after])
         self.assertIn("wt/a.py", [entry["path"] for entry in result.tracked])
         self.assertIn("+TEXT = 'one'", result.diff)
 
@@ -609,8 +619,8 @@ class TestUntrackedFileNames(IsolatedCase):
         remove_tree(nested)
         self.write("wt", "REPLACED = 1\n")
         after = ws.write_tree(self.project)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
-        result = self.tracked_diff([before, after])
+        self.assertEqual(self.left_out([before, after], ""), set())
+        result = self.change([before, after])
         self.assertEqual([entry["path"] for entry in result.tracked].count("wt"), 1)
         self.assertIn("+REPLACED = 1", result.diff)
         self.assertIn("-Subproject commit", result.diff)
@@ -622,8 +632,8 @@ class TestUntrackedFileNames(IsolatedCase):
         os.remove(os.path.join(self.project, "wt"))
         self.nested_repo()
         after = ws.write_tree(self.project)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
-        result = self.tracked_diff([before, after])
+        self.assertEqual(self.left_out([before, after], ""), set())
+        result = self.change([before, after])
         self.assertEqual([entry["path"] for entry in result.tracked].count("wt"), 1)
         self.assertIn("-REPLACED = 1", result.diff)
         self.assertIn("+Subproject commit", result.diff)
@@ -649,61 +659,22 @@ class TestUntrackedFileNames(IsolatedCase):
         if b"latin\xe9.py" in made:
             self.assertIn("latin\ufffd.py", meta["untracked_included"])
 
-    def unread(self, name):
-        """The snapshot's entry for ``name``, and the note that names what was withheld."""
-        meta = review_mod.create_snapshot(self.workspace, incremental=False)
-        entries = [entry for entry in meta["withheld"] if entry["path"] == name]
-        self.assertEqual(len(entries), 1, meta["withheld"])
-        self.assertNotIn(name, meta["untracked_included"])
-        self.assertIn(name, meta["changed_paths"])
-        return entries[0], review_mod.render_withheld(meta["withheld"])
-
     def symlink(self, target, name):
         try:
             os.symlink(target, os.path.join(self.project, name))
         except (OSError, NotImplementedError):
             self.skipTest("this machine cannot make a symbolic link")
 
-    def test_a_broken_symbolic_link_is_not_a_regular_file(self):
-        self.symlink(os.path.join(self.project, "missing.py"), "dangling.py")
-        entry, out = self.unread("dangling.py")
-        self.assertEqual(entry["reason"], "not a regular file")
-        self.assertIn("dangling.py (not a regular file)", out)
-
-    def test_a_link_to_a_directory_is_not_a_regular_file(self):
+    def test_a_symbolic_link_is_shown_as_where_it_points(self):
+        """Broken, or to a directory: git keeps the target's name, and that is what is under review."""
         os.makedirs(os.path.join(self.project, "real"))
-        self.symlink(os.path.join(self.project, "real"), "linked")
-        entry, out = self.unread("linked")
-        self.assertEqual(entry["reason"], "not a regular file")
-        self.assertIn("linked (not a regular file)", out)
-
-    def test_a_file_that_cannot_be_measured_is_unreadable(self):
-        self.write("locked.py", "L = 1\n")
-        original = os.path.getsize
-
-        def getsize(path):
-            if os.path.basename(path) == "locked.py":
-                raise PermissionError(13, "denied", path)
-            return original(path)
-
-        with mock.patch("os.path.getsize", side_effect=getsize):
-            entry, out = self.unread("locked.py")
-        self.assertEqual(entry["reason"], "unreadable")
-        self.assertIn("locked.py (unreadable)", out)
-
-    def test_a_file_git_cannot_diff_is_withheld_with_that_reason(self):
-        self.write("odd.py", "O = 1\n")
-        original = ws.git
-
-        def git(args, *rest, **keywords):
-            if "--no-index" in args:
-                return 128, "", "fatal: cannot"
-            return original(args, *rest, **keywords)
-
-        with mock.patch.object(ws, "git", side_effect=git):
-            entry, out = self.unread("odd.py")
-        self.assertEqual(entry["reason"], "git could not diff it")
-        self.assertIn("odd.py (git could not diff it)", out)
+        for target, name in (("missing.py", "dangling.py"), ("real", "linked")):
+            self.symlink(target, name)
+        meta = review_mod.create_snapshot(self.workspace, incremental=False)
+        self.assertEqual(meta["withheld"], [])
+        diff = ws.read_text(self.workspace.snapshot_path)
+        for line in ("+missing.py", "+real"):
+            self.assertIn(line, diff)
 
     def test_an_empty_untracked_file_is_part_of_the_diff(self):
         """git still prints a header for it, so it is diffed, not withheld."""
@@ -716,15 +687,15 @@ class TestUntrackedFileNames(IsolatedCase):
     def test_a_control_character_in_a_name_is_escaped_wherever_it_is_shown(self):
         """A name may carry an escape sequence or a line break; neither reaches the
         operator's terminal or a reviewer's prompt as it is."""
-        name = "evil\x1b]0;owned\x07\nfake.py"
-        with mock.patch.object(review_snapshot, "_list_untracked", return_value=[name]):
+        name = "evil\x1b]0;owned\x07\nfake.lock"
+        listed = [review_snapshot._withheld_entry(name, "*.lock", 1)]
+        with mock.patch.object(review_snapshot, "_numstat", return_value=(listed, 0, "")):
             meta = review_mod.create_snapshot(self.workspace, incremental=False)
-        shown = "evil\\x1b]0;owned\\x07\\x0afake.py"
+        shown = "evil\\x1b]0;owned\\x07\\x0afake.lock"
         self.assertEqual([entry["path"] for entry in meta["withheld"]], [shown])
-        self.assertEqual(meta["withheld"][0]["reason"], "not a regular file")
         self.assertIn(shown, meta["changed_paths"])
         note = review_mod.render_withheld(meta["withheld"])
-        self.assertIn("%s (not a regular file)" % shown, note)
+        self.assertIn("%s (+1 -0)" % shown, note)
         for text in (note, json.dumps(meta)):
             self.assertNotIn("\x1b", text)
             self.assertNotIn("\x07", text)
@@ -752,9 +723,6 @@ class TestControlCharactersInEveryName(IsolatedCase):
         super().setUp()
         self.workspace = ws.Workspace(self.tmp).ensure()
 
-    def test_c1_controls_and_del_are_escaped(self):
-        self.assertEqual(review_snapshot._shown_name("a\x7fb\x85c\x9f.py"), "a\\x7fb\\x85c\\x9f.py")
-
     def meta(self):
         tracked = [
             {"path": "new\x85.py", "previous": "old\x1b[31m.py", "added": 1, "deleted": 1},
@@ -772,7 +740,6 @@ class TestControlCharactersInEveryName(IsolatedCase):
             ".ai/full.diff",
             tracked,
             withheld,
-            [],
             ["u\x9f.py"],
             ["*.min.js"],
         )
@@ -842,11 +809,9 @@ class TestGitListingsKeepNamesExact(IsolatedCase):
 
     def test_the_withheld_body_stays_out_of_the_diff(self):
         entries, _, _ = review_snapshot._numstat(self.project, [self.old, self.new], [])
-        code, diff, _ = review_snapshot._diff(
-            self.project, [self.old, self.new], review_snapshot._pathspecs(entries)
-        )
-        self.assertEqual(code, 0)
-        self.assertNotIn("####", diff)
+        self.assertIn("####", review_snapshot.range_diff(self.project, self.old, self.new, entries))
+        entries[0]["pattern"] = "*.bin"
+        self.assertEqual(review_snapshot.range_diff(self.project, self.old, self.new, entries), "")
 
     def test_blob_sizes_reads_the_name_exactly(self):
         sizes = review_snapshot._blob_sizes(self.project, self.new, [self.NAME])
@@ -948,6 +913,82 @@ class TestExcludeConfiguration(IsolatedCase):
         data = config_mod.default_config()
         data["review"]["exclude"] = ["  "]
         self.assertTrue(any("review.exclude[0]" in problem for problem in config_mod.validate(data)))
+
+
+@unittest.skipUnless(has_git(), "git is required")
+class TestNothingHidesItself(IsolatedCase):
+    """What the change itself could say to stay out of the listing."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_git_repo()
+        self.workspace = self.cli_workspace()
+        self.write("a.py", "A = 1\n")
+
+    def git_in(self, where, *args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", *identity, *args], cwd=where, check=True, capture_output=True)
+
+    def ignored_submodule(self):
+        """``lib``, a committed submodule ``.gitmodules`` says to ignore, moved to another commit."""
+        lib = os.path.join(self.project, "lib")
+        os.makedirs(lib)
+        self.git_in(lib, "init", "-q")
+        self.git_in(lib, "commit", "-q", "--allow-empty", "-m", "one")
+        self.write(".gitmodules", '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        self.git("add", "-f", "-A")
+        self.git("commit", "-qm", "submodule")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git_in(lib, "commit", "-q", "--allow-empty", "-m", "two")
+        return base
+
+    def test_a_submodule_it_says_to_ignore_is_listed(self):
+        base = self.ignored_submodule()
+        meta = review_mod.create_snapshot(self.workspace, start=base, tested=True)
+        self.assertEqual(meta["files"], ["lib"])
+        self.assertIn("+Subproject commit", ws.read_text(self.workspace.snapshot_path))
+        self.assertFalse(
+            review_tests.same_tree(
+                self.workspace, review_snapshot.tree_of(self.project, base), meta["tested_tree"]
+            )
+        )
+        self.git("add", "-f", "lib")
+        self.git("commit", "-qm", "bump")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(
+            [e["path"] for e in review_snapshot.range_entries(self.project, base, head, [])], ["lib"]
+        )
+        self.assertEqual(release.changed_paths(self.project, head), ["lib"])
+
+    def test_a_name_that_is_not_utf_8_is_shown_or_withheld_with_a_reason(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        blob = self.git("hash-object", "-w", "a.py").stdout.strip()
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            cwd=self.project,
+            input=b"100644 " + blob.encode() + b"\tcaf\xe9.py\0",
+            check=True,
+        )
+        self.git("commit", "-qm", "a name in latin-1")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(len(release.changed_paths(self.project, head) or []), 1)
+        meta = review_snapshot.create_range_snapshot(self.workspace, self.project, base, head)
+        if ws.misnamed(b"caf\xe9.py"):
+            (entry,) = meta["withheld"]
+            self.assertEqual(entry["reason"], "its name is not UTF-8, not read")
+        else:
+            self.assertIn("+A = 1", ws.read_text(self.workspace.snapshot_path))
+
+    def test_a_steering_file_that_cannot_be_named_refuses_the_worktree(self):
+        listing = b"100644 blob %s\tcaf\xe9/CLAUDE.md\0" % (b"a" * 40)
+        with (
+            mock.patch.object(ws, "git_bytes", return_value=(0, listing, "")),
+            mock.patch.object(ws, "misnamed", return_value=True),
+            self.assertRaisesRegex(worktrees.WorktreeError, "its name is not UTF-8"),
+        ):
+            worktrees._scrub(self.project, self.project, "a" * 40)
 
 
 if __name__ == "__main__":

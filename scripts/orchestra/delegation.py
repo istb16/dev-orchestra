@@ -1,5 +1,5 @@
 """What decides whether a design may be approved without the human: the never-delegable paths, and the
-bar (T8 plan, 1 and 2).
+bar.
 
 :func:`match` is the one check: the plan's files before an approval is
 delegated, and the diff after a delegated one (``stages_build``), are both
@@ -53,6 +53,7 @@ from . import (
     diffcheck,
     instructions,
     protected,
+    review_base,
     review_plan,
     stage_gate,
     stage_runner,
@@ -65,6 +66,7 @@ from . import units as units_mod
 from . import workspace as ws
 from .config import CODE_PANEL, DESIGN_PANEL, LoadedConfig, get_path
 from .review_common import SEVERITY_RANK, TRIAGE_STATUSES
+from .review_snapshot import ReviewError
 from .stage_context import Context
 
 #: Logins, permissions, the database and deployment, beside ``optimization.DEFAULT_HIGH_RISK_PATHS``.
@@ -89,12 +91,27 @@ GATE_PATTERNS: Tuple[str, ...] = (
     "*worktrees*",
     "*stage_runner*",
     "*stages_design*",
+    "*stage_detach*",
     "*stages_build*",
     "*stop_kinds*",
     "*home_state*",
     "*guard*",
     "*sandbox*",
     "*trust*",
+    "*acceptance*",
+    "*fix_check*",
+    "*fix_states*",
+    "*git_pointers*",
+    "*review_base*",
+    "*review_tests*",
+    "*round_state*",
+    "*stage_context*",
+    "*stage_worker*",
+    "*stages_review*",
+    "cast.py",
+    "casting.py",
+    "peers.py",
+    "records.py",
     "*adapter*",
     "providers/*",
     "*/providers/*",
@@ -365,13 +382,14 @@ def changed_since_head(workspace: ws.Workspace, base: str = "HEAD") -> Optional[
     root = workspace.root
     found: List[str] = []
     for args in (
-        ["diff", "--name-only", "--no-renames", "-z", base, "--"],
+        # Of a submodule, not what it has untracked: no commit takes that.
+        ["diff", "--ignore-submodules=untracked", "--name-only", "--no-renames", "-z", base, "--"],
         ["ls-files", "--others", "--exclude-standard", "-z"],
     ):
         code, raw, _ = ws.git_bytes(args, root)
         if code != 0:
             return None
-        found += [os.fsdecode(name) for name in raw.split(b"\0") if name]
+        found += [ws.decode_name(name) for name in raw.split(b"\0") if name]
     container = ws.inside_root(workspace.container, root)
     own = container.rstrip("/") + "/" if container else ""
     kept = [path for path in dict.fromkeys(found) if not (own and path.startswith(own))]
@@ -525,7 +543,12 @@ def _paths(given: Inputs) -> str:
     problem = plan_paths_problem(given.plan, approved_set, known, prose)
     if problem:
         return problem
-    changed = changed_since_head(workspace)
+    # From where the workflow started: a change is no less there for having been committed.
+    try:
+        base = review_base.of_workflow(given.ctx.store, workspace).commit or ws.empty_tree(workspace.root)
+    except ReviewError as exc:
+        return str(exc)
+    changed = changed_since_head(workspace, base)
     if changed is None:
         return "git could not list what is changed in the working tree"
     touched = match(changed, found_patterns, protected_set)

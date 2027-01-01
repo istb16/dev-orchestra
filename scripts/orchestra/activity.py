@@ -2,14 +2,14 @@
 
 A provider's :meth:`~orchestra.providers.base.Provider.activity_of` picks
 the tool uses out of one line of its CLI's output, and a :class:`Sink` keeps
-them: in a file beside a detached job (``jobs wait`` reads it back with
-:func:`read`), or echoed to stderr for ``review run --progress``.
+them in a file beside a detached job (``jobs wait`` reads it back with
+:func:`read`).
 
 What a line may say is an allowlist (:func:`tool_line`): a tool's name, a
 path, a program and, for a known few, its subcommand, a URL's scheme and
 host. The model's own
 text and a tool's free-text arguments are never shown. Every line goes
-through :func:`clip` before it is written or echoed, and again when it is
+through :func:`clip` before it is written, and again when it is
 read back, so neither an adapter's hook nor a tampered file gets raw text
 past it. ``redact`` is only the last line of defence.
 
@@ -33,24 +33,21 @@ import shlex
 import threading
 import time
 import unicodedata
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
-from .workspace import is_int, redact
+from .workspace import is_int, is_number, redact
 
 #: Entries one activity file holds before it is rotated to ``<path>.1``.
 ENTRY_LIMIT = 500
 #: The longest line shown, ellipsis included.
 LINE_LIMIT = 100
-#: Lines echoed per reviewer before the rest are only counted.
-ECHO_LIMIT = 300
 #: Bounds of ``jobs wait/show --since`` and ``--activity``.
 SINCE_MAX = 10**9
 LATEST_MAX = 100
 
 ELLIPSIS = "\u2026"
 OUTSIDE = "<outside>"
-ECHO_CUT = ELLIPSIS + " further tool uses not shown"
 
 
 class Activity(NamedTuple):
@@ -303,7 +300,7 @@ _SHELL_TOOLS = ("Bash", "PowerShell")
 
 
 def tool_line(name: Any, arguments: Any, cwd: str) -> str:
-    """The one line a tool use may show; see the table in ``references/cli.md``.
+    """The one line a tool use may show.
 
     Only the arguments named here are read, each through its own rule. Any
     other tool, or arguments that are not a mapping, give the name alone.
@@ -332,32 +329,23 @@ def tool_line(name: Any, arguments: Any, cwd: str) -> str:
 
 # -- the sink ------------------------------------------------------------------
 
-#: Held while echoing, so lines from parallel reviewers never interleave.
-_ECHO_LOCK = threading.Lock()
-
 
 class Sink:
-    """Where one run's activity goes: a file, an echo, or both.
+    """Where one run's activity goes: a file, or only the counts kept here.
 
     Only the one thread handing on the CLI's stdout lines adds to it, so the
     file is opened, appended to and closed per entry, without a lock.
     """
 
-    def __init__(self, path: Optional[str] = None, echo: Optional[Callable[[str], None]] = None) -> None:
+    def __init__(self, path: Optional[str] = None) -> None:
         self.path = path
-        self.echo = echo
         #: Tool lines seen, written or not; a gap in the file's ``n`` is how a
         #: reader knows entries were dropped.
         self.n = 0
         self.started = time.monotonic()
-        #: When the last tool line came, on the same clock as ``started``.
-        self.last_line = self.started
-        #: Set by :meth:`end`: the run is over, so its silence is no news.
-        self.ended = False
         self.context_tokens: Optional[int] = None
         self._written_tokens: Optional[int] = None
         self._in_file = 0
-        self._echoed = 0
 
     def add(self, act: Any) -> None:
         """Keep what ``act`` showed. Never raises: activity must not fail a run."""
@@ -373,7 +361,6 @@ class Sink:
             if not line:
                 continue
             self.n += 1
-            self.last_line = time.monotonic()
             # ``t`` is wall-clock time, so a reader in another process can tell
             # how long ago the line came; ``s`` is on this process's clock.
             entry = {
@@ -385,8 +372,6 @@ class Sink:
             }
             if self.path and self._write(entry):
                 self._written_tokens = self.context_tokens
-            if self.echo is not None:
-                self._echo_line(line)
         if self.path and self.context_tokens is not None and self.context_tokens != self._written_tokens:
             # A message with no tool use still says how big the context is
             # now; an entry without ``n`` carries it and is not a tool use.
@@ -396,57 +381,6 @@ class Sink:
     def seconds(self) -> float:
         """Seconds since the sink was made."""
         return round(time.monotonic() - self.started, 1)
-
-    def quiet_seconds(self) -> float:
-        """Seconds since the last tool line, or since the sink was made if none came."""
-        return time.monotonic() - self.last_line
-
-    def say(self, text: str) -> None:
-        """Echo ``text`` outside the tool lines and their limit, such as ``done: ok``."""
-        line = clip(text)
-        if line and self.echo is not None:
-            self._echo(line)
-
-    def end(self, text: str) -> None:
-        """:meth:`say` ``text`` as the run's last line, and mark the run :attr:`ended`.
-
-        Both under the echo lock, so :meth:`say_if_running` can never echo after it.
-        """
-        line = clip(text)
-        with _ECHO_LOCK:
-            self.ended = True
-            self._echo_held(line)
-
-    def say_if_running(self, text: str) -> None:
-        """:meth:`say` ``text`` unless the run has :attr:`ended`, checked under the echo lock."""
-        line = clip(text)
-        with _ECHO_LOCK:
-            if not self.ended:
-                self._echo_held(line)
-
-    def _echo_line(self, line: str) -> None:
-        self._echoed += 1
-        # Read at call time, so a test can lower it.
-        if self._echoed <= ECHO_LIMIT:
-            self._echo(line)
-        elif self._echoed == ECHO_LIMIT + 1:
-            self._echo(ECHO_CUT)
-
-    def _echo(self, line: str) -> None:
-        if self.echo is None:
-            return
-        with _ECHO_LOCK:
-            self._echo_held(line)
-
-    def _echo_held(self, line: str) -> None:
-        """Echo ``line``, with :data:`_ECHO_LOCK` already held."""
-        echo = self.echo
-        if not line or echo is None:
-            return
-        try:
-            echo(line)
-        except Exception:
-            pass
 
     def _write(self, entry: Dict[str, Any]) -> bool:
         """Append ``entry``; whether it was written."""
@@ -509,11 +443,7 @@ def _bounded(value: Any, high: int) -> int:
 
 
 def _seconds(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if value != value or value < 0 or value == float("inf"):
-        return None
-    return float(value)
+    return float(value) if is_number(value) and value >= 0 else None
 
 
 def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]]:
@@ -526,13 +456,12 @@ def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]
     ``context_tokens`` reported. ``since`` keeps entries after that ``n``;
     ``latest`` keeps the newest that many of those.
 
-    Returns ``{count, context_tokens, lines, dropped, omitted, last_at,
-    last_s}``: ``count`` is the highest ``n`` kept, ``lines`` are ``{n, s,
-    line}``, ``dropped`` says an ``n`` in ``(since, count]`` is missing, and
-    ``omitted`` how many matching entries ``latest`` left out. ``last_at`` and
-    ``last_s`` are the ``t`` and ``s`` of the entry numbered ``count``, whatever
-    ``since`` is, or None where it has no usable one (a file written before
-    ``t`` existed has none).
+    Returns ``{count, context_tokens, lines, dropped, omitted, last_at}``:
+    ``count`` is the highest ``n`` kept, ``lines`` are ``{n, s, line}``,
+    ``dropped`` says an ``n`` in ``(since, count]`` is missing, and
+    ``omitted`` how many matching entries ``latest`` left out. ``last_at`` is
+    the ``t`` of the entry numbered ``count``, whatever ``since`` is, or None
+    where it has no usable one.
     """
     since = _bounded(since, SINCE_MAX)
     latest = _bounded(latest, LATEST_MAX)
@@ -579,7 +508,6 @@ def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]
         "dropped": count > since and len(matching) < count - since,
         "omitted": len(matching) - len(kept),
         "last_at": _seconds(last.get("t")),
-        "last_s": _seconds(last.get("s")),
     }
 
 

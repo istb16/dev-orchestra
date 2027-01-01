@@ -1,126 +1,102 @@
-"""Each module of the package imports first, alone, with the 1.x package blocked (N2).
+"""Each module of the package imports first, alone.
 
-One test per module, each in a fresh ``python -I`` child that installs the
-blocker and puts ``scripts/`` first, as a hook or a detached worker starts.
-The same child is the control: a fake ``orchestrator`` package on its path
-must not import, so a pass is never the blocker missing.
+In ``python -I`` children that put ``scripts/`` first, as a hook or a detached
+worker starts: one child for every module, which drops the whole package before
+each import, and a process of its own for each module a process starts at.
 """
 
 from __future__ import annotations
 
+import json
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
+from typing import List
 
-import import_closure as ic
-from helpers import CliCase, blocker_bootstrap
+from helpers import SCRIPTS_DIR, CliCase, scripts_bootstrap
 
-#: Run in the child after the bootstrap: the control, then the module.
-_CHILD = """\
-sys.path.insert(0, %(fake)r)
-try:
-    import orchestrator
-except ModuleNotFoundError:
-    pass
-else:
-    raise SystemExit("the fake orchestrator package was imported from " + orchestrator.__file__)
-import importlib
-importlib.import_module(%(module)r)
-leaked = sorted(name for name in sys.modules if name.split(".")[0] == "orchestrator")
-if leaked:
-    raise SystemExit("imported %%s" %% leaked)
+PACKAGE = "orchestra"
+
+#: Where the worker, the hook script and the entry start.
+STARTED_AT = ("orchestra.worker", "orchestra.reply_language", "orchestra.commands")
+
+#: Imports each module named on stdin with nothing of the package loaded, and
+#: prints, by module, what it raised or wrote to stderr.
+IMPORT_EACH = """
+import contextlib, functools, importlib, io, json, traceback
+from importlib.machinery import SourceFileLoader
+
+# Each module runs again for every import, but is read from disk once.
+SourceFileLoader.get_code = functools.cache(SourceFileLoader.get_code)
+said = {}
+for name in json.load(sys.stdin):
+    for loaded in [m for m in sys.modules if m.partition(".")[0] == "orchestra"]:
+        del sys.modules[loaded]
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try:
+            importlib.import_module(name)
+        except BaseException:
+            traceback.print_exc()
+    said[name] = err.getvalue()
+print(json.dumps(said))
 """
 
 
-def kept_modules():
-    """Dotted names of the modules PR 1 keeps: the closure, the carried facade, the added ones."""
-    modules = ic.module_files(ic.PACKAGE_DIR)
-    reached, _ = ic.closure(ic.SEEDS, modules)
-    names = set(reached) | set(ic.CARRIED) | set(ic.ADDED)
+def package_modules() -> List[str]:
+    """The dotted name of every module of the package, the packages themselves included."""
     found = []
-    for name in sorted(names):
-        dotted = name[: -len(".__init__")] if name.endswith(".__init__") else name
-        found.append(ic.PACKAGE_NAME if dotted == "__init__" else "%s.%s" % (ic.PACKAGE_NAME, dotted))
+    for directory, dirs, files in os.walk(os.path.join(SCRIPTS_DIR, PACKAGE)):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        parts = os.path.relpath(directory, SCRIPTS_DIR).split(os.sep)
+        for name in sorted(files):
+            if name == "__init__.py":
+                found.append(".".join(parts))
+            elif name.endswith(".py"):
+                found.append(".".join([*parts, name[: -len(".py")]]))
     return found
 
 
 class TestEachModuleImportsAlone(unittest.TestCase):
-    fake: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.fake = tempfile.mkdtemp(prefix="fake-orchestrator-")
-        os.makedirs(os.path.join(cls.fake, "orchestrator"))
-        with open(os.path.join(cls.fake, "orchestrator", "__init__.py"), "w", encoding="utf-8") as handle:
-            handle.write("IMPORTED = True\n")
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.fake, ignore_errors=True)
-
-    def import_alone(self, module: str) -> None:
-        code = blocker_bootstrap() + _CHILD % {"fake": self.fake, "module": module}
-        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+    def child(self, code: str, given: str = "") -> str:
+        """What ``code`` printed in a child of its own, which succeeded and wrote nothing to stderr."""
         result = subprocess.run(
-            [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120
+            [sys.executable, "-I", "-c", scripts_bootstrap() + code],
+            input=given,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"},
+            timeout=300,
         )
-        self.assertEqual(result.returncode, 0, "%s: %s" % (module, result.stderr))
-        self.assertEqual(result.stderr, "", module)
+        if result.returncode != 0 or result.stderr:
+            self.fail("exit %d: %s" % (result.returncode, result.stderr))
+        return result.stdout
 
-    def test_the_list_is_the_package(self):
-        self.assertIn("orchestra", kept_modules())
-        self.assertIn("orchestra.providers", kept_modules())
-        self.assertIn("orchestra.worker", kept_modules())
-        self.assertIn("orchestra.roles", kept_modules())
-        self.assertIn("orchestra.push_guard", kept_modules())
-        self.assertIn("orchestra.config_v2", kept_modules())
-        # T2 PR 1: the two ported modules and the stage core.
-        for name in (
-            "review_tests",
-            "review_loop",
-            "home_state",
-            "cast",
-            "pipeline",
-            "stage_context",
-            "stage_gate",
-            "stage_runner",
-            "prompts",
-            "round_state",
-            # and its commands: the host, the parser, the design stages, status, the stage worker
-            "host",
-            "commands",
-            "stages_design",
-            "status",
-            "stage_worker",
-            # T2 PR 2: the ported modules, the build stages and the code review stages
-            "review_decisions",
-            "units_run",
-            "acceptance",
-            "stages_build",
-            "stages_review",
-            # T3 PR 1: the records, their journal, and the intervention detection
-            "records",
-            "interventions",
-            "next_steps",
-            # T3 PR 2: the measures, ``doctor``'s checks and the scorecard
-            "tasks",
-            "metrics",
-            "health",
-            "scorecard",
-            "scorecard_render",
-        ):
-            self.assertIn("orchestra." + name, kept_modules())
+    def test_each_module(self):
+        modules = package_modules()
+        said = json.loads(self.child(IMPORT_EACH, json.dumps(modules)))
+        self.assertEqual(list(said), modules)
+        for module in modules:
+            with self.subTest(module=module):
+                if said[module]:
+                    self.fail(said[module])
+
+    def test_what_a_process_starts_at(self):
+        for module in STARTED_AT:
+            with self.subTest(module=module):
+                self.child("import %s\n" % module)
+
+    def test_the_list_holds_the_package_and_its_subpackage(self):
+        for name in ("orchestra", "orchestra.providers", "orchestra.providers.base", "orchestra.worker"):
+            self.assertIn(name, package_modules())
 
 
 class TestTheReadOnlyCommands(CliCase):
     def test_the_read_only_commands_load_no_stage_module(self):
-        """F11: ``status`` and ``jobs list`` run through ``commands.main`` without loading a stage module."""
+        """``status`` and ``jobs list`` run through ``commands.main`` without loading a stage module."""
         self.start()  # in this process: the child only reads the started workflow
-        code = blocker_bootstrap() + (
-            "import sys\n"
+        code = scripts_bootstrap() + (
             "from orchestra import commands\n"
             "for argv in (['status'], ['jobs', 'list']):\n"
             "    code = commands.main(argv)\n"
@@ -143,21 +119,6 @@ class TestTheReadOnlyCommands(CliCase):
             cwd=self.project,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-
-def _add_tests() -> None:
-    for module in kept_modules():
-
-        def test(self, module=module):
-            self.import_alone(module)
-
-        name = "test_import_" + module.replace(".", "_")
-        test.__name__ = name
-        test.__doc__ = "%s imports first, alone, with orchestrator blocked." % module
-        setattr(TestEachModuleImportsAlone, name, test)
-
-
-_add_tests()
 
 
 if __name__ == "__main__":

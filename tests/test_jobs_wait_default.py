@@ -1,4 +1,4 @@
-"""`progress.wait_seconds`, a wait ending early on a job turning stuck (#394), the job's deadline (T4)."""
+"""`progress.wait_seconds`, a wait ending early on a job turning stuck (#394), the job's deadline."""
 
 from __future__ import annotations
 
@@ -12,64 +12,35 @@ from unittest import mock
 from helpers import IsolatedCase
 
 from orchestra import config as config_mod
-from orchestra import config_common, pipeline
+from orchestra import config_common, jobs_cmd, pipeline
 from orchestra import jobs as jobs_mod
-from orchestra import status as status_mod
 from orchestra import workspace as ws
 
 
 def settings(block: Dict[str, Any]) -> config_common.Progress:
-    """What ``block`` in a file comes to: its old keys are moved before anything reads it."""
-    return config_common.progress_settings_of(config_mod.normalised({"progress": block}))
+    """What ``block`` in a file comes to."""
+    return config_common.progress_settings_of({"progress": block})
 
 
 class TestDefaultWait(IsolatedCase):
     """The default wait a caller of ``jobs.wait`` reads from the ``progress`` block."""
 
-    def test_off_defaults_to_540(self):
-        self.assertEqual(settings({"updates": False}).wait_seconds, 540)
-
-    def test_auto_keeps_interval(self):
+    def test_the_default(self):
         self.assertEqual(settings({}).wait_seconds, 180)
-        self.assertEqual(settings({"interval_seconds": 60}).wait_seconds, 60)
-        self.assertEqual(settings({"interval_seconds": 60, "updates": True}).wait_seconds, 60)
 
     def test_wait_seconds_wins_and_timeout_wins_over_it(self):
         self.assertEqual(settings({"wait_seconds": 300}).wait_seconds, 300)
-        self.assertEqual(settings({"wait_seconds": 300, "updates": False}).wait_seconds, 300)
-
-    def test_several_jobs_use_it_too(self):
-        """One default for one job or several: the block has a single wait."""
-        self.assertEqual(settings({"updates": False}).wait_seconds, 540)
-        self.assertEqual(settings({"updates": False, "quiet_notice_seconds": 0}).wait_seconds, 540)
 
     def test_no_stuck_notice_hands_no_until(self):
         off = settings({"quiet_notice_seconds": 0})
         self.assertEqual((off.quiet_notice_seconds, off.wait_seconds), (0, 180))
         self.assertEqual(settings({}).quiet_notice_seconds, 600)
 
-
-class TestSettings(IsolatedCase):
-    def problems(self, progress: Dict[str, Any]) -> List[str]:
-        data = config_mod.default_config()
-        data["progress"] = progress
-        return config_mod.validate(data)
-
-    def test_validation_bounds(self):
-        self.assertEqual(config_mod.default_config()["progress"]["wait_seconds"], 180)
-        for value in (30, 540, 570, None):
-            self.assertEqual(self.problems({"wait_seconds": value}), [], value)
-        problem = "progress.wait_seconds: must be an integer from 30 to 570 or null"
-        for value in (29, 571, 3600, 0, -1, True, "540", 540.0):
-            self.assertEqual(self.problems({"wait_seconds": value}), [problem], value)
-
     def test_unusable_values_read_as_null(self):
         self.assertEqual(settings({}).wait_seconds, 180)
         self.assertEqual(settings({"wait_seconds": 29}).wait_seconds, 180)
-        # Set, so no old key decides, and refused by ``validate``.
-        self.assertEqual(settings({"updates": False, "wait_seconds": "x"}).wait_seconds, 180)
-        self.assertEqual(settings({"updates": False, "wait_seconds": 60}).wait_seconds, 60)
-        self.assertEqual(settings({"interval_seconds": 90, "wait_seconds": None}).wait_seconds, 90)
+        self.assertEqual(settings({"wait_seconds": "x"}).wait_seconds, 180)
+        self.assertEqual(settings({"wait_seconds": None}).wait_seconds, 180)
 
 
 class TestUntil(IsolatedCase):
@@ -145,7 +116,7 @@ class TestUntil(IsolatedCase):
 
 
 class TestJobDeadline(IsolatedCase):
-    """T4 2.7: with no ``--timeout``, ``jobs wait`` waits to the job's own deadline, not ``wait_seconds``."""
+    """With no ``--timeout``, ``jobs wait`` waits to the job's own deadline, not ``wait_seconds``."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -160,7 +131,7 @@ class TestJobDeadline(IsolatedCase):
         return run * runs + jobs_mod.DEADLINE_SLACK_SECONDS
 
     def test_the_deadline_is_the_stage_runs_and_the_slack(self):
-        """A job that records no bound (before T4) takes its stage's, from ``pipeline.run_seconds``."""
+        """A job that records no bound takes its stage's, from ``pipeline.run_seconds``."""
         for stage, role in (
             ("implement", "implementer"),
             ("unit", "implementer"),
@@ -195,7 +166,7 @@ class TestJobDeadline(IsolatedCase):
         )
 
     def test_a_recorded_bound_and_a_run_timeout_are_kept_apart(self):
-        """F10: ``deadline_seconds`` is the whole job's bound; ``timeout_seconds`` the run's, which the
+        """``deadline_seconds`` is the whole job's bound; ``timeout_seconds`` the run's, which the
         wait outlasts by the slack; a recorded bound wins over both."""
         review = config_mod.review_timeout(self.loaded).seconds
         self.assertEqual(jobs_mod.job_deadline(self.loaded, {jobs_mod.DEADLINE_KEY: 42}), 42.0)
@@ -234,7 +205,7 @@ class TestJobDeadline(IsolatedCase):
             mock.patch.object(jobs_mod, "remaining_seconds", return_value=1.2),
             contextlib.redirect_stderr(err),
         ):
-            found, total = status_mod._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 1.0)
+            found, total = jobs_cmd._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 1.0)
         self.assertLess(time.monotonic() - begun, 30)
         self.assertEqual(total, 1.2)
         self.assertTrue(found[0].get("waited_out"))
@@ -244,7 +215,7 @@ class TestJobDeadline(IsolatedCase):
         self.running("a-1")
         self.running("b-2")
         with mock.patch.object(jobs_mod, "remaining_seconds", side_effect=[0.1, 0.4]) as left:
-            found, total = status_mod._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 1.0)
+            found, total = jobs_cmd._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 1.0)
         self.assertEqual(left.call_count, 2)
         self.assertEqual(total, 0.4)
         self.assertEqual([job.get("waited_out") for job in found], [True, True])
@@ -263,12 +234,12 @@ class TestJobDeadline(IsolatedCase):
             mock.patch.object(time, "sleep", side_effect=sleep),
             mock.patch.object(time, "monotonic", side_effect=lambda: clock[0]),
         ):
-            found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1", "b-2"], True, 0.05, None, 30.0)
+            found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1", "b-2"], True, 0.05, None, 30.0)
             self.assertLess(clock[0] - 1000.0, 1.5 / 2, "--any returns once one job has ended")
             self.assertEqual([job.get("status") for job in found], ["running", "succeeded"])
             self.assertEqual([job.get("waited_out") for job in found], [None, None])
             clock[0] = 1000.0
-            found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 30.0)
+            found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 30.0)
             waited = clock[0] - 1000.0
         self.assertGreaterEqual(waited, 1.5, "without --any it waits to the deadline")
         self.assertEqual([job.get("waited_out") for job in found], [True, None])
@@ -276,11 +247,11 @@ class TestJobDeadline(IsolatedCase):
     def wait(self, *job_ids: str, timeout: Any = None) -> Any:
         ctx: Any = types.SimpleNamespace(workspace=self.workspace, loaded=self.loaded, as_json=True)
         with (
-            mock.patch.object(status_mod, "_note_wait_out") as noted,
+            mock.patch.object(jobs_cmd, "_note_wait_out") as noted,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            code = status_mod.jobs_wait(ctx, list(job_ids), timeout=timeout, poll=0.05)
+            code = jobs_cmd.jobs_wait(ctx, list(job_ids), timeout=timeout, poll=0.05)
         return code, noted
 
     def test_jobs_wait_exits_4_only_past_the_deadline_with_the_total_recorded(self):
@@ -316,7 +287,7 @@ class TestJobDeadline(IsolatedCase):
     def test_a_job_with_no_record_mid_wait_is_read_by_its_id(self):
         """A record gone by the time the deadline is read is waited for as ``{"id": job_id}``."""
         with mock.patch.object(jobs_mod, "remaining_seconds", return_value=0.1) as left:
-            found, _ = status_mod._wait_to_deadline(self.ctx, ["gone-1"], False, 0.05, None, 1.0)
+            found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["gone-1"], False, 0.05, None, 1.0)
         self.assertEqual(left.call_args.args[1], {"id": "gone-1"})
         self.assertEqual(found[0].get("id"), "gone-1")
 
@@ -324,7 +295,7 @@ class TestJobDeadline(IsolatedCase):
         job = {"id": "a-1", "stage": "implement", "status": "succeeded", "started_at": ws.utcnow()}
         jobs_mod.write_job(self.workspace, dict(job, stage_exit=0))
         begun = time.monotonic()
-        found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 30.0)
+        found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 30.0)
         self.assertLess(time.monotonic() - begun, 10)
         self.assertNotIn("waited_out", found[0])
 
@@ -334,6 +305,6 @@ class TestJobDeadline(IsolatedCase):
             {"id": "a-1", "stage": "implement", "status": "running", "started_at": ws.utcnow()},
         )
         begun = time.monotonic()
-        found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, lambda job: True, 30.0)
+        found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, lambda job: True, 30.0)
         self.assertLess(time.monotonic() - begun, 10)
         self.assertTrue(found[0].get("waited_out"))

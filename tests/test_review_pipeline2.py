@@ -1,19 +1,8 @@
-"""1.x's review tests, rewritten for 2.0's commands (T2 PR 2, part D: plan section 7).
+"""The review rounds, code and design, through the commands.
 
-1.x drove a code round through ``review snapshot``, ``review run``,
-``review show``, ``review consolidate``, ``review fix-brief``, ``config set``,
-``reviewer add`` and ``state record``, none of which 2.0 has. Each class here
-checks what a 1.x class checked -- the same behaviour -- through 2.0's
 ``review``, ``triage``, ``fix``, ``test``, ``accept``, ``status --json`` and
 ``design review``, with every seat on ``mock`` and the settings in the global
-configuration (``CliCase.configure``). Each class names the 1.x class it
-answers; ``tests/removed_from_main.txt`` names, for each 1.x test, the test
-here (or elsewhere) that checks its behaviour now, or why 2.0 leaves it out.
-
-What 2.0 deliberately does not have is not rewritten: the panel gate and
-order, ``--only``, ``--force``, ``--iteration``, the scorecard, the risk
-judge, the progress lines, ``review status``'s advice, ``config set`` and
-``reviewer add``.
+configuration (``CliCase.configure``).
 """
 
 from __future__ import annotations
@@ -44,12 +33,13 @@ from orchestra import (
     review,
     review_consolidation,
     review_fanout,
+    stage_gate,
 )
 from orchestra import config as config_mod
 from orchestra import ledger as ledger_mod
 from orchestra import optimization as opt_mod
 from orchestra import workspace as ws
-from orchestra.config_common import KNOWN_ROLES
+from orchestra.config_common import RUN_ROLES
 from orchestra.providers.mock import MockProvider
 from orchestra.review_common import DESIGN_ROLE_GUIDANCE, ROLE_GUIDANCE
 
@@ -106,7 +96,7 @@ def recorded_prompts() -> Iterator[_Prompts]:
 
 @contextlib.contextmanager
 def captured_fan_out(workspace: ws.Workspace) -> Iterator[Dict[str, Any]]:
-    """Stop the round at the fan-out, keeping what it was called with (1.x ``capture_run_reviews``).
+    """Stop the round at the fan-out, keeping what it was called with.
 
     The arguments are bound against ``review_fanout.run_reviews``'s own
     signature with its defaults applied, the options flattened beside the
@@ -193,7 +183,7 @@ class PipelineCase(ReviewCase):
         """The writing run's event, as ``implement`` (or ``fix``) leaves it: journaled, ``test`` proposed.
 
         The fixture stands for a command the CLI ran, so the records see it as
-        one (T3): its write goes through the journal's hook, and ``next.json``
+        one: its write goes through the journal's hook, and ``next.json``
         is the one that command's ``conclude`` would write.
         """
         records.install()
@@ -207,7 +197,6 @@ class PipelineCase(ReviewCase):
             "exit": 0,
             "job": None,
             "session_id": None,
-            "fallback": None,
         }
         workspace = self.workspace()
         with records.locked(workspace) as held:
@@ -216,7 +205,7 @@ class PipelineCase(ReviewCase):
             )
 
     def assert_no_interventions(self) -> None:
-        """The path followed every proposal (T3 P10): ``interventions.jsonl`` holds nothing."""
+        """The path followed every proposal: ``interventions.jsonl`` holds nothing."""
         path = self.workspace().interventions_path
         lines = ws.read_text(path).splitlines() if os.path.exists(path) else []
         self.assertEqual(lines, [])
@@ -227,11 +216,7 @@ class PipelineCase(ReviewCase):
 
 
 class TestReviewOnTheTestedTree(PipelineCase):
-    """1.x ``test_review_tests.TestStartBeforeTests``: the round and the tree its tests ran on.
-
-    1.x let a round start before the tests (``review.start_before_tests``) and
-    waited for a result on its tree before its findings could be acted on.
-    T2 makes that binding unconditional: ``review`` runs only on a tree whose
+    """The round and the tree its tests ran on: ``review`` runs only on a tree whose
     last test passed, and records that tree as the one it reviewed.
     """
 
@@ -287,7 +272,7 @@ class TestReviewOnTheTestedTree(PipelineCase):
 
 
 class TestTheReviewPipeline(PipelineCase):
-    """1.x ``test_cli_review.TestReviewPipeline``: ``review``, ``triage`` and ``fix``, one round at a time."""
+    """``review``, ``triage`` and ``fix``, one round at a time."""
 
     def test_review_then_triage_then_fix_hands_the_fixer_the_accepted_finding(self):
         self.change()
@@ -360,7 +345,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertEqual((payload["ok"], payload["failed"], payload["partial"]), (0, 3, 0))
 
     def test_the_charge_is_the_panels_time_less_its_sleep(self):
-        """Every seat's run is charged, not the batch's wall clock, and none of its sleep (1.x c6, d6)."""
+        """Every seat's run is charged, not the batch's wall clock, and none of its sleep."""
         self.set_env("DEV_ORCHESTRA2_MOCK_DELAY", "0.2")
         self.set_env("DEV_ORCHESTRA2_MOCK_SUSPENDED", "90")
         self.change()
@@ -379,7 +364,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertEqual(ledger["runtime_suspended_seconds"], 270)
 
     def test_the_report_and_the_event(self):
-        """What a round prints with ``--json`` and records in its event (1.x c8 plain, d6)."""
+        """What a round prints with ``--json`` and records in its event."""
         self.change()
         self.reply("code_reviewer", FINDING)
         self.run_tests()
@@ -406,7 +391,7 @@ class TestTheReviewPipeline(PipelineCase):
             self.assertFalse(os.path.exists(self.workspace().reviewer_report_path(seat)))
 
     def test_a_round_that_never_starts_is_charged_nothing(self):
-        """The fan-out raising: a failed event with no charge, nothing in flight, no report (1.x c5)."""
+        """The fan-out raising: a failed event with no charge, nothing in flight, no report."""
         self.change()
         self.run_tests()
         with mock.patch.object(review_fanout, "run_reviews", side_effect=review.ReviewError("boom")):
@@ -420,7 +405,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertFalse(os.path.isfile(self.workspace().consolidated_json_path))
 
     def test_an_identical_round_is_called_out(self):
-        """The same tree reviewed again finds the same: the note says the last fix changed nothing.
+        """A fix put back by hand, and a round that finds the same: the note says so.
 
         Accepted, not rejected: a rejected finding is no longer part of what
         a round found (``findings_signature``), so the second round would differ.
@@ -428,8 +413,9 @@ class TestTheReviewPipeline(PipelineCase):
         self.change()
         self.round_ok()
         self.triage_all()
-        code, out, err = self.review()
-        self.assertEqual(code, 0, out + err)
+        self.fix(FIXED % 1)
+        self.write("src/app.py", "print('changed')\n")
+        _code, _out, err = self.round_ok()
         self.assertIn("changed nothing", err)
         self.assertEqual(self.events("review")[-1]["identical_rounds"], 2)
 
@@ -437,7 +423,8 @@ class TestTheReviewPipeline(PipelineCase):
         self.settings(whole_change_recheck=recheck)
         self.change()
         self.round_ok("NO_FINDINGS\n")
-        code, out, err = self.review()
+        with mock.patch.object(stage_gate, "review_seats", return_value="of another cast"):
+            code, out, err = self.review()
         self.assertEqual(code, 0, out + err)
         return err, self.events("review")[-1]["identical_rounds"]
 
@@ -451,14 +438,16 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertIn("changed nothing", err)
         self.assertEqual(repeats, 2)
 
-    def test_a_change_already_committed_leaves_nothing_to_review(self):
-        self.write("src/app.py", "print('committed')\n")
-        self.commit_all("the change")
+    def test_a_change_undone_by_a_later_commit_leaves_nothing_to_review(self):
+        before = ws.read_text(os.path.join(self.project, "src", "app.py"))
+        for text in ("print('committed')\n", before):
+            self.write("src/app.py", text)
+            self.commit_all("a step")
         self.implemented()
         self.run_tests()
         code, out, err = self.review()
         self.assertEqual(code, 2, out + err)
-        self.assertIn("empty", (out + err).lower())
+        self.assertIn("there is no change to review", err)
         self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
 
     def test_the_workspace_ignores_itself(self):
@@ -474,9 +463,7 @@ class TestTheReviewPipeline(PipelineCase):
 
 
 class TestTheLastRoundsFix(PipelineCase):
-    """1.x ``TestReviewPipeline``'s final-fix tests and ``TestStatusFinalPassPinning``'s code half.
-
-    The round that reaches the cap still gets its fix and re-test; only the
+    """The round that reaches the cap still gets its fix and re-test; only the
     re-review is refused. ``status --json`` shows where that stands
     (``code_review.final_pass``), the very value ``accept`` is refused or
     allowed by, worked out from the run log the commands wrote.
@@ -504,6 +491,24 @@ class TestTheLastRoundsFix(PipelineCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("re-tested, not re-reviewed", err)
         self.assert_no_interventions()
+
+    def accepted_after_the_fix_of(self, severity: str) -> None:
+        self.change()
+        self.round_ok(FINDING.replace("Severity: high", "Severity: %s" % severity))
+        self.triage_all()
+        self.assertEqual(self.final_pass(), "pending")
+        self.fix(FIXED % 1)
+        self.run_tests()
+        self.assertEqual(self.final_pass(), "done")
+        self.assertIn("accept", [entry["command"] for entry in self.status()["next"]["allowed"]])
+        code, out, err = run_cli("accept", "--note", "Accepted after the final fix.")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_last_round_with_a_medium_finding_is_accepted_after_its_fix(self):
+        self.accepted_after_the_fix_of("medium")
+
+    def test_a_last_round_with_a_low_finding_is_accepted_after_its_fix(self):
+        self.accepted_after_the_fix_of("low")
 
     def test_a_re_test_without_a_fix_is_still_owed_the_fix(self):
         self.last_round()
@@ -556,7 +561,7 @@ class TestTheLastRoundsFix(PipelineCase):
         self.assertEqual(self.final_pass(), "unaccepted")
 
     def test_a_repeated_final_round_still_gets_its_fix(self):
-        """Round 2 finds what round 1 found: the last round, it still gets its fix (1.x c1_force, c7)."""
+        """Round 2 finds what round 1 found: the last round, it still gets its fix."""
         self.settings(code={"max_iterations": 2}, whole_change_recheck=False)
         self.set_env("DEV_ORCHESTRA2_MOCK_DELAY", "0.2")
         self.last_round()
@@ -575,12 +580,12 @@ class TestTheLastRoundsFix(PipelineCase):
 
 
 class TestTheSpareWholeChangeRound(PipelineCase):
-    """1.x ``TestReviewPipeline``'s ``review.whole_change_recheck`` tests, through the commands.
+    """``review.whole_change_recheck``, through the commands.
 
     With the setting on, a fix-only round that leaves nothing above Low earns
     one more round over the whole change past the cap; with it off, or with
     ``review.incremental_rounds`` off (no round is fix-only), it does not.
-    The loop's rule itself is ``review_loop``'s, ported with its tests.
+    The loop's rule itself is tested in ``test_review_loop``.
     """
 
     def two_rounds(self, **review_block: Any) -> None:
@@ -617,7 +622,7 @@ class TestTheSpareWholeChangeRound(PipelineCase):
         self.assertIn("round 3 of 2", self.refused_untouched(3, "review"))
 
     def test_accept_does_not_send_to_a_round_review_would_refuse(self):
-        """F2: a fix-only report at the cap, ``incremental_rounds`` turned off since: no spare round,
+        """A fix-only report at the cap, ``incremental_rounds`` turned off since: no spare round,
         so ``accept`` does not answer "run `review`"."""
         self.two_rounds(whole_change_recheck=True)
         self.settings(code={"max_iterations": 2}, whole_change_recheck=True, incremental_rounds=False)
@@ -651,7 +656,7 @@ class TestTheSpareWholeChangeRound(PipelineCase):
 
 
 class TestDesignFinalPassInStatus(DesignReviewCase):
-    """1.x ``TestStatusFinalPassPinning``'s design half: ``status --json``'s ``design_review.final_pass``.
+    """``status --json``'s ``design_review.final_pass``.
 
     ``pending`` and ``done`` after a revision are ``test_design_review.TestTheFinalRevision``'s.
     """
@@ -691,7 +696,7 @@ class TestDesignFinalPassInStatus(DesignReviewCase):
 
 
 class TestWhatTheCodeSeatsAreRunWith(PipelineCase):
-    """1.x ``TestCodeRoundPinning`` c10, its idle timeout, and the batch deadline (#258)."""
+    """The options of a code round, its idle timeout, and the batch deadline (#258)."""
 
     def captured(self) -> Dict[str, Any]:
         self.change()
@@ -717,27 +722,23 @@ class TestWhatTheCodeSeatsAreRunWith(PipelineCase):
             arguments["max_findings"],
             opt_mod.findings_cap(loaded.review_settings()),
         )
-        self.assertFalse(arguments["over_budget"])
         self.assertEqual(arguments["budget_chars"], review.snapshot_chars(self.workspace()))
         self.assertEqual(arguments["inline_chars"], loaded.context_settings()["inline_chars"])
         self.assertEqual(arguments["surrounding"].mode, "none")
-        self.assertFalse(arguments["refusals"])
         for reviewer in arguments["reviewers"]:
             self.assertEqual(arguments["preamble_for"](reviewer), prompts.preamble("code_reviewer"))
         self.assertEqual(captured["in_flight"]["deadline_seconds"], 77)
 
     def test_the_round_deadline_ignores_the_run_timeouts(self):
         """``run.timeout_seconds`` is a single run's deadline; a review round keeps its own (#258)."""
-        self.settings(
-            timeout_seconds=900, _blocks={"run": {"timeout_seconds": dict.fromkeys(KNOWN_ROLES, 60)}}
-        )
+        self.settings(timeout_seconds=900, _blocks={"run": {"timeout_seconds": dict.fromkeys(RUN_ROLES, 60)}})
         captured = self.captured()
         self.assertEqual(captured["arguments"]["timeout"], 900)
         self.assertEqual(captured["in_flight"]["deadline_seconds"], 900)
 
 
 class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
-    """1.x ``TestDesignRoundPinning`` d9, its idle timeout, d4 and d6's partial and suspended rounds."""
+    """The options of a design round, its idle timeout, and its partial and suspended rounds."""
 
     def captured(self) -> Dict[str, Any]:
         with captured_fan_out(self.workspace()) as captured:
@@ -764,7 +765,6 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
             arguments["max_findings"],
             opt_mod.findings_cap(loaded.review_settings()),
         )
-        self.assertFalse(arguments["over_budget"])
         self.assertIsNone(arguments["surrounding"])
         request = ws.read_text(os.path.join(self.workspace().execution_dir, "request.md"))
         self.assertEqual(arguments["budget_chars"], len(PLAN) + len(request))
@@ -832,9 +832,17 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
         self.assertEqual(
             list(json.loads(out))[:5], ["ok", "failed", "partial", "iteration", "max_iterations"]
         )
+        payload = json.loads(out)
+        self.assertEqual((payload["skipped"], payload["workflow"]), ([], self.workspace().workflow))
         event = self.round_events()[-1]
         for key in ("reviewers", "iteration", "round_id", "findings", "identical_rounds"):
             self.assertIn(key, event)
+
+    def test_the_next_step_shows_the_note_an_accepted_finding_needs(self):
+        self.ready()
+        code, out, err = run_cli("design", "review")
+        self.assertEqual(code, 0, out + err)
+        self.assertRegex(out, r"next: triage --design <ID> --status accepted\|.*\[--note T\]")
 
 
 # --------------------------------------------------------------------------- instructions
@@ -844,11 +852,7 @@ INSTRUCTIONS_HEADING = "## Project instructions"
 
 
 class TestCodeReviewerInstructions(PipelineCase):
-    """1.x ``test_review_instructions.ReviewRunTest``: what each code seat is launched with.
-
-    A cast seat carries no instructions of its own, so the seat-own cases of
-    1.x are not here; the panel-wide ``instructions.reviewers`` is.
-    """
+    """What each code seat is launched with: the panel-wide ``instructions.reviewers``."""
 
     MARKER = "Look hard at the migration ordering."
 
@@ -896,7 +900,7 @@ class TestCodeReviewerInstructions(PipelineCase):
 
 
 class TestDesignReviewerInstructions(DesignReviewCase):
-    """1.x ``test_review_instructions.DesignRunTest``: the design seats' text, never the code seats'."""
+    """The design seats' text, never the code seats'."""
 
     def prompts_of(self, **instructions_block: Any) -> "tuple[List[str], str]":
         self.configure(instructions=instructions_block)
@@ -942,7 +946,7 @@ class TestDesignReviewerInstructions(DesignReviewCase):
 
 
 class TestPreExistingThroughTheCommands(PipelineCase):
-    """1.x ``test_review_pre_existing.TestCli`` and ``TestConsolidateCli``, through ``review``, ``triage``."""
+    """Pre-existing notes, through ``review`` and ``triage``."""
 
     def test_a_round_sets_the_mild_pre_existing_notes_apart(self):
         """Apart from the findings, refused in triage, and left as they were when the findings are triaged."""
@@ -986,7 +990,7 @@ class TestPreExistingThroughTheCommands(PipelineCase):
 
 
 class TestTriageUnderTheReportsLock(PipelineCase):
-    """1.x ``test_concurrency.TestConcurrentTriage``: triages run side by side all land (#262).
+    """Triages run side by side all land (#262).
 
     The commands run through ``commands.main`` in threads of this process,
     under one redirect of the console, so each thread's output is kept and
@@ -1073,6 +1077,8 @@ class TestTriageUnderTheReportsLock(PipelineCase):
         self.round_ok(FINDING + OTHER_FINDING)
         self.triage_all("rejected")
         second = self.finding_ids()[1]
+        self.change(text="print('once more')\n")
+        self.run_tests()
         real_build = review.build_consolidation
         built = threading.Event()
         triage_started = threading.Event()

@@ -1,9 +1,8 @@
 """A work unit's run, from its claim to its clean: the state each step leaves in ``units.json``.
 
-The library side of ``run implementer --unit``, ``jobs cancel`` and the
-``units`` commands. It returns facts and raises refusals; the CLI prints them,
-as ``jobs.cancel`` and ``jobs cancel`` share the work. A refusal's reason is a
-sentence all the same: the CLI writes it into the job record too.
+The library side of ``implement`` and its units. It returns facts and raises
+refusals; the CLI prints them. A refusal's reason is a sentence all the same:
+the CLI writes it into the job record too.
 
 ``ws.write_tree`` and ``worktrees_mod.create`` are called through their
 modules, never imported by name, so a test can stand in for either.
@@ -20,19 +19,9 @@ from . import units as units_mod
 from . import workspace as ws
 from . import worktrees as worktrees_mod
 
-#: What ``clean`` did with a unit: left a running unit's worktree, removed
-#: a worktree, or could not remove one.
-STILL_RUNNING = "running"
-REMOVED = "removed"
-NOT_REMOVED = "not_removed"
-
 
 class Refused(ValueError):
     """A unit that may not start; the message is what follows ``--unit NAME: ``."""
-
-
-class NoSuchUnit(ValueError):
-    """A unit ``clean`` was named that has no record; the message says so."""
 
 
 class Claimed(NamedTuple):
@@ -54,26 +43,11 @@ class Claimed(NamedTuple):
 #: The key of a unit's record that says which answers it carried out (``questions.decisions_digest``).
 DECISIONS = "decisions_sha256"
 
+#: The key of an in-place unit's record that keeps what cleared stops showed of its earlier runs' edits.
+SEEN = "check_seen"
+
 #: The key of a unit's record that keeps :func:`review_files` of its merged runs under other answers.
 EARLIER = "earlier"
-
-
-class Cancelled(NamedTuple):
-    """What ``cancel`` left behind."""
-
-    #: The unit's worktree could not be removed; ``units clean`` tries again.
-    worktree_kept: bool
-    #: The files a unit that ran in place changed in the working tree.
-    left_in_tree: List[str]
-
-
-class Cleaned(NamedTuple):
-    """What ``clean`` did with one unit's worktree."""
-
-    name: str
-    #: ``STILL_RUNNING``, ``REMOVED`` or ``NOT_REMOVED``.
-    action: str
-    worktree: str
 
 
 # --------------------------------------------------------------------------- liveness
@@ -82,15 +56,16 @@ class Cleaned(NamedTuple):
 def may_still_run(workspace: ws.Workspace, record: Dict[str, Any]) -> bool:
     """Whether a running unit's run may still be going; False for a unit not running.
 
-    By its job's worker when a detached run named one whose record is there;
-    otherwise by the record itself, as ``jobs.may_still_run`` reads one: the
-    pid of the process that claimed it, or for a record with none, its start.
+    By its job's worker, which outlives a coordinator that was killed, and by
+    the record itself, as ``jobs.may_still_run`` reads one: the pid of the
+    process that claimed it, which finishes the unit once the worker ended, or
+    for a record with neither, its start.
     """
     if record.get("status") != units_mod.RUNNING:
         return False
     if record.get("job"):
         job = jobs_mod.read_job(workspace, str(record["job"]))
-        if job is not None:
+        if job is not None and (jobs_mod.may_still_run(job) or not record.get("pid")):
             return jobs_mod.may_still_run(job)
     return jobs_mod.may_still_run(record)
 
@@ -146,9 +121,9 @@ def refusal(
     if status == units_mod.MERGED:
         return "it is already merged"
     if status == units_mod.CONFLICTED:
-        return "it has conflicts to resolve: resolve them, then run units merge %s --resolved" % unit.name
+        return "it has conflicts to resolve: resolve them, then run: implement --continue"
     if status == units_mod.SUCCEEDED:
-        return "its result is not merged yet: run units merge %s first" % unit.name
+        return "its result is not merged yet: run implement without --unit, which merges it first"
     waiting = [dep for dep in unit.depends_on if units_mod.status_of(entries, dep) != units_mod.MERGED]
     if waiting:
         return "it depends on %s, not merged yet" % ", ".join(
@@ -167,6 +142,76 @@ def refusal(
     return ""
 
 
+def _remove_left_worktrees(workspace: ws.Workspace, name: str, plan_sha256: str) -> None:
+    """Remove the worktrees of ended runs that ``claim`` would refuse over: ``name``'s, or an earlier plan's.
+
+    A cancelled, stopped or late run leaves its worktree, and so does one whose
+    report had no ``## Conflicts``. Running the unit again is what lets it go.
+    One that cannot be removed keeps its record, and ``claim`` refuses.
+    """
+    state = units_mod.load_state(workspace)
+    same_plan = state.get("plan_sha256") == plan_sha256
+    for each, record in sorted(state["units"].items()):
+        if not isinstance(record, dict) or not record.get("worktree"):
+            continue
+        if record.get("status") == units_mod.RUNNING or (same_plan and each != name):
+            continue
+        if worktrees_mod.remove(workspace.root, record, each):
+            with units_mod.locked(workspace):
+                state = units_mod.load_state(workspace)
+                current = state["units"].get(each)
+                # Another run may have claimed the unit meanwhile: that worktree is its own.
+                if isinstance(current, dict) and current.get("worktree") == record["worktree"]:
+                    current["worktree"] = None
+                    units_mod.save_state(workspace, state)
+
+
+def _refuse_held(state: Dict[str, Any]) -> None:
+    """``Refused`` while ``state``, an earlier plan's, still has a running unit or a worktree."""
+    held = sorted(
+        other
+        for other, entry in state["units"].items()
+        if isinstance(entry, dict) and (entry.get("worktree") or entry.get("status") == units_mod.RUNNING)
+    )
+    if held:
+        raise Refused(
+            "units of an earlier plan are still running, or their worktrees could not be "
+            "removed (%s): cancel their jobs with `jobs cancel`, or delete the worktrees" % ", ".join(held)
+        )
+
+
+def _in_place_start(workspace: ws.Workspace, previous: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The record fields of a unit run in the user's tree, whose record before this run was ``previous``."""
+    # An earlier in-place run that was cancelled or failed left its edits in
+    # the tree: keep its base, so this run's diff covers both.
+    earlier = previous or {}
+    kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
+    base_tree = earlier.get("base_tree") if kept else None
+    check_tree = ""
+    seen = [str(line) for line in earlier.get(SEEN) or []] if kept else []
+    cleared = _stop_cleared_since(workspace, earlier) if base_tree else []
+    if not base_tree:
+        base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None
+    elif earlier.get("result_tree") or cleared:
+        # Its edits were checked, or shown to the human as a stop: what was changed
+        # since is not this run's, so this run is checked from the tree it starts in.
+        check_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace))
+    else:
+        check_tree = str(earlier.get("check_tree") or "")
+    if cleared and not earlier.get("result_tree"):
+        # A stop names its first kind only: what it did not show is still to be checked.
+        seen = list(dict.fromkeys([*seen, *cleared]))
+    return {
+        "base_tree": base_tree,
+        "base_commit": None,
+        "worktree": None,
+        "links": [],
+        "checks_skipped": False,
+        **({"check_tree": check_tree} if check_tree else {}),
+        **({SEEN: seen} if check_tree and seen else {}),
+    }
+
+
 def claim(
     workspace: ws.Workspace,
     found: Sequence[units_mod.Unit],
@@ -179,30 +224,27 @@ def claim(
 ) -> Claimed:
     """Claim ``unit`` and make its worktree, given ``copies`` and ``checked_copies`` (``worktrees.create``).
 
-    Raises ``Refused`` when it may not start. The checks and the claim are
-    made under the units lock, so two units starting together cannot both
-    pass the parallelism cap. Runs that are gone are recorded failed first
-    (``reconcile``), so the checks see what ``units status`` shows. The git
-    work is done after the lock is let go, with the unit already recorded as
-    running. ``decisions`` is the digest of the answers it carries out
+    Raises ``Refused`` when it may not start. The checks and the claim are made
+    under the units lock, so two units starting together cannot both pass the
+    parallelism cap. Runs that are gone are recorded failed first
+    (``reconcile``), so the checks see them as such. The git work is done after
+    the lock is let go, with the unit already recorded as running.
+    ``decisions`` is the digest of the answers it carries out
     (:func:`forget_other_answers` reads it).
     """
     name = unit.name
     reconcile(workspace)
+    # Before an earlier run's worktree goes: a refused unit keeps it.
+    reason = refusal(
+        found, units_mod.records(units_mod.load_state(workspace), plan_sha256), unit, max_parallel
+    )
+    if reason:
+        raise Refused("refused -- %s" % reason)
+    _remove_left_worktrees(workspace, name, plan_sha256)
     with units_mod.locked(workspace):
         state = units_mod.load_state(workspace)
         if state.get("plan_sha256") != plan_sha256:
-            held = sorted(
-                other
-                for other, entry in state["units"].items()
-                if isinstance(entry, dict)
-                and (entry.get("worktree") or entry.get("status") == units_mod.RUNNING)
-            )
-            if held:
-                raise Refused(
-                    "units of an earlier plan are running or hold a worktree (%s); "
-                    "cancel their jobs or run units clean first" % ", ".join(held)
-                )
+            _refuse_held(state)
             state = {"plan_sha256": plan_sha256, "units": {}}
         entries = {key: value for key, value in state["units"].items() if isinstance(value, dict)}
         reason = refusal(found, entries, unit, max_parallel)
@@ -213,12 +255,11 @@ def claim(
         if previous is not None and previous.get("worktree"):
             # Claimed again, the record would no longer name it, and nothing would remove it.
             raise Refused(
-                "refused -- an earlier run's worktree is still there (%s); "
-                "run units clean %s first" % (previous["worktree"], name)
+                "refused -- an earlier run's worktree could not be removed (%s): delete it first"
+                % previous["worktree"]
             )
-        # This process, until a detached run names its job: a foreground run
-        # killed before its `finally` leaves no job, and `units clean` finds
-        # it gone by the pid.
+        # This process, until its coordinator names the worker's job
+        # (:func:`name_jobs`): one killed before that is found gone by the pid.
         state["units"][name] = {
             "status": units_mod.RUNNING,
             "in_place": in_place,
@@ -232,20 +273,7 @@ def claim(
             state["units"][name][EARLIER] = previous[EARLIER]
         units_mod.save_state(workspace, state)
     if in_place:
-        # An earlier in-place run that was cancelled or failed left its edits in
-        # the tree: keep its base, so this run's diff covers both.
-        earlier = previous if isinstance(previous, dict) else {}
-        kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
-        base_tree = earlier.get("base_tree") if kept else None
-        if not base_tree:
-            base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None
-        fields: Dict[str, Any] = {
-            "base_tree": base_tree,
-            "base_commit": None,
-            "worktree": None,
-            "links": [],
-            "checks_skipped": False,
-        }
+        fields = _in_place_start(workspace, previous)
     else:
         try:
             fields = worktrees_mod.create(workspace, name, copies, checked_copies)
@@ -261,6 +289,43 @@ def claim(
         bool(fields["checks_skipped"]),
         tuple(fields.get("copies_skipped") or ()),
     )
+
+
+def name_jobs(workspace: ws.Workspace, job_ids: Mapping[str, str]) -> None:
+    """Record the job each claimed unit's worker is to run as, before any starts: each digests the file."""
+    with units_mod.locked(workspace):
+        state = units_mod.load_state(workspace)
+        for name, job in job_ids.items():
+            state["units"][name]["job"] = job
+        units_mod.save_state(workspace, state)
+
+
+#: The stops that show the human the paths a run changed in its tree.
+_TREE_STOPS = ("git-dir", "outside-repo", "protected", "symlink", "outside-plan")
+
+
+def _stop_cleared_since(workspace: ws.Workspace, record: Dict[str, Any]) -> List[str]:
+    """What the stops on the paths of this workflow's tree showed the human, of those recorded since
+    ``record``'s run started and lifted by ``stop clear``; [] for none."""
+    shown: List[str] = []
+    started = str(record.get("started_at") or "")
+    for event in workspace.read_state().get("events") or []:
+        if not isinstance(event, dict) or event.get("stage") != "stop_clear":
+            continue
+        cleared = event.get("cleared")
+        if not started or not isinstance(cleared, dict):
+            continue
+        later = cleared.get("later")
+        for stop in [cleared, *(later if isinstance(later, list) else [])]:
+            if (
+                isinstance(stop, dict)
+                and stop.get("kind") in _TREE_STOPS
+                and isinstance(stop.get("detail"), list)
+                and stop.get("workflow", workspace.workflow) == workspace.workflow
+                and str(stop.get("at") or "") >= started
+            ):
+                shown += [str(line) for line in stop["detail"]]
+    return shown
 
 
 def forget_other_answers(workspace: ws.Workspace, plan_sha256: str, decisions: Optional[str]) -> List[str]:
@@ -344,7 +409,7 @@ def finish(workspace: ws.Workspace, name: str, ok: bool, result_tree: str) -> st
         return ""
     in_place = bool(record.get("in_place"))
     worktree = None if in_place else record.get("worktree")
-    links = [str(link) for link in (record.get("links") or [])]
+    links = worktrees_mod.links_of(record)
     fields: Dict[str, Any] = {"result_tree": result_tree, "finished_at": ws.utcnow()}
     if record.get("error"):
         fields["error"] = None  # an earlier run's
@@ -370,7 +435,7 @@ def finish(workspace: ws.Workspace, name: str, ok: bool, result_tree: str) -> st
 
 
 def _outside_files(workspace: ws.Workspace, name: str, base: str, result: str, links: List[str]) -> List[str]:
-    """The files unit ``name`` changed outside its ``files``, as ``units merge`` records them."""
+    """The files unit ``name`` changed outside its ``files``, as its merge records them."""
     try:
         found = units_mod.parse(ws.read_text(workspace.plan_path))
         changed = units_merge.changed_paths(
@@ -380,77 +445,3 @@ def _outside_files(workspace: ws.Workspace, name: str, base: str, result: str, l
         return []
     unit = next((entry for entry in found if entry.name == name), None)
     return units_merge.outside_files(unit.files, changed) if unit else []
-
-
-def cancel(workspace: ws.Workspace, name: str, job_id: Optional[str]) -> Cancelled:
-    """Remove unit ``name``'s worktree, its job ``job_id`` cancelled; a running unit is ``cancelled``.
-
-    Only the unit this job ran: a record that has since gone to another job is
-    left alone. A failed one keeps its status, which says why it ended.
-    """
-    record = units_mod.load_state(workspace)["units"].get(name)
-    if not isinstance(record, dict) or record.get("job") not in (None, job_id):
-        return Cancelled(False, [])
-    if record.get("status") not in (units_mod.RUNNING, units_mod.FAILED):
-        return Cancelled(False, [])
-    fields: Dict[str, Any] = {}
-    if record.get("status") == units_mod.RUNNING:
-        fields.update(status=units_mod.CANCELLED, finished_at=ws.utcnow())
-    worktree_kept = False
-    if record.get("worktree"):
-        gone = worktrees_mod.remove(workspace.root, record, name)
-        fields["worktree"] = None if gone else record["worktree"]
-        worktree_kept = not gone
-    left_in_tree: List[str] = []
-    if record.get("in_place") and record.get("base_tree"):
-        left_in_tree = _changed_in_place(workspace, str(record["base_tree"]))
-    units_mod.update(workspace, name, fields)
-    return Cancelled(worktree_kept, left_in_tree)
-
-
-def _changed_in_place(workspace: ws.Workspace, base_tree: str) -> List[str]:
-    """The files changed in the working tree since ``base_tree``; [] when git cannot say."""
-    excludes = worktrees_mod.excludes(workspace)
-    now = ws.write_tree(workspace.root, excludes)
-    if not now:
-        return []
-    try:
-        return units_merge.changed_paths(workspace.root, base_tree, now, excludes)
-    except units_merge.MergeError:
-        return []
-
-
-def clean(workspace: ws.Workspace, name: Optional[str] = None) -> List[Cleaned]:
-    """Remove the worktrees units left behind: every unit's, or ``name``'s; what was done with each.
-
-    A unit still running keeps its worktree. One whose worker is gone without
-    finishing it is recorded as failed, so it can be run again. Each record is
-    read again when its turn comes: removing a worktree before it can take
-    seconds, and a unit can finish meanwhile. Raises ``NoSuchUnit`` for a
-    ``name`` with no record.
-    """
-    state = units_mod.load_state(workspace)
-    entries = {key: entry for key, entry in state["units"].items() if isinstance(entry, dict)}
-    if name and name not in entries:
-        raise NoSuchUnit("no unit named %s has a record" % name)
-    names = [name] if name else sorted(entries)
-    done: List[Cleaned] = []
-    for each in names:
-        record = units_mod.load_state(workspace)["units"].get(each)
-        if not isinstance(record, dict):
-            continue
-        if record.get("status") == units_mod.RUNNING:
-            if may_still_run(workspace, record):
-                if record.get("worktree"):
-                    done.append(Cleaned(each, STILL_RUNNING, str(record["worktree"])))
-                continue
-            if not _fail_gone_run(workspace, each, record):
-                continue
-        if not record.get("worktree"):
-            continue
-        if worktrees_mod.remove(workspace.root, record, each):
-            units_mod.update(workspace, each, {"worktree": None})
-            done.append(Cleaned(each, REMOVED, str(record["worktree"])))
-        else:
-            done.append(Cleaned(each, NOT_REMOVED, str(record["worktree"])))
-    return done

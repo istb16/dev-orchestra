@@ -1,21 +1,12 @@
-"""Where a workflow's review rounds stand: the final-pass rules 2.0's stages read.
+"""Where a workflow's review rounds stand: the final-pass rules the stages read.
 
-1.x kept these in ``round_progress`` beside the panel planning that decided
-which reviewers a round ran. 2.0's rounds run exactly the seats of
-``cast.json``, so the planning half is gone (T6 replaces it), while the rules
-for the one revision or fix the round that reached the iteration limit is
-still owed are unchanged: ``stage_gate`` reads them to allow or refuse
+A round runs exactly the seats of ``cast.json``; what is decided here is where
+the one revision or fix stands that the round which reached the iteration
+limit is still owed. ``stage_gate`` reads these rules to allow or refuse
 ``design approve`` and ``accept``, and ``status`` shows them, so the two
-cannot disagree.
-
-The functions are copied from 1.6.0's ``round_progress`` with their bodies
-byte-identical, but for ``capped_revision_from`` and
-``fixed_since_last_round``, which 2.0 adds beside them, and the
-``rewriting`` argument of ``design_final_pass_from``, which only ``design
-approve`` passes. The design half came with T2 PR 1; the code
-half -- ``code_loop_decision``, ``recheck_next``, ``code_round_cap``,
-``_code_final_pass`` and ``code_final_pass_from`` -- with PR 2, which
-``review``, ``fix`` and ``accept`` read.
+cannot disagree. ``review``, ``fix`` and ``accept`` read the code half
+(``code_loop_decision``, ``recheck_next``, ``_code_final_pass``,
+``code_final_pass_from``).
 """
 
 from __future__ import annotations
@@ -58,11 +49,11 @@ def _ran_since_last_round(
     """Whether ``run_stage`` answered after the last round that reviewed something.
 
     The first value: an ``ok`` run of ``run_stage`` with a usable result since
-    that round, and one ``counts`` accepts when it is given. An event without
-    ``answered`` predates the key and counts; an ``ok`` over silence saved
-    nothing and does not. The second: whether any ``then_stages`` event,
-    whatever its status, follows that run. Rounds that reviewed nothing --
-    refusals, abandoned entries -- are not the round.
+    that round, and one ``counts`` accepts when it is given. An ``ok`` over
+    silence (``answered`` not true) saved nothing and does not count. The
+    second: whether any ``then_stages`` event, whatever its status, follows
+    that run. Rounds that reviewed nothing -- refusals, abandoned entries --
+    are not the round.
     """
     ran = False
     then = False
@@ -75,7 +66,7 @@ def _ran_since_last_round(
         if (
             stage == run_stage
             and event.get("status") == "ok"
-            and event.get("answered", True) is not False
+            and event.get("answered") is True
             and (counts is None or counts(event))
         ):
             ran = True
@@ -86,13 +77,17 @@ def _ran_since_last_round(
 
 
 def approved_as_recorded(info: Dict[str, Any]) -> bool:
-    """Whether the recorded approval covers this plan and this design round.
+    """Whether the recorded approval covers this plan, this design round and the answers as they are.
 
     Read from the record rather than from ``state``: with
     approval not required the state is ``not-required`` whatever was
     recorded, and a plan the user did approve is still one they approved.
     """
-    return info.get("matches_current_plan") is True and info.get("reviewed_since_approval") is False
+    return (
+        info.get("matches_current_plan") is True
+        and info.get("reviewed_since_approval") is False
+        and info.get("stale_reason") != approval_mod.DECISIONS_CHANGED
+    )
 
 
 def _design_final_pass(
@@ -111,11 +106,10 @@ def _design_final_pass(
 
     The limit counts reviews, not revisions: the last round's findings are
     folded in once more, and only the re-review of that revision is refused.
-    ``status`` and ``review status --design`` both read this, so they cannot
-    disagree about it. With none of the findings accepted there is nothing to
+    ``status`` and ``stage_gate`` both read this, so they cannot disagree
+    about it. With none of the findings accepted there is nothing to
     fold in, and the spent budget is the stop it always was (``unaccepted``).
     """
-    plan_changed = None
     if not blocking or iteration < max_iterations:
         state = None
     elif approved:
@@ -125,14 +119,13 @@ def _design_final_pass(
         state = "implemented"
     elif of_current_plan is False or ran_since or of_current_plan is None:
         state = "done"
-        plan_changed = True if of_current_plan is False else (None if of_current_plan is None else False)
     elif not accepted:
         state = "unaccepted"
     elif architect_left == 0:
         state = "blocked"
     else:
         state = "pending"
-    return {"state": state, "pending": state == "pending", "plan_changed": plan_changed}
+    return {"state": state, "pending": state == "pending"}
 
 
 def capped_revision_from(
@@ -148,8 +141,7 @@ def capped_revision_from(
 ) -> Optional[Dict[str, Any]]:
     """The ``done`` final pass of a revision after the last permitted round; None when it is not one.
 
-    Added in 2.0 beside the 1.x rules above, which it does not change: they
-    give a round without blocking findings no final pass at all, so a
+    The rules above give a round without blocking findings no final pass at all, so a
     revision answering only the accepted lower findings of the last round
     could be neither reviewed (the cap) nor approved. Here the plan is that
     one revision when the round reached the limit, the plan is not the one it
@@ -166,8 +158,7 @@ def capped_revision_from(
     ran_since = _ran_since_last_round(events, "design_review", "architect", counts=wrote_plan)[0]
     if not (of_current_plan is False or ran_since or of_current_plan is None):
         return None
-    plan_changed = True if of_current_plan is False else (None if of_current_plan is None else False)
-    return {"state": "done", "pending": False, "plan_changed": plan_changed}
+    return {"state": "done", "pending": False}
 
 
 def design_final_pass_from(
@@ -186,9 +177,7 @@ def design_final_pass_from(
 ) -> Dict[str, Any]:
     """``_design_final_pass`` from the run log and the approval record.
 
-    ``events`` and ``architect_left`` are the caller's: ``status`` reads them
-    after clearing stalls and from its budget summary, ``review status`` from
-    the run log as it is and from the ledger. ``wrote_plan`` says which
+    ``events`` and ``architect_left`` are the caller's. ``wrote_plan`` says which
     architect runs revised the plan. ``rewriting`` (2.0's ``design
     approve``, which writes the approval again) skips only the ``approved``
     exit: the approval it is rewriting is no reason to refuse it.
@@ -208,16 +197,14 @@ def design_final_pass_from(
 
 def code_loop_decision(
     loaded: config_mod.LoadedConfig,
-    meta: Any,
     data: Dict[str, Any],
     iteration: int,
     max_iterations: int,
 ) -> review_loop.LoopDecision:
-    """``review_loop.decide`` on the code review's report ``data`` and the snapshot ``meta`` on disk."""
+    """``review_loop.decide`` on the code review's report ``data``."""
     return review_loop.decide(
         loaded.whole_change_recheck(),
         data,
-        meta if isinstance(meta, dict) else {},
         loaded.blocking_severities(),
         iteration,
         max_iterations,
@@ -253,19 +240,7 @@ def recheck_next(
     if not review_mod.same_base(workspace.root, meta, base):
         return False
     iteration = int(data.get("iteration", 0) or 0)
-    return code_loop_decision(loaded, meta, data, iteration, loaded.code_max_iterations()).recheck_next
-
-
-def code_round_cap(loaded: config_mod.LoadedConfig, meta: Any) -> int:
-    """``review_loop.round_cap`` for the snapshot ``meta``: the highest round it may run.
-
-    ``review run`` passes the snapshot on disk, the round about to run;
-    ``status`` passes the report's ``snapshot``, the round it reports, so
-    retaking a snapshot does not change the cap of a round already reviewed.
-    """
-    return review_loop.round_cap(
-        loaded.whole_change_recheck(), meta if isinstance(meta, dict) else {}, loaded.code_max_iterations()
-    )
+    return code_loop_decision(loaded, data, iteration, loaded.code_max_iterations()).recheck_next
 
 
 def _code_final_pass(
@@ -284,9 +259,11 @@ def _code_final_pass(
     Only accepted findings are fixed, so with none accepted the spent budget
     stops as it always did (``unaccepted``). A review that finished on a
     clean whole-change round owes the same fix and re-test to the accepted
-    findings it left -- Lows -- and nothing when it left none.
+    findings it left -- Lows -- and nothing when it left none. So does the
+    last round that left accepted findings and no blocking one: no review
+    could follow their fix, and ``accept`` would refuse the unreviewed tree.
     """
-    owed = accepted if finish else bool(wanted) and not budget_left
+    owed = accepted if finish else (bool(wanted) or accepted) and not budget_left
     if not owed:
         state = None
     elif fixed_since:
@@ -303,9 +280,9 @@ def _code_final_pass(
 def fixed_since_last_round(events: List[Dict[str, Any]]) -> bool:
     """Whether a fixer run answered after the last code round that reviewed something.
 
-    2.0's, beside the copied rules: what ``fix`` and ``accept`` ask to tell
-    an accepted finding still open from one already fixed. The same reading
-    of the run log as :func:`code_final_pass_from`'s ``fixed_since``.
+    What ``fix`` and ``accept`` ask to tell an accepted finding still open
+    from one already fixed. The same reading of the run log as
+    :func:`code_final_pass_from`'s ``fixed_since``.
     """
     return _ran_since_last_round(events, "review", "review_fixer")[0]
 

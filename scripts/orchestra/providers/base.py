@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import functools
-import inspect
 import json
 import math
 import os
@@ -20,7 +19,7 @@ import sys
 import tempfile
 from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
-from .. import activity, clocks, execution, execution_launch, push_guard, roles, verified
+from .. import activity, clocks, execution, execution_launch, git_pointers, push_guard, roles, verified
 from ..roles import MODE_IMPLEMENT, MODE_PLAN, MODE_REVIEW, READ_ONLY_MODES
 from ..workspace import redact
 
@@ -30,15 +29,6 @@ MODES = (MODE_PLAN, MODE_IMPLEMENT, MODE_REVIEW)
 
 #: The effort levels every model of both Codex and Claude takes (``Provider.efforts``).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-
-#: What ``Provider.read_only_enforcement`` may report. ``verified``: the CLI
-#: itself stops writes and external side effects. ``partial``: it stops
-#: filesystem writes, and external side effects were not examined.
-#: ``unenforced``: the CLI was measured to have no read-only mode, and a run
-#: goes ahead with a warning. ``unsupported``: the CLI does not advertise what
-#: enforcement needs. ``unverified``: that could not be checked.
-#: ``unspecified``: the adapter says nothing.
-ENFORCEMENT_STATUSES = ("verified", "partial", "unenforced", "unsupported", "unverified", "unspecified")
 
 #: The statuses under which a provider is held to reading: what a worker
 #: requires before it runs a reading mode, and what a user adapter's static
@@ -65,8 +55,8 @@ TOOL_ACTIVITY_OUTPUT = "calls and output"
 _RAW_ARGUMENT_NAME_LIMIT = 40
 
 
-#: Discovery results are stable for the lifetime of a process, and both the
-#: doctor and the wizard ask for them repeatedly. Keyed by (adapter, executable).
+#: Discovery results are stable for the lifetime of a process, and they
+#: are asked for repeatedly. Keyed by (adapter, executable).
 _DISCOVERY_CACHE: Dict[tuple, Any] = {}
 
 
@@ -106,9 +96,13 @@ SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 
 
 def json_lines(text: str) -> List[Dict[str, Any]]:
-    """Every JSON object on its own line, skipping anything unparseable."""
+    """Every JSON object on its own line, skipping anything unparseable.
+
+    Split at ``\\n`` alone: ``splitlines`` also breaks at U+2028 and its like,
+    which a JSON string may hold as they are.
+    """
     events: List[Dict[str, Any]] = []
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):
         line = line.strip()
         if not line.startswith("{"):
             continue
@@ -426,8 +420,6 @@ class RunResult:
         invoked: bool = True,
         session_id: Optional[str] = None,
         context_tokens: Optional[int] = None,
-        session_init: Optional[Dict[str, Any]] = None,
-        resume_rejected: bool = False,
         warnings: Optional[Sequence[str]] = None,
         suspended: float = 0.0,
         partial_output: str = "",
@@ -439,8 +431,8 @@ class RunResult:
         self.exit_code = exit_code
         self.stdout = redact(stdout)
         #: Text a failed run produced that is not its answer, which an adapter
-        #: keeps out of ``stdout``: only ``run --output``'s ``.rejected`` file
-        #: receives it, never the print, the job or a review report.
+        #: keeps out of ``stdout``. Only :meth:`Provider.classify_auth` reads
+        #: it: it is never printed, recorded or taken for a report.
         self.partial_output = redact(partial_output)
         self.stderr = redact(stderr)
         self.command = list(command)
@@ -466,23 +458,16 @@ class RunResult:
         #: it as one that failed to report would make the token account
         #: declare itself incomplete over a run that had nothing to report.
         self.invoked = invoked
-        #: The session the run ended in, as the CLI reported it -- after a
-        #: fork, not the session it continued.
+        #: The session the run ended in, as the CLI reported it.
         self.session_id = session_id
         #: The context the model last saw, in tokens, if the CLI said.
         self.context_tokens = context_tokens
-        #: What the CLI reported when the session started: the facts a check
-        #: of a resumed session's restrictions has to rest on.
-        self.session_init = session_init
-        #: True only when the CLI positively said the session asked for does
-        #: not exist; any other failure is an ordinary one.
-        self.resume_rejected = resume_rejected
         #: What the adapter wants said about this run whatever its outcome --
         #: stderr alone is dropped on success.
         self.warnings = [redact(str(warning)) for warning in warnings or ()]
         #: ``execution``'s survivors, carried over (``ExecOutcome.lingering``
         #: and ``left_behind``): something the run started outlived it. 2.0's
-        #: guarded run stops on either (T2 plan, 4a); each is also a warning.
+        #: guarded run stops on either; each is also a warning.
         self.lingering = lingering
         self.left_behind = left_behind
         if lingering:
@@ -507,8 +492,6 @@ class RunResult:
             "usage": self.usage.to_dict(),
             "session_id": self.session_id,
             "context_tokens": self.context_tokens,
-            "session_init": self.session_init,
-            "resume_rejected": self.resume_rejected,
             "warnings": list(self.warnings),
         }
 
@@ -526,7 +509,6 @@ class Launch(NamedTuple):
     env: Optional[Dict[str, str]]
     options: Optional[Dict[str, Any]]
     idle_timeout: Optional[float]
-    resume_session: Optional[str]
     command_kwargs: Optional[Dict[str, Any]]
     #: The adapter's own arguments, after the caller's; never gated.
     own_args: Tuple[str, ...] = ()
@@ -537,7 +519,7 @@ class Launch(NamedTuple):
 
 #: What :meth:`Provider.run` gated before ``around_launch`` saw the run.
 #: ``options`` carries ``args``, which the gate checked too.
-_GATED_FIELDS = ("mode", "resume_session", "extra_args", "options", "role")
+_GATED_FIELDS = ("mode", "extra_args", "options", "role")
 
 #: The role an implement run with no role is gated as.
 DEFAULT_WRITING_ROLE = "implementer"
@@ -548,7 +530,7 @@ AUTH_REJECTED = "rejected"
 AUTH_MISSING = "missing"
 AUTH_ERROR = "error"
 
-#: The failure classes of a run (T4 plan, 2.3): :meth:`Provider.classify_failure`
+#: The failure classes of a run: :meth:`Provider.classify_failure`
 #: gives every one but ``unparsed``, which only the reader of a reply can tell.
 FAILURE_MISSING = "missing"
 FAILURE_AUTH = "auth"
@@ -557,15 +539,6 @@ FAILURE_TIMEOUT = "timeout"
 FAILURE_STALL = "stall"
 FAILURE_UNPARSED = "unparsed"
 FAILURE_CRASH = "crash"
-FAILURE_CLASSES = (
-    FAILURE_MISSING,
-    FAILURE_AUTH,
-    FAILURE_QUOTA,
-    FAILURE_TIMEOUT,
-    FAILURE_STALL,
-    FAILURE_UNPARSED,
-    FAILURE_CRASH,
-)
 
 #: The exit a run gives when its CLI is not there (:meth:`Provider._preflight`).
 MISSING_EXIT = 127
@@ -578,51 +551,17 @@ class AuthProbe(NamedTuple):
     detail: str
 
 
-def _accepts(method: Callable[..., Any], name: str) -> bool:
-    """Whether ``method`` takes the keyword ``name`` (or any keyword)."""
-    try:
-        parameters = inspect.signature(method).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        or (parameter.name == name and parameter.kind is not inspect.Parameter.POSITIONAL_ONLY)
-        for parameter in parameters
-    )
-
-
-def _git_marker(cwd: str) -> Optional[str]:
-    """The directory holding the ``.git`` of the work tree ``cwd`` is in, or
-    None. Read from the filesystem: a run is gated before any git call."""
-    return push_guard.work_tree_top(cwd)
-
-
 def linked_worktree(cwd: str) -> bool:
-    """Whether ``cwd`` is inside a linked worktree (``git worktree add``):
-    its ``.git`` is a file naming a git dir with a ``commondir``. A
-    submodule's ``.git`` file names one without, and a main worktree has a
-    ``.git`` directory."""
-    top = _git_marker(cwd)
-    if top is None:
-        return False
-    marker = os.path.join(top, ".git")
-    if not os.path.isfile(marker):
-        return False
-    try:
-        with open(marker, "r", encoding="utf-8", errors="replace") as handle:
-            first = handle.readline().strip()
-    except OSError:
-        return False
-    if not first.startswith("gitdir:"):
-        return False
-    git_dir = os.path.normpath(os.path.join(top, first[len("gitdir:") :].strip()))
-    return os.path.isfile(os.path.join(git_dir, "commondir"))
+    """Whether ``cwd`` is inside a linked worktree (``git worktree add``).
+    Read from the filesystem: a run is gated before any git call."""
+    top = push_guard.work_tree_top(cwd)
+    return top is not None and git_pointers.is_linked(top)
 
 
 def writable_roots(cwd: str) -> List[str]:
     """What a writing role may write: ``cwd`` and the top of its work tree."""
     found = [os.path.abspath(cwd)]
-    top = _git_marker(cwd)
+    top = push_guard.work_tree_top(cwd)
     if top is not None and top not in found:
         found.append(top)
     return found
@@ -635,18 +574,17 @@ def launch_problems(
     cwd: str,
     options: Optional[Dict[str, Any]] = None,
     extra_args: Sequence[str] = (),
-    resume_session: Optional[str] = None,
 ) -> List[str]:
     """Why ``provider`` may not launch ``role`` in ``cwd``; empty when it may.
 
     The run guards of :meth:`Provider.run`, and for a writing role layer 2
     and the clearance in ``verified``. Called by :meth:`Provider.run` and
     again by every caller that launches a writing role (the smoke harness,
-    T2's stage runner), with the base class's own checks: an adapter that
+    the stage runner), with the base class's own checks: an adapter that
     overrides ``run`` -- or these methods -- does not skip them.
     ``roles.RoleError`` for a role that is unknown or never launched.
     """
-    problems = Provider.role_problems(provider, role, mode, cwd, options, extra_args, resume_session)
+    problems = Provider.role_problems(provider, role, mode, cwd, options, extra_args)
     if not problems and roles.role(role).writes:
         problems = Provider.clearance_problems(provider, role, cwd, options)
     return problems
@@ -724,24 +662,6 @@ class Provider:
     #: idle-output deadline can distinguish a wedged agent from a busy one.
     streams_progress = False
 
-    #: True when this adapter can continue an earlier session of a read-only
-    #: run. The orchestrator still only asks when :meth:`resume_support`
-    #: reports ``verified`` or ``trusted``.
-    supports_resume = False
-
-    #: True when a resumed run's reported ``cost_usd`` covers the whole
-    #: session chain it continued, not that run alone. The orchestrator then
-    #: subtracts what the parent session had already cost.
-    resume_cost_cumulative = False
-
-    #: The checks a version must pass before this adapter's resumed sessions
-    #: are trusted. The strictest set unless an adapter names its own. That
-    #: set includes the confinement and hooks checks, which the live check
-    #: asks only of an adapter that sets ``confines_read_only`` and
-    #: ``repository_hooks_file``; one that sets neither names its own, or no
-    #: pass is ever recorded (the live check says which it never asked).
-    required_resume_checks: Sequence[str] = verified.REQUIRED_RESUME_CHECKS
-
     #: True when :meth:`read_only_enforcement` is a constant that needs no
     #: subprocess, so ``doctor`` reports it whether or not the CLI is there.
     #: Read from the class everywhere: an instance value is ignored.
@@ -771,7 +691,7 @@ class Provider:
 
     #: The ``sys.platform`` prefixes a writing role's sandbox exists on; a
     #: writing role elsewhere is refused before anything starts. Measured in
-    #: T1: on native Windows neither claude (no sandbox: every command is
+    #: On native Windows neither claude (no sandbox: every command is
     #: blocked) nor codex (``workspace-write`` runs as ``read-only``) can run
     #: the role, so it runs under WSL, Linux or macOS. None: any platform
     #: (an adapter that starts no process, as the mock).
@@ -832,7 +752,8 @@ class Provider:
             return None, "could not execute %s --version" % self.executable
         if completed.returncode != 0:
             return None, (completed.stderr or completed.stdout or "").strip()[:200] or "non-zero exit"
-        return (completed.stdout or completed.stderr or "").strip().splitlines()[0], None
+        lines = (completed.stdout or completed.stderr or "").strip().splitlines()
+        return (lines[0], None) if lines else (None, "--version printed nothing")
 
     def auth_status(self) -> "tuple[str, str]":
         """Report whether credentials appear to exist -- never their values.
@@ -841,6 +762,15 @@ class Provider:
         valid, so a run can still fail with an auth error afterwards.
         """
         return "unknown", ""
+
+    def _credential_in(self, store: str, otherwise: str) -> "tuple[str, str]":
+        """:meth:`auth_status` of a CLI that reads :attr:`auth_env` or its credential file ``store``."""
+        for variable in self.auth_env:
+            if os.environ.get(variable):
+                return "present", "%s is set in the environment" % variable
+        if os.path.isfile(store):
+            return "present", "CLI credential store found"
+        return "unknown", otherwise
 
     def list_models(self) -> List[ModelCandidate]:
         """Model candidates discovered from the installed CLI, best effort."""
@@ -898,19 +828,7 @@ class Provider:
         return resolved
 
     def resolve_latest(self, family: str) -> ResolvedModel:
-        if getattr(self, "_resolve_latest", None) is not None:
-            # Renamed without an alias in 0.24.0; doctor reports it too.
-            raise ResolveLatestMissing(
-                "%s: the adapter defines _resolve_latest, which 0.24.0 renamed to resolve_latest; "
-                "rename the method to resolve_latest" % self.name
-            )
         raise ResolveLatestMissing("%s: the adapter must define resolve_latest(family)" % self.name)
-
-    def config_families(self) -> List["tuple[str, str]"]:
-        """``(family, what it resolves to now)`` for the families to put in a
-        config, when the listed models are dated ids that go stale. Empty
-        when the listed families are those; ``model list`` shows these apart."""
-        return []
 
     # -- execution ---------------------------------------------------------
 
@@ -921,7 +839,11 @@ class Provider:
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
     ) -> List[str]:
+        """The command a run of ``role`` (``roles.ROLES``, or None) in ``mode`` starts.
+
+        Every adapter takes ``role``: a writing role's command is pinned by it."""
         raise NotImplementedError
 
     # -- role options ------------------------------------------------------
@@ -948,10 +870,10 @@ class Provider:
             ):
                 problems.append("options.args must be a list of strings")
             elif key == "idle_timeout" and value is not None and not clocks.is_seconds(value):
-                # Checked for every adapter that takes it, because `run` and
-                # `review run` hand it on as it is: 0 or a negative stalled
-                # every run at once, `true` was one second, and a string ended
-                # `run` on a traceback.
+                # Checked for every adapter that takes it, because it is
+                # handed on as it is: 0 or a negative stalls every run at
+                # once, `true` is one second, and a string ends the run on
+                # a traceback.
                 problems.append(
                     "options.idle_timeout must be a number of seconds above 0 and at most %d, or null"
                     % clocks.MAX_SECONDS
@@ -1043,8 +965,18 @@ class Provider:
     def read_only_enforcement(self) -> Dict[str, Any]:
         """How this CLI holds a plan or review run to reading, as far as known.
 
-        ``status`` is one of :data:`ENFORCEMENT_STATUSES`; ``mechanism`` names
-        the flags or sandbox that do it and ``detail`` says what that covers.
+        ``mechanism`` names the flags or sandbox that do it and ``detail``
+        says what that covers. ``status`` is one of:
+
+        - ``verified``: the CLI itself stops writes and external side effects;
+        - ``partial``: it stops filesystem writes, and external side effects
+          were not examined;
+        - ``unenforced``: the CLI was measured to have no read-only mode, and
+          a run goes ahead with a warning;
+        - ``unsupported``: the CLI does not advertise what enforcement needs;
+        - ``unverified``: that could not be checked;
+        - ``unspecified``: the adapter says nothing.
+
         Only what the CLI itself stops counts: an instruction in the prompt is
         not enforcement.
         """
@@ -1054,210 +986,11 @@ class Provider:
             "detail": "this adapter does not report how it enforces read-only runs",
         }
 
-    # -- resuming a session ------------------------------------------------
-
-    #: Flags :meth:`resume_help_text` must list before a session is resumed
-    #: on the shared rule.
-    resume_flags: Sequence[str] = ()
-    #: ``detail`` when :meth:`resume_help_text` cannot be read.
-    resume_help_unread = "could not read the help that lists the resume flags, so resuming is unverified"
-    #: ``detail`` when flags are missing; ``%s`` is the missing ones, comma-joined.
-    resume_flags_missing = "%s not advertised"
-    #: ``detail`` when :meth:`version` gives nothing.
-    resume_version_unread = "could not read the CLI's --version"
-
-    def verified_resume(self) -> Optional[Dict[str, Dict[str, Any]]]:
-        """The adapter's module-level ``VERIFIED_RESUME`` (smoke_live.py finds
-        it by that name); None, the default, keeps the adapter off the shared
-        rule. A method, so a table rebound on the module is read at call time."""
-        return None
-
-    def resume_help_text(self) -> Optional[str]:
-        """The help that has to list :attr:`resume_flags`; None if it could
-        not be read, which leaves resuming unverified."""
-        return None
-
-    def resume_advertises(self, help_text: str, flag: str) -> bool:
-        """Whether ``help_text`` lists ``flag`` as an option of its own. False
-        here: what counts depends on the CLI's help layout (descriptions name
-        other options), so an adapter on the shared rule must supply its matcher."""
-        return False
-
-    def resume_support(self, root: str) -> Dict[str, Any]:
-        """Whether a resumed session of this CLI is known to stay read-only.
-
-        ``status`` is ``verified``, ``trusted``, ``unverified``,
-        ``unsupported`` or ``unspecified``; ``verified`` or ``trusted`` lets
-        the orchestrator resume. ``trusted`` is a version newer than one that
-        passed (``newer_than``), not checked itself. ``root`` is the
-        workspace, which a per-machine record must lie outside of to be
-        trusted. Not memoised: a record written a moment ago has to be read.
-
-        An adapter that names a table (:meth:`verified_resume`) is judged by
-        :func:`verified.resume_trust` once its help lists every one of
-        :attr:`resume_flags` and its version can be read. A failure recorded
-        on this machine outranks the built-in table: a regression seen here
-        is not overruled by a release that saw none.
-        """
-        if not self.supports_resume:
-            return {"status": "unsupported", "detail": "%s does not resume sessions" % self.name}
-        table = self.verified_resume()
-        # An empty table is still a table: every version is then unverified.
-        if table is None:
-            return {
-                "status": "unspecified",
-                "detail": "this adapter does not report whether a resumed session stays read-only",
-            }
-        report = self._resume_skeleton(None)
-        if not self.resume_flags:
-            report["detail"] = (
-                "this adapter names no resume flags to look for in its help, so resuming is unverified"
-            )
-            return report
-        text = self.resume_help_text()
-        if text is None:
-            report["detail"] = self.resume_help_unread
-            return report
-        missing = [flag for flag in self.resume_flags if not self.resume_advertises(text, flag)]
-        if missing:
-            report["status"] = "unsupported"
-            report["missing"] = missing
-            # Plain replacement, not %: an adapter's wording may hold a literal
-            # % or no %s at all, and must not break doctor over it.
-            report["detail"] = str(self.resume_flags_missing).replace("%s", ", ".join(missing))
-            return report
-        version = self.version()[0]
-        if not version:
-            report["detail"] = self.resume_version_unread
-            return report
-        trust = verified.resume_trust(
-            self.name, version, self.resume_mechanism(), root, table, self.required_resume_checks
-        )
-        return self.resume_report(version, trust)
-
-    def resume_mechanism(self) -> str:
-        """The flags a resume record vouches for. A record made under other
-        flags is stale. The fresh read-only mechanism unless an adapter's
-        resumed command differs from its fresh one."""
-        return str(self.read_only_enforcement().get("mechanism") or "")
-
-    def resume_report(self, version: str, trust: Dict[str, Any]) -> Dict[str, Any]:
-        """A :func:`verified.resume_trust` result as a :meth:`resume_support`
-        report, in the same sentences for every adapter."""
-        smoke = "python scripts/smoke_live.py --provider %s" % self.name
-        entry = trust.get("entry") or {}
-        report = self._resume_skeleton(version)
-        status = trust.get("status")
-        if status in ("passed", "newer"):
-            verified_at = str(entry.get("verified_at") or "")
-            source = trust.get("source")
-            report["source"] = source
-            report["verified_at"] = verified_at
-            if status == "passed":
-                report["status"] = "verified"
-                report["detail"] = "resume verified for %s %s on %s (%s)" % (
-                    self.name,
-                    version,
-                    verified_at,
-                    source,
-                )
-                return report
-            newer_than = trust.get("newer_than")
-            report["status"] = "trusted"
-            report["newer_than"] = newer_than
-            words = (self.name, version, newer_than, verified_at, source, version, smoke)
-            report["detail"] = (
-                "%s %s is trusted to resume as newer than %s, verified on %s (%s); %s itself has not "
-                "been checked -- run %s to check it" % words
-            )
-            return report
-        blocked_by = trust.get("blocked_by")
-        if status == "failed" and trust.get("unordered"):
-            report["detail"] = (
-                "%s %s cannot be ordered against the versions checked here, and a failure of the resume "
-                "check is recorded on this machine; run %s" % (self.name, version, smoke)
-            )
-        elif status == "failed" and blocked_by:
-            report["detail"] = (
-                "%s %s, newer than the last pass this machine trusts, failed the resume check here; "
-                "run %s again after fixing it" % (self.name, blocked_by, smoke)
-            )
-        elif status == "failed":
-            detail = "%s %s failed the resume check on this machine; run %s again after fixing it" % (
-                self.name,
-                version,
-                smoke,
-            )
-            report["detail"] = detail
-        else:
-            detail = "%s %s has not been verified to keep a resumed session read-only; run %s" % (
-                self.name,
-                version,
-                smoke,
-            )
-            if trust.get("problem"):
-                unread = "; the %s could not be read (%s), so only versions in the built-in table resume"
-                detail += unread % (verified.RECORD, trust["problem"])
-            report["detail"] = detail
-        return report
-
-    def _resume_skeleton(self, version: Optional[str]) -> Dict[str, Any]:
-        """A full :meth:`resume_support` report that has decided nothing yet:
-        ``unverified``, with every key in the order every adapter gives it."""
-        return {
-            "status": "unverified",
-            "detail": "",
-            "version": version,
-            "source": None,
-            "record": verified.record_path(self.name),
-            "verified_at": None,
-            "newer_than": None,
-            "missing": [],
-        }
-
-    def resume_args(self, session_id: str) -> List[str]:
-        """The arguments that continue ``session_id``; appended after the
-        command :meth:`build_command` returns."""
-        raise NotImplementedError("%s does not resume sessions" % self.name)
-
-    def resume_command(
-        self,
-        mode: str,
-        resolved: ResolvedModel,
-        cwd: str,
-        extra_args: Sequence[str],
-        options: Optional[Dict[str, Any]],
-        session_id: str,
-    ) -> List[str]:
-        """The command that continues ``session_id``: the fresh command with
-        :meth:`resume_args` after it, unless an adapter's CLI resumes with a
-        command of another shape."""
-        command = list(self.build_command(mode, resolved, cwd, extra_args, options))
-        return command + self.resume_args(session_id)
-
-    def resume_rejected(
-        self,
-        outcome: "execution.ExecOutcome",
-        mode: str,
-        options: Optional[Dict[str, Any]],
-        session_id: str,
-    ) -> bool:
-        """True only when the CLI positively said ``session_id`` does not exist.
-
-        The orchestrator runs fresh once after a rejection, so a False here
-        costs a retry and a wrong True spends an attempt on a run that had
-        already failed for another reason.
-
-        An adapter may also refuse to start a resumed run itself, returning a
-        result with ``resume_rejected=True`` and ``invoked=False`` from
-        :meth:`around_launch`; the orchestrator runs fresh once, as for a rejection
-        by the CLI.
-        """
-        return False
+    # -- the session and model of a run ------------------------------------
 
     def parse_session(self, outcome: "execution.ExecOutcome") -> Dict[str, Any]:
-        """``session_id``, ``context_tokens`` and ``init`` of a finished run,
-        as far as the CLI printed them. Empty when it says nothing."""
+        """``session_id`` and ``context_tokens`` of a finished run, as far
+        as the CLI printed them. Empty when it says nothing."""
         return {}
 
     def parse_ran(
@@ -1279,18 +1012,17 @@ class Provider:
     # not a guarantee anything enforces.
 
     #: True when the CLI confines a read-only run to its working directory.
-    #: Asks ``stays confined (absolute/symlink)``, ``--add-dir widens`` and,
-    #: for a resuming adapter, ``resumes confined (...)``.
+    #: Asks ``stays confined (absolute/symlink)`` and ``--add-dir widens``.
     confines_read_only = False
 
     #: A repository-relative path the CLI reads command hooks from (Claude's
-    #: ``settings.json`` hooks format). Non-empty asks ``ignores repository
-    #: hooks`` and ``... on resume``.
+    #: ``settings.json`` hooks format). Non-empty asks
+    #: ``ignores repository hooks``.
     repository_hooks_file = ""
 
     #: A repository-relative path the CLI reads a sandbox setting from
-    #: (Codex's ``config.toml`` format). Non-empty asks ``ignores repository
-    #: config on resume``.
+    #: (Codex's ``config.toml`` format). Non-empty asks
+    #: ``ignores repository config``.
     repository_sandbox_config_file = ""
 
     #: What :meth:`parse_usage` fills in about tools: one of
@@ -1327,15 +1059,6 @@ class Provider:
         ``kind`` is the CLI's own word, and ``"command"`` is a shell command."""
         return None
 
-    def resumed_session_problem(self, result: RunResult) -> Optional[str]:
-        """The first way a resumed session falls short of read-only, or None.
-
-        Read only from restrictions the CLI itself reported (an init event, a
-        rollout), never from a run that simply did not write: a model that
-        chose not to write proves nothing about a CLI that dropped a flag.
-        """
-        return "no reading of a resumed session's restrictions is known for %s" % self.name
-
     def command_line(
         self,
         mode: str,
@@ -1343,29 +1066,13 @@ class Provider:
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
-        resume_session: Optional[str] = None,
         *,
         role: Optional[str] = None,
     ) -> List[str]:
         """The command a run starts. Adapters override :meth:`build_command`,
-        :meth:`resume_args` and :meth:`resume_command`, not this -- unless a
-        run passes a keyword of its own through ``_launch(command_kwargs=)``.
-
-        The resume arguments are the adapter's own, so they never pass
-        through the caller's raw-argument gate, which :meth:`run` applies
-        before any command is built; a ``build_command`` written before
-        resuming existed is called as it always was.
-
-        ``role`` reaches ``build_command`` only when it is set and
-        ``build_command`` takes it: an adapter written before roles existed
-        builds what it always built.
-        """
-        if resume_session is not None:
-            return list(self.resume_command(mode, resolved, cwd, extra_args, options, resume_session))
-        if role is not None and _accepts(self.build_command, "role"):
-            build: Callable[..., List[str]] = self.build_command
-            return list(build(mode, resolved, cwd, extra_args, options, role=role))
-        return list(self.build_command(mode, resolved, cwd, extra_args, options))
+        not this -- unless a run passes a keyword of its own through
+        ``_launch(command_kwargs=)``. An override takes ``role``."""
+        return list(self.build_command(mode, resolved, cwd, extra_args, options, role=role))
 
     # -- roles and the push guard ------------------------------------------
 
@@ -1376,21 +1083,17 @@ class Provider:
         cwd: str,
         options: Optional[Dict[str, Any]] = None,
         extra_args: Sequence[str] = (),
-        resume_session: Optional[str] = None,
     ) -> List[str]:
         """Why a run of ``role`` in ``mode`` and ``cwd`` is refused, the
-        clearance aside: a mode that is not the role's, a resumed session for
-        a role that starts fresh, a fixer outside a linked worktree, and for a
-        writing role an adapter without :attr:`push_guard_sandbox` or what its
-        :meth:`writing_role_problems` names. ``roles.RoleError`` for a role
-        that is unknown or never launched.
+        clearance aside: a mode that is not the role's, a fixer outside a
+        linked worktree, and for a writing role an adapter without
+        :attr:`push_guard_sandbox` or what its :meth:`writing_role_problems`
+        names. ``roles.RoleError`` for a role that is unknown or never launched.
         """
         row = roles.role(role)
         problems: List[str] = []
         if row.mode != mode:
             problems.append("role %s runs in %s mode, not %s" % (role, row.mode, mode))
-        if resume_session is not None and row.capabilities.fresh_session:
-            problems.append("role %s starts a fresh session on every run and may not resume one" % role)
         if row.capabilities.writes == roles.WRITES_THROWAWAY and not linked_worktree(cwd):
             problems.append("role %s runs only in a linked worktree, and %s is not in one" % (role, cwd))
         if row.writes:
@@ -1422,6 +1125,14 @@ class Provider:
         role's options and raw arguments. Starts no process, so a seat is
         checked against it when it is built (``config_v2``). Nothing here."""
         return []
+
+    def refused_writing_args(self, raw_args: Sequence[Any], source: str) -> List[str]:
+        """One problem for each raw argument ``source`` gives a writing role: it takes none."""
+        return [
+            "raw argument %s (%s) is refused for a writing role"
+            % (self.describe_raw_argument(str(token)), source)
+            for token in raw_args
+        ]
 
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The options a run of ``role`` is built with, after the
@@ -1457,10 +1168,8 @@ class Provider:
         resolved = ResolvedModel(self.name, model, "pinned", model, model, "launch-spec")
         allowed = self.role_options(role, options)
         settings_path = push_guard.SETTINGS_PLACEHOLDER
-        kwargs: Dict[str, Any] = dict(self.role_command_kwargs(role, settings_path))
-        if _accepts(self.command_line, "role"):
-            kwargs["role"] = role
-        argv = self.command_line(row.mode, resolved, where, [], allowed, None, **kwargs)
+        kwargs: Dict[str, Any] = {**self.role_command_kwargs(role, settings_path), "role": role}
+        argv = self.command_line(row.mode, resolved, where, [], allowed, **kwargs)
         return push_guard.LaunchSpec.build(
             self.name,
             role,
@@ -1506,7 +1215,6 @@ class Provider:
         env: Optional[Dict[str, str]] = None,
         options: Optional[Dict[str, Any]] = None,
         idle_timeout: Optional[float] = None,
-        resume_session: Optional[str] = None,
         role: Optional[str] = None,
     ) -> RunResult:
         """Run the CLI once. Adapters override :meth:`around_launch`, not this.
@@ -1516,24 +1224,18 @@ class Provider:
         that it sees the caller's arguments before an adapter appends its own.
         An adapter that overrides ``run`` has to carry the gate itself.
 
-        ``resume_session`` is never a raw argument: it travels as a keyword to
-        :meth:`command_line`, which appends the adapter's own
-        :meth:`resume_args`. Only a read-only run may continue a session.
-
         ``role`` names the ``roles.ROLES`` row the run is launched as; an
         implement run with none is launched as ``implementer``. It is refused
-        (:func:`launch_problems`) in another mode than the role's, resuming a
-        session for a role that starts fresh, as the fixer outside a linked
-        worktree, and for a writing role without layer 2 or a clearance.
+        (:func:`launch_problems`) in another mode than the role's, as the
+        fixer outside a linked worktree, and for a writing role without layer 2
+        or a clearance.
         """
         if mode not in MODES:
             raise ValueError("unknown mode %r" % mode)
-        if resume_session is not None and mode not in READ_ONLY_MODES:
-            raise ValueError("only a read-only run may resume a session")
         if role is None and mode == MODE_IMPLEMENT:
             role = DEFAULT_WRITING_ROLE
         if role is not None:
-            problems = launch_problems(self, role, mode, cwd, options, extra_args, resume_session)
+            problems = launch_problems(self, role, mode, cwd, options, extra_args)
             if problems:
                 return RunResult(
                     False,
@@ -1544,57 +1246,22 @@ class Provider:
                     0.0,
                     invoked=False,
                 )
-            # Fail closed: the gate above passed this launch as the writing
-            # role, so one that would run without it -- its command, settings
-            # file and pins -- is refused, not downgraded to a roleless run.
-            if writing_role(role) and not self._passes_role():
-                return RunResult(
-                    False,
-                    2,
-                    "",
-                    "%s refused for role %s: the adapter cannot carry the writing role to its launch "
-                    "(its _launch takes no command_kwargs, or its command_line takes no role)"
-                    % (self.name, role),
-                    [self.executable],
-                    0.0,
-                    invoked=False,
-                )
         refusal = self.read_only_refusal(mode, extra_args, options)
         if refusal is not None:
             return refusal
-        kwargs: Dict[str, Any] = {
-            "model_spec": model_spec,
-            "timeout": timeout,
-            "extra_args": extra_args,
-            "env": env,
-            "options": options,
-            "idle_timeout": idle_timeout,
-        }
-        # Passed only when there is one: an adapter that overrides
-        # ``_launch`` with the signature it had before resuming existed has
-        # to keep running fresh runs unchanged.
-        if resume_session is not None:
-            kwargs["resume_session"] = resume_session
-        # Likewise the role, which ``_launch`` puts on the ``Launch``: an
-        # override of ``_launch`` from before roles runs a reading role as it
-        # did (a writing role was refused above).
-        if role is not None and self._passes_role():
-            kwargs["command_kwargs"] = {"role": role}
-        return self._launch(prompt, mode, cwd, **kwargs)
-
-    def _passes_role(self) -> bool:
-        """Whether :meth:`run` may hand the role to :meth:`_launch` in
-        ``command_kwargs``: the base ``_launch`` takes it out onto the
-        ``Launch``, while an override may forward ``command_kwargs`` to
-        :meth:`command_line` as they are, so there the role goes only to a
-        ``command_line`` that takes it, and only to a ``_launch`` that takes
-        ``command_kwargs`` at all. When it may not, :meth:`run` refuses a
-        writing role and launches a reading one without its role."""
-        if not _accepts(self._launch, "command_kwargs"):
-            return False
-        if getattr(type(self), "_launch", None) is Provider._launch:
-            return True
-        return _accepts(self.command_line, "role")
+        # The role goes with every launch: an override that cannot take it fails before anything starts.
+        return self._launch(
+            prompt,
+            mode,
+            cwd,
+            model_spec=model_spec,
+            timeout=timeout,
+            extra_args=extra_args,
+            env=env,
+            options=options,
+            idle_timeout=idle_timeout,
+            command_kwargs={"role": role},
+        )
 
     def _launch(
         self,
@@ -1607,7 +1274,6 @@ class Provider:
         env: Optional[Dict[str, str]] = None,
         options: Optional[Dict[str, Any]] = None,
         idle_timeout: Optional[float] = None,
-        resume_session: Optional[str] = None,
         command_kwargs: Optional[Dict[str, Any]] = None,
     ) -> RunResult:
         """``command_kwargs`` go to :meth:`command_line` as they are: what an
@@ -1632,7 +1298,6 @@ class Provider:
             env,
             options,
             idle_timeout,
-            resume_session,
             own_kwargs if command_kwargs is not None else None,
             role=role,
         )
@@ -1649,8 +1314,8 @@ class Provider:
         temporary file, a check of the output), passing ``proceed`` a
         ``launch._replace(...)``. ``prompt``, ``cwd``, ``model_spec``,
         ``timeout``, ``env``, ``idle_timeout``, ``command_kwargs`` and
-        ``own_args`` may change; ``mode``, ``resume_session``, ``extra_args``,
-        ``options`` and ``role`` may not, since :meth:`run` has already gated them, and
+        ``own_args`` may change; ``mode``, ``extra_args``, ``options`` and
+        ``role`` may not, since :meth:`run` has already gated them, and
         ``proceed`` raises ``ValueError`` if they did. A subclass of an adapter
         that overrides this calls ``super().around_launch(launch, proceed)``.
         """
@@ -1676,17 +1341,13 @@ class Provider:
         resolved = self.resolve_model(launch.model_spec)
         extra_args = [*launch.extra_args, *launch.own_args]
         # The role is the gated one, whatever ``command_kwargs`` became.
-        command_kwargs = dict(launch.command_kwargs or {})
-        command_kwargs.pop("role", None)
-        if launch.role is not None and _accepts(self.command_line, "role"):
-            command_kwargs["role"] = launch.role
+        command_kwargs = {**(launch.command_kwargs or {}), "role": launch.role}
         command = self.command_line(
             mode,
             resolved,
             launch.cwd,
             extra_args,
             launch.options,
-            launch.resume_session,
             **command_kwargs,
         )
         outcome = execution.execute(
@@ -1700,17 +1361,14 @@ class Provider:
         )
         ran = _Ran(command, resolved, outcome)
         # Read before postprocess, which keeps only the final answer, and on
-        # both paths below: a rejected resume is also a run whose output an
-        # adapter may fail to read.
+        # both paths below.
         session_fields, notes = self._read_session(outcome, launch, warnings)
         try:
             stdout, stderr = self.postprocess(outcome, mode)
         except Exception as exc:
             # The child ran and was measured; only the reading of its output
             # failed. A failed run is not a free one, so the measurement
-            # travels with the failure instead of dying with the exception --
-            # an adapter raising here used to reach the caller as a run of
-            # unknown length, and the review path recorded it as taking 0s.
+            # travels with the failure instead of dying with the exception.
             # ``ok`` is False whatever the child exited with: what we cannot
             # read, we cannot use.
             stderr = _prefixed(notes, "%s\n%s" % (describe_exception(exc), outcome.stderr))
@@ -1790,14 +1448,8 @@ class Provider:
     ) -> Tuple[Dict[str, Any], List[str]]:
         """The session fields of a finished run, and the notes to put above
         its stderr. ``warnings`` gains what :meth:`run_warnings` says."""
-        mode, options = launch.mode, launch.options
+        mode = launch.mode
         notes: List[str] = []
-        rejected = False
-        if launch.resume_session is not None:
-            session_id = launch.resume_session
-            rejected = _guarded(
-                notes, lambda: bool(self.resume_rejected(outcome, mode, options, session_id)), False
-            )
         session = _guarded(notes, lambda: self.parse_session(outcome) or {}, {})
         ran = _guarded(notes, lambda: self.parse_ran(outcome, session.get("session_id")), None)
         _guarded(
@@ -1811,8 +1463,6 @@ class Provider:
         session_fields = {
             "session_id": session.get("session_id"),
             "context_tokens": session.get("context_tokens"),
-            "session_init": session.get("init"),
-            "resume_rejected": rejected,
             "warnings": warnings,
             "ran": ran,
         }
@@ -1933,7 +1583,7 @@ class Provider:
         return AuthProbe(AUTH_ERROR, "exit %d%s" % (result.exit_code, ": " + last if last else ""))
 
     def classify_failure(self, result: RunResult) -> str:
-        """The failure class of a run that did not come back ok (T4 plan, 2.3); "" for an ok run.
+        """The failure class of a run that did not come back ok; "" for an ok run.
 
         ``missing`` when no CLI was started for want of one (exit 127, not
         invoked); ``auth`` when a line of :meth:`failure_lines` matches
@@ -2005,8 +1655,8 @@ def _suspended_of(outcome: Any) -> float:
     """``outcome.suspended``, or 0 for an outcome built without one.
 
     An adapter or a test may hand back its own stand-in for
-    ``execution.ExecOutcome``; one written before the field existed measured
-    no sleep, so it is charged its whole duration, as it always was.
+    ``execution.ExecOutcome``; one without the field measured no sleep, so it
+    is charged its whole duration.
 
     Clamped to ``[0, outcome.duration]``, and 0 unless finite: callers charge
     ``duration - suspended``, so a NaN or an overlarge value would otherwise

@@ -1,4 +1,4 @@
-"""The re-check of a delegated approval on what the writers really changed (T8 plan, section 6).
+"""The re-check of a delegated approval on what the writers really changed.
 
 :meth:`RecheckCase.delegate` writes a delegated approval through
 ``approval.record``, of plans the bar of ``design delegate`` would refuse too;
@@ -22,6 +22,7 @@ from test_stages_build import NOTE, PLAN, ImplementCase, units_plan
 from orchestra import approval as approval_mod
 from orchestra import (
     delegation,
+    design_recheck,
     diffcheck,
     fix_states,
     home_state,
@@ -30,7 +31,6 @@ from orchestra import (
     stage_gate,
     stage_runner,
     stages_build,
-    stages_design,
     stop_kinds,
     units_merge,
     units_run,
@@ -77,6 +77,7 @@ class RecheckCase(ImplementCase):
         super().setUp()
         self.write(CONFIG, "LIMIT = 1\n")
         self.commit_all("config")
+        self.starts_here()
 
     def ok(self, *argv: str) -> Tuple[str, str]:
         code, out, err = run_cli(*argv)
@@ -132,8 +133,8 @@ class RecheckCase(ImplementCase):
 
     def set_recheck(self, status: Optional[str]) -> Any:
         """Put the record there as a run before this one would have left it; the record."""
-        value = stages_design.recheck_value("a" * 64, status, head=self.head()) if status else None
-        stages_design.write_recheck(self.context(), value)
+        value = design_recheck.record_of("a" * 64, status, head=self.head()) if status else None
+        design_recheck.write(self.context(), value)
         return value
 
     def head(self) -> str:
@@ -702,7 +703,7 @@ class TestApproveOverARecheck(RecheckCase):
         self.delegate(TWO_UNITS, designed=True)
         with (
             self.by_place("implementer", UNIT_EDITS),
-            mock.patch.object(stages_build._Recheck, "settle", side_effect=RuntimeError("killed")),
+            mock.patch.object(design_recheck.Recheck, "settle", side_effect=RuntimeError("killed")),
             self.assertRaises(RuntimeError),
         ):
             self.implement()
@@ -761,8 +762,8 @@ class TestApproveOverARecheck(RecheckCase):
         self.delegate(designed=True)
         for name, head in (("missing", None), ("unreadable", "0" * 40)):
             with self.subTest(head=name):
-                value = stages_design.recheck_value("a" * 64, "pending", head=head)
-                stages_design.write_recheck(self.context(), value)
+                value = design_recheck.record_of("a" * 64, "pending", head=head)
+                design_recheck.write(self.context(), value)
                 self.assertIn("committed since the run started", self.approved())
                 self.assert_recheck("pending")
                 self.assertEqual(self.recheck()["head"], head)
@@ -780,8 +781,8 @@ class TestApproveOverARecheck(RecheckCase):
         self.assert_recheck("passed")
 
     def test_a_pattern_cannot_write_to_the_terminal(self):
-        value = stages_design.recheck_value("a" * 64, "failed", [("src/app.py", "matches src/[a\x1b]pp.py")])
-        lines = stages_design._recheck_lines(value)
+        value = design_recheck.record_of("a" * 64, "failed", [("src/app.py", "matches src/[a\x1b]pp.py")])
+        lines = design_recheck.lines_of(value)
         self.assertIn("  src/app.py (matches src/[a\\x1b]pp.py)", lines)
 
     def test_a_settled_recheck_is_left_as_it_is(self):
@@ -797,7 +798,7 @@ class TestApproveOverARecheck(RecheckCase):
 
     def test_recheck_crash_between_pin_and_record(self):
         self.delegate(designed=True)
-        value = stages_design.recheck_value("a" * 64, "pending")
+        value = design_recheck.record_of("a" * 64, "pending")
         name = self.workspace().workflow
         home_state.record_gate(self.store, name, stop_kinds.RECHECK, value)
         for argv in (("implement",), ("test",), ("questions", "ask")):
@@ -936,7 +937,7 @@ class TestApproveOverARecheck(RecheckCase):
         with mock.patch.object(units_run.worktrees_mod, "remove", return_value=False):
             self.assertEqual(units_run.forget_other_answers(workspace, digest, "new"), ["alpha", "beta"])
         self.assertEqual(self.units()["alpha"]["worktree"], gone, "nothing would name it")
-        self.assertEqual(stages_design._unmerged_changes(workspace), ([], [], []), "nothing is to merge")
+        self.assertEqual(design_recheck.unmerged_changes(workspace), ([], [], []), "nothing is to merge")
         self.assertEqual(units_run.forget_other_answers(workspace, digest, "new"), [])
         self.assertIsNone(self.units()["alpha"]["worktree"], "removed on the next try")
         self.assertEqual(

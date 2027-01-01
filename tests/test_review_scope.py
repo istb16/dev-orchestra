@@ -1,6 +1,6 @@
-"""The callers scope of a code round: ``reviews/review-scope.json`` and its prompt block (T5 PR 1).
+"""The callers scope of a code round: ``reviews/review-scope.json`` and its prompt block.
 
-Done criterion 1: ``ExactScope`` compares the whole file with
+``ExactScope`` compares the whole file with
 ``tests/fixtures/scope/<case>/expected.json``. The ids git gives a run stand
 there as ``<before>``, ``<after>`` and ``<diff>``, checked against the
 snapshot's own, and ``<rendered>`` is the length of the block as rendered.
@@ -61,6 +61,16 @@ class ScopeCase(IsolatedCase):
 
 def sites(found: Dict[str, Any], why: str = "caller") -> List[str]:
     return [entry["site"] for entry in found["entries"] if entry["why"] == why]
+
+
+class UserSettings(ScopeCase):
+    def test_grep_column_loses_no_importer(self):
+        self.git("config", "grep.column", "true")
+        found = self.scope(
+            {"lib.py": "def load():\n    return 1\n", "app.py": "from lib import load\n"},
+            {"lib.py": "def load(name):\n    return 1\n"},
+        )
+        self.assertEqual(sites(found, "importer"), ["app.py:1"])
 
 
 class ExactScope(ScopeCase):
@@ -471,6 +481,7 @@ class ScopeInARound(ReviewCase):
         self.write("lib.py", "def save(a):\n    return a\n")
         self.write("user.py", "def user(lib):\n    return lib.save(1)\n")
         self.commit_all("lib")
+        self.starts_here()
         self.reply("code_reviewer", "NO_FINDINGS\n")
         self.change("lib.py", "def save(a, b):\n    return a\n")
 

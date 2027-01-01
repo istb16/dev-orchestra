@@ -335,7 +335,6 @@ class TestJudgement(unittest.TestCase):
             self.assertFalse(rl.reply_fails(fixture("ru_reply.md"), tag), tag)
             self.assertTrue(rl.reply_fails(fixture("en_reply.md"), tag), tag)
         # A script subtag moves the language to another script.
-        self.assertEqual(rl.check_kind("sr-Latn"), "latin")
         self.assertFalse(rl.reply_fails(fixture("en_reply.md"), "sr-Latn"))
 
     def test_latin_target_flags_replies_in_another_script(self):
@@ -354,11 +353,7 @@ class TestJudgement(unittest.TestCase):
             "pt": "pt_reply.md",
             "it": "it_reply.md",
         }
-        self.assertEqual(
-            sorted(rl.word_languages()), ["English", "French", "German", "Italian", "Portuguese", "Spanish"]
-        )
         for tag in replies:
-            self.assertEqual(rl.check_kind(tag), "words", tag)
             for language, name in replies.items():
                 self.assertEqual(rl.reply_fails(fixture(name), tag), language != tag, (tag, name))
 
@@ -388,13 +383,11 @@ class TestJudgement(unittest.TestCase):
 
     def test_unlisted_latin_target_keeps_the_script_check_only(self):
         for tag in ("nl", "sv", "pl", "sr-Latn"):
-            self.assertEqual(rl.check_kind(tag), "latin", tag)
             for name in ("en_reply.md", "es_reply.md", "fr_reply.md"):
                 self.assertFalse(rl.reply_fails(fixture(name), tag), (tag, name))
 
     def test_unknown_tag_never_fails(self):
         for tag in ("tlh", "qaa", "xyz-Latx"):
-            self.assertEqual(rl.check_kind(tag), "none", tag)
             for name in ("en_reply.md", "ja_identifiers.md", "ko_reply.md", "ru_reply.md"):
                 self.assertFalse(rl.reply_fails(fixture(name), tag), (tag, name))
 
@@ -418,7 +411,6 @@ class TestJudgement(unittest.TestCase):
         }
         english = fixture("en_reply.md")
         for tag, native in replies.items():
-            self.assertEqual(rl.check_kind(tag), "script", tag)
             self.assertFalse(rl.reply_fails(native, tag), tag)
             self.assertFalse(rl.reply_fails(native + " F3, `tests/x.py`, README.", tag), tag)
             self.assertTrue(rl.reply_fails(english, tag), tag)
@@ -429,8 +421,6 @@ class TestJudgement(unittest.TestCase):
                     self.assertTrue(rl.reply_fails(reply, tag), (tag, other))
 
     def test_a_script_subtag_overrides_a_chinese_region(self):
-        self.assertEqual(rl.check_kind("zh-Latn-TW"), "latin")
-        self.assertEqual(rl.check_kind("zh-Latn-CN"), "latin")
         self.assertEqual(rl.language_name("zh-Latn-TW"), "Traditional Chinese")
         self.assertFalse(rl.reply_fails(fixture("en_reply.md"), "zh-Latn-TW"))
         self.assertTrue(rl.reply_fails(fixture("en_reply.md"), "zh-TW"))
@@ -443,16 +433,6 @@ class TestJudgement(unittest.TestCase):
         stripped = rl.strip_allowed("mail me at dev@example.com or see a/b/c and ~/x for it")
         for gone in ("dev@example.com", "a/b/c", "~/x"):
             self.assertNotIn(gone, stripped)
-
-    def test_check_kind_follows_the_tag(self):
-        for tag in ("ja", "zh-TW", "ko", "ru", "el", "ar", "he", "th", "hi"):
-            self.assertEqual(rl.check_kind(tag), "script", tag)
-        for tag in ("en", "es-419", "fr", "de-CH", "pt-BR", "it"):
-            self.assertEqual(rl.check_kind(tag), "words", tag)
-        for tag in ("nl", "sv", "sr-Latn"):
-            self.assertEqual(rl.check_kind(tag), "latin", tag)
-        for tag in ("tlh", "", None):
-            self.assertEqual(rl.check_kind(tag), "none", tag)
 
 
 class TestMessages(unittest.TestCase):
@@ -568,13 +548,6 @@ class TestTranscript(IsolatedCase):
         path = self.write_transcript(entries * 50 + [dict(CLI_RUN, cwd=cwd)])
         self.assertTrue(rl.transcript_marks_session(path))
 
-    def test_the_1x_skill_and_typed_command_are_not_2_0_markers(self):
-        """Those are 1.x's hook's to answer; both answering reminds a 1.x session twice (N14)."""
-        for content in ("  /dev-orchestra go", "\n/dev-orchestra:dev-orchestra go", [text("/dev-orchestra")]):
-            self.assertFalse(rl.transcript_marks_session(self.write_transcript([user(content)])), content)
-        skill = assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))
-        self.assertFalse(rl.transcript_marks_session(self.write_transcript([user("go"), skill])))
-
 
 class HookCase(IsolatedCase):
     """A project with a config file and a transcript, and the hook run in-process."""
@@ -593,7 +566,7 @@ class HookCase(IsolatedCase):
             path = config_mod.global_config_path()
         else:
             path = os.path.join(self.project, ".dev-orchestra.yaml")
-        config_mod.write_config_file(path, {"version": 1, "language": language}, scope)
+        config_mod.write_config_file(path, {"version": 2, "language": language}, scope)
 
     def set_transcript(self, entries: List[Dict[str, Any]]) -> None:
         with open(self.transcript, "w", encoding="utf-8", newline="\n") as handle:
@@ -641,7 +614,7 @@ class TestScope(HookCase):
             ("Bash", "cd /r && bin/dev-orchestra2 status"),
             ("Bash", "sh /p/bin/dev-orchestra2 status"),
             ("Bash", "DEV_ORCHESTRA2_WORKFLOW=x dev-orchestra2 doctor"),
-            ("Bash", "git status; /p/bin/dev-orchestra2 review run"),
+            ("Bash", "git status; /p/bin/dev-orchestra2 design review"),
             ("Bash", "dev-orchestra2 doctor 2>&1 | tail -5"),
             ("PowerShell", '& "C:\\Program Files\\p\\bin\\dev-orchestra2.ps1" doctor'),
             ("PowerShell", "& C:\\p\\bin\\dev-orchestra2.ps1 status"),
@@ -673,28 +646,13 @@ class TestScope(HookCase):
             self.set_transcript([user("go"), assistant(tool_use(tool, command=command))])
             self.assertIsNone(self.hook("prompt", prompt="next"), command)
 
-    def test_the_1x_skill_and_cli_do_not_mark_the_session(self):
-        """With both hooks installed, a 1.x session is 1.x's hook's (N14)."""
-        for entries in (
-            [user("<command-name>/dev-orchestra:dev-orchestra</command-name>")],
-            [user("/dev-orchestra implement #254")],
-            [user("go"), assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))],
-            [user("go"), assistant(tool_use("Bash", command='python "/p/scripts/dev_orchestra.py" doctor'))],
-            [user("go"), assistant(tool_use("Bash", command="bin/dev-orchestra doctor"))],
-            [user("go"), assistant(tool_use("PowerShell", command="& C:\\p\\bin\\dev-orchestra.ps1 status"))],
-        ):
-            self.set_transcript(entries)
-            self.assertIsNone(self.hook("prompt", prompt="next"), entries)
-        self.set_transcript([])
-        self.assertIsNone(self.hook("prompt", prompt="/dev-orchestra:dev-orchestra fix the bug"))
-
     def test_workflow_dir_for_session_hash_marks_session(self):
         self.mark_workflow()
         self.assertIsNotNone(self.hook("prompt", prompt="next"))
         self.assertIsNone(self.hook("prompt", prompt="next", session_id="another-session"))
 
-    def test_a_workflow_dir_1x_made_does_not_mark_the_session(self):
-        """1.x makes the same directory for the same session; only 2.0's marker counts (N14)."""
+    def test_a_workflow_dir_without_the_marker_does_not_mark_the_session(self):
+        """A repository may still hold directories 1.x made at the same path."""
         os.makedirs(self.workflow_dir())
         self.write(os.path.join(os.path.relpath(self.workflow_dir(), self.project), "state.json"), "{}")
         self.assertIsNone(self.hook("prompt", prompt="next"))
@@ -711,7 +669,7 @@ class TestScope(HookCase):
     def test_workflow_dir_follows_workspace_dir(self):
         config_mod.write_config_file(
             os.path.join(self.project, ".dev-orchestra.yaml"),
-            {"version": 1, "language": {"reply": "ja"}, "workspace": {"dir": "work"}},
+            {"version": 2, "language": {"reply": "ja"}, "workspace": {"dir": "work"}},
             "project",
         )
         self.mark_workflow()  # under .ai/, which is no longer the container

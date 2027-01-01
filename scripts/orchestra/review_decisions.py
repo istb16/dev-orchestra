@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 from . import context as context_mod
 from . import questions as questions_mod
@@ -104,9 +104,9 @@ def _rejected_lines(workspace: ws.Workspace, lineage: str, meta: Dict[str, Any])
     """
     if not lineage:
         return []
-    sha = str(meta.get("sha256") or "")
+    sha = _sha_of(meta)
     rounds = [
-        (_round_sha(data), data)
+        (_sha_of(_snapshot_of(data)), data)
         for data in recorded_rounds(workspace)
         if str(data.get("lineage") or "") == lineage
     ]
@@ -146,8 +146,9 @@ def _snapshot_of(data: Dict[str, Any]) -> Dict[str, Any]:
     return snapshot if isinstance(snapshot, dict) else {}
 
 
-def _round_sha(data: Dict[str, Any]) -> str:
-    return str(_snapshot_of(data).get("sha256") or "")
+def _sha_of(snapshot: Mapping[str, Any]) -> str:
+    """What tells one snapshot from another: its diff, and its tree, whose withheld files no diff shows."""
+    return "%s %s" % (snapshot.get("sha256") or "", snapshot.get("tested_tree") or "")
 
 
 def _round_id(data: Dict[str, Any]) -> str:

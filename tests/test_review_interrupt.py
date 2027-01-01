@@ -41,7 +41,7 @@ class TestCtrlC(IsolatedCase):
 
         def press() -> None:
             limit = time.monotonic() + RUN_SECONDS / 2
-            while len(execution_tree._stop.active) < 2 and time.monotonic() < limit:
+            while len(execution_tree.stop_state.active) < 2 and time.monotonic() < limit:
                 time.sleep(0.05)
             pressed.append(time.monotonic())
             # On this thread, so that it wakes no wait of the main one.
@@ -61,7 +61,7 @@ class TestCtrlC(IsolatedCase):
         self.assertLess(self.interrupted_round(2), RUN_SECONDS / 2)
         self.assertEqual(len(self.outcomes), 2)
         self.assertNotIn(0, [outcome.exit_code for outcome in self.outcomes])
-        self.assertEqual(execution_tree._stop.active, [])
+        self.assertEqual(execution_tree.stop_state.active, [])
 
     def test_the_next_round_starts_its_clis(self) -> None:
         self.interrupted_round(2)
@@ -70,6 +70,6 @@ class TestCtrlC(IsolatedCase):
         self.assertEqual(outcome.exit_code, 0)
 
     def test_no_cli_starts_while_the_round_is_left(self) -> None:
-        with mock.patch.object(execution_tree._stop, "interrupted", True):
+        with mock.patch.object(execution_tree.stop_state, "interrupted", True):
             outcome = execution.execute([sys.executable, "-c", ""], cwd=self.project)
         self.assertFalse(outcome.started)

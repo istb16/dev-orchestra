@@ -13,6 +13,10 @@ check`` takes from it only the name, the commits and the list of workflows,
 and derives the rest from the workflows' own records and from git
 (:class:`Judge`): the mirror is a file anyone can edit.
 
+A sweep replaces no earlier one: under a name that is taken it is called
+``NAME-2``. What an earlier sweep from the same commit found and nobody fixed
+or deferred still blocks (:func:`earlier`), and is named ``NAME:c01/F3``.
+
 Exits: ``release check`` gives 0, 2, or 9 with the first step that fails
 (``failed_as``), and 10 under a recorded scope stop, as every command that
 asks git; a workflow's own fix stop is step 5's to report. The others give
@@ -21,7 +25,7 @@ what ``range_review`` documents.
 
 from __future__ import annotations
 
-import hashlib
+import contextlib
 import os
 import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -31,10 +35,12 @@ from . import (
     changeset,
     fix_check,
     fix_states,
+    git_pointers,
     home_state,
     interventions,
     ledger,
     pipeline,
+    project_store,
     range_review,
     records,
     review,
@@ -45,10 +51,11 @@ from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
 from .pipeline import SWEEP, SWEEP_CROSS
-from .range_review import Conclude, RangeError, is_ancestor, resolve_commit
+from .range_review import Conclude, RangeError, resolve_commit
 from .review_common import OUTSIDE_RANGE, PRE_EXISTING_CATEGORIES
+from .review_consolidation import are_duplicates
 from .review_fanout import fenced
-from .stage_context import Context, redaction_refused, refuse, store_of
+from .stage_context import Context, note_refused, refuse, store_of
 from .sweep_file import (
     BLOCKING,
     CROSS,
@@ -57,8 +64,11 @@ from .sweep_file import (
     SCHEMA,
     chunk_of,
     finding_key,
+    reserve,
+    sweep_named,
     sweep_of,
     sweep_path,
+    sweeps,
 )
 from .sweep_file import dicts as _dicts
 
@@ -88,11 +98,6 @@ def _workspace(ctx: Context, chunk: Mapping[str, Any]) -> ws.Workspace:
     """The workspace of a chunk ``sweep.json`` lists; ``WorkflowError`` for a name that is no workflow id."""
     name = workflow_mod.normalise(str(chunk.get("workflow") or ""))
     return ws.Workspace(ctx.workspace.root, ctx.workspace.container, name)
-
-
-def _report(workspace: ws.Workspace) -> Dict[str, Any]:
-    data = ws.read_json(workspace.consolidated_json_path, {})
-    return data if isinstance(data, dict) else {}
 
 
 def finding_class(finding: Mapping[str, Any], reported_apart: bool = False) -> str:
@@ -139,7 +144,7 @@ def blame_hint(root: str, base: str, head: str, finding: Mapping[str, Any]) -> O
     commit = text.split(" ", 1)[0] if code == 0 else ""
     if not ws.is_tree_id(commit):
         return None
-    return {"commit": commit, "before_base": is_ancestor(root, commit, base)}
+    return {"commit": commit, "before_base": ws.is_ancestor(root, commit, base)}
 
 
 def _deferrals(workspace: ws.Workspace, data: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -155,7 +160,7 @@ def _deferrals(workspace: ws.Workspace, data: Mapping[str, Any]) -> List[Dict[st
 
 
 def _cost(ctx: Context, workspace: ws.Workspace) -> float:
-    book = ledger.Ledger(workspace, ledger.budget_settings(ctx.loaded.data))
+    book = ledger.book_of(workspace, ctx.loaded)
     try:
         return float((book.token_report().get("totals") or {}).get("cost_usd") or 0)
     except (ValueError, TypeError, AttributeError):
@@ -174,7 +179,7 @@ def refresh(ctx: Context, data: Dict[str, Any]) -> Dict[str, Any]:
     counted, cost = 0, 0.0
     for chunk in _dicts(data.get("chunks")):
         workspace = _workspace(ctx, chunk)
-        report = _report(workspace)
+        report = stage_gate.code_report(workspace)
         chunk["coverage"] = _coverage_word(report)
         cost += _cost(ctx, workspace)
         apart = [(f, True) for f in _dicts(report.get("pre_existing"))]
@@ -325,7 +330,7 @@ def changed_paths(root: str, commit: str) -> Optional[List[str]]:
     code, raw, _ = ws.git_bytes(["diff", "--name-only", "--no-renames", "-z", parent, commit, "--"], root)
     if code != 0:
         return None
-    return [os.fsdecode(name) for name in raw.split(b"\0") if name]
+    return [ws.decode_name(name) for name in raw.split(b"\0") if name]
 
 
 # --------------------------------------------------------------------------- the contract inventory
@@ -439,7 +444,8 @@ def _withheld_line(withheld: Sequence[str]) -> str:
     if not withheld:
         return ""
     more = " and %d more" % (len(withheld) - MAX_WITHHELD) if len(withheld) > MAX_WITHHELD else ""
-    return "not reviewed, withheld by your review.exclude: %s%s" % (", ".join(withheld[:MAX_WITHHELD]), more)
+    names = ", ".join(withheld[:MAX_WITHHELD])
+    return "not reviewed, withheld (your review.exclude, or not read): %s%s" % (names, more)
 
 
 # --------------------------------------------------------------------------- release sweep
@@ -450,11 +456,12 @@ def _binding(chunk: str, release: str, head: str) -> Dict[str, str]:
     return {"chunk": chunk, "release": release, "sweep_head": head}
 
 
-def _release_name(since: str, given: Optional[str]) -> str:
-    """The sweep's directory name: ``--name``, or ``after-<tag>`` made fit for a file name."""
+def _release_name(container: str, since: str, given: Optional[str]) -> str:
+    """The sweep's directory name: ``--name``, or ``after-<tag>`` made fit for a file name; none that is
+    taken. Its directory is made: a sweep started beside this one takes another (``sweep_file.reserve``)."""
     name = given if given is not None else "after-%s" % re.sub(r"[^A-Za-z0-9._-]", "-", since)
     try:
-        return workflow_mod.normalise(name)
+        return workflow_mod.normalise(reserve(container, workflow_mod.normalise(name)))
     except workflow_mod.WorkflowError as exc:
         raise RangeError("--name: %s" % exc) from None
 
@@ -482,9 +489,21 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
     if refusal:
         return refuse(refusal)
     base, head = resolve_commit(root, since), resolve_commit(root, "HEAD")
-    if not is_ancestor(root, base, head):
+    if not ws.is_ancestor(root, base, head):
         raise RangeError("%s is not an ancestor of HEAD" % since)
-    release = _release_name(since, name)
+    release = _release_name(ctx.workspace.container, since, name)
+    try:
+        return _run_sweep(ctx, store, since, release, base, head, conclude)
+    finally:
+        # Only the name's reservation, when no sweep was written there.
+        with contextlib.suppress(OSError):
+            os.rmdir(os.path.dirname(sweep_path(ctx.workspace.container, release)))
+
+
+def _run_sweep(
+    ctx: Context, store: home_state.Store, since: str, release: str, base: str, head: str, conclude: Conclude
+) -> int:
+    root = ctx.root
     # Both before any workflow is made: a sweep on one vendor leaves nothing behind.
     seated, crossed = range_review.seat(ctx, SWEEP), range_review.seat(ctx, SWEEP_CROSS)
     chunks = range_review.chunks_of(ctx, base, head)
@@ -524,43 +543,43 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
             [_binding(chunk, release, head) for chunk in ids],
         )
         for chunk_id, done in zip(ids, runs, strict=False):
-            data["chunks"].append(
-                {
-                    "id": chunk_id,
-                    "module": done.chunk.module,
-                    "workflow": done.ctx.workspace.workflow,
-                    "kind": SWEEP,
-                    "files": len(done.chunk.paths),
-                    "chars": done.chunk.chars,
-                    "coverage": None,
-                    "perspectives": vendors,
-                }
-            )
+            entry = _chunk_entry(chunk_id, done, done.chunk.module, SWEEP, vendors)
+            data["chunks"].append({**entry, "files": len(done.chunk.paths), "chars": done.chunk.chars})
         code = range_review.exit_of(runs)
         if code in (EXIT_OK, EXIT_FAILED):
             crossed_run, cut = _cross(ctx, data, runs, ids, names[-1], crossed, inert.path)
             conclude(crossed_run.ctx, crossed_run.exit)
-            meta = crossed_run.ctx.workspace.read_snapshot_meta()
-            data["chunks"].append(
-                {
-                    "id": CROSS,
-                    "module": CROSS_MODULE,
-                    "workflow": names[-1],
-                    "kind": SWEEP_CROSS,
-                    "coverage": None,
-                    "snapshot_sha256": meta.get("sha256"),
-                    "perspectives": crossing,
-                    "cut": cut,
-                }
-            )
+            entry = _chunk_entry(CROSS, crossed_run, CROSS_MODULE, SWEEP_CROSS, crossing)
+            frozen = crossed_run.ctx.workspace.read_snapshot_meta().get("sha256")
+            data["chunks"].append({**entry, "snapshot_sha256": frozen, "cut": cut})
             code = range_review.exit_of([*runs, crossed_run])
     if code == stage_gate.EXIT_SCOPE_STOP:
         return code  # no git after a scope stop, and the mirrors ask it for the blame hints
     data["withheld"] = _withheld([done.ctx.workspace.read_snapshot_meta() for done in runs])
-    data = refresh(ctx, data)
+    _say_sweep(ctx, refresh(ctx, data))
+    return code
+
+
+def _chunk_entry(
+    chunk_id: str, done: range_review.ChunkRun, module: str, kind: str, perspectives: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """What ``sweep.json`` lists of one workflow of the sweep; its coverage is filled by :func:`refresh`."""
+    return {
+        "id": chunk_id,
+        "module": module,
+        "workflow": done.ctx.workspace.workflow,
+        "kind": kind,
+        "coverage": None,
+        "perspectives": perspectives,
+    }
+
+
+def _say_sweep(ctx: Context, data: Dict[str, Any]) -> None:
+    """Print the finished sweep ``data``, as JSON or as text."""
     if ctx.as_json:
         emit_json(data)
-        return code
+        return
+    release = str(data["release"])
     out("release sweep %s: %d finding(s), $%.2f" % (release, len(data["findings"]), data["cost_usd"]))
     for chunk in data["chunks"]:
         module = plain(chunk["module"])
@@ -573,7 +592,6 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
         out(line)
     out("%s" % ctx.workspace.relative(sweep_path(ctx.workspace.container, release)))
     out("next: triage <ID> --workflow <workflow> for each finding, then release check")
-    return code
 
 
 def _cross(
@@ -589,8 +607,7 @@ def _cross(
     base, head = str(data["base_sha"]), str(data["head_sha"])
     scopes: List[Tuple[str, Sequence[str], Mapping[str, Any]]] = []
     for chunk_id, done in zip(ids, runs, strict=True):
-        scope = ws.read_json(done.ctx.workspace.scope_path, {})
-        scopes.append((chunk_id, done.chunk.paths, scope if isinstance(scope, dict) else {}))
+        scopes.append((chunk_id, done.chunk.paths, ws.read_object(done.ctx.workspace.scope_path) or {}))
     text, cut = inventory(data["prs"], scopes, range_review.chunk_limit(ctx))
     bound = _binding(CROSS, str(data["release"]), head)
     fields = {"base": base, "head": head, "module": CROSS_MODULE, **bound}
@@ -681,6 +698,10 @@ def cited(finding: Mapping[str, Any]) -> str:
     return "/".join(ws.repository_parts(str(finding.get("file") or "").strip()) or [])
 
 
+#: :meth:`Judge._fix_problem` of a commit no fix check of the sweep names.
+_NONE = "none"
+
+
 class Judge:
     """The five steps of ``release check`` for one sweep, one tag and one candidate.
 
@@ -709,12 +730,16 @@ class Judge:
                 problem = "sweep.json lists it, or the id %s, more than once" % plain(chunk_id)
             else:
                 problem = self._problem(chunk_id, workspace)
-            self.members.append(Member(chunk_id, workspace, _report(workspace), meta, problem))
+            self.members.append(Member(chunk_id, workspace, stage_gate.code_report(workspace), meta, problem))
         self.findings: Dict[str, Dict[str, Any]] = {}
         for member in self.members:
             if member.trusted:
                 self.findings.update(member.findings())
         self.fixes = [fix for member in self.members for fix in self._valid_fixes(member)]
+        #: What earlier sweeps left open, one line each (:func:`earlier`): step 4 fails on them too.
+        self.carried: List[str] = []
+        #: Those sweeps' own judges: a commit may be the fix of a finding only one of them has.
+        self.before: List[Judge] = []
 
     def _problem(self, chunk_id: str, workspace: ws.Workspace) -> str:
         """Why the workflow cannot be relied on as chunk ``chunk_id`` of this sweep; "" when it can."""
@@ -764,7 +789,7 @@ class Judge:
             if data is None or data.get("status") != fix_check.OK:
                 continue
             path = os.path.join(fix_check.commit_records_dir(member.workspace), name)
-            if _file_sha256(path) != detail.get("record_sha256"):
+            if home_state.file_sha256(path) != detail.get("record_sha256"):
                 continue
             fix = self._fix(member, data)
             if fix is not None:
@@ -775,7 +800,7 @@ class Judge:
         commit = data.get("commit")
         if data.get("release") != self.data.get("release") or data.get("sweep_head") != self.head:
             return None
-        if not ws.is_tree_id(commit) or not is_ancestor(self.root, str(commit), self.candidate):
+        if not ws.is_tree_id(commit) or not ws.is_ancestor(self.root, str(commit), self.candidate):
             return None
         keys = [str(key) for key in data.get("findings") or []]
         if not keys or any(key not in member.findings() for key in keys):
@@ -824,8 +849,9 @@ class Judge:
 
         A commit may fix findings of several chunks, each with a check of its
         own: they are judged together, each finding by the last that lists it.
+        One that no check of this sweep names may fix what an earlier one left.
         """
-        if not is_ancestor(self.root, self.head, self.candidate):
+        if not ws.is_ancestor(self.root, self.head, self.candidate):
             return ["the sweep's head %s is not in the candidate" % self.head[:12]]
         code, text, _ = ws.git(
             ["rev-list", "--first-parent", "%s..%s" % (self.head, self.candidate)], self.root
@@ -834,18 +860,28 @@ class Judge:
             return ["git could not list the commits after the sweep"]
         problems: List[str] = []
         for commit in text.split():
-            records_of = [fix for fix in self.fixes if fix.commit == commit]
-            if not records_of:
+            said = [
+                why for why in (judge._fix_problem(commit) for judge in [self, *self.before]) if why != _NONE
+            ]
+            if not said:
                 problems.append("%s came after the sweep and no fix check names it" % commit[:12])
-                continue
-            latest = {key: fix for fix in records_of for key in fix.findings}
-            if any(fix.answers.get(key) != fix_check.FIXED for key, fix in latest.items()):
-                problems.append("%s: a finding it was to fix is not fixed" % commit[:12])
-            elif any(fix.new_problems for fix in latest.values()):
-                problems.append("%s: its fix check found new problems" % commit[:12])
-            elif not self._within_scope(latest, records_of[-1].changed):
-                problems.append("%s changed files outside its findings' scope" % commit[:12])
+            elif any(said):
+                problems.append("%s%s" % (commit[:12], next(why for why in said if why)))
         return problems
+
+    def _fix_problem(self, commit: str) -> str:
+        """Why this sweep's fix checks do not clear ``commit``; "" when they do, ``_NONE`` for no check."""
+        records_of = [fix for fix in self.fixes if fix.commit == commit]
+        if not records_of:
+            return _NONE
+        latest = {key: fix for fix in records_of for key in fix.findings}
+        if any(fix.answers.get(key) != fix_check.FIXED for key, fix in latest.items()):
+            return ": a finding it was to fix is not fixed"
+        if any(fix.new_problems for fix in latest.values()):
+            return ": its fix check found new problems"
+        if not self._within_scope(latest, records_of[-1].changed):
+            return " changed files outside its findings' scope"
+        return ""
 
     def covered(self) -> Optional[Failure]:
         """Step 2: every file of the range was reviewed, whole, from every perspective, each on two vendors.
@@ -895,7 +931,8 @@ class Judge:
                 failed.append("%s: reviewed on one vendor only: %s" % (name, ", ".join(single)))
             if missing or single:
                 continue
-            if _coverage_word(member.report) != "complete":
+            # A chunk whose files were all withheld has nothing more to cover; ``withheld`` names them.
+            if _coverage_word(member.report) not in ("complete", "withheld"):
                 partial.append("%s: coverage is %s" % (name, _coverage_word(member.report)))
         if kinds.count(SWEEP_CROSS) != 1 and not failed:
             failed.append("the sweep has no cross-change round")
@@ -912,7 +949,7 @@ class Judge:
         seen: Set[str] = set()
         for member in self.members:
             seen.update(str(path) for path in member.meta.get("changed_paths") or [])
-        left = [snapshot_mod.shown_name(str(entry["path"])) for entry in entries]
+        left = [plain(str(entry["path"])) for entry in entries]
         return ["%s is in no chunk of the sweep" % path for path in left if path not in seen]
 
     def triaged(self) -> Optional[Failure]:
@@ -924,20 +961,26 @@ class Judge:
 
     def settled(self) -> Optional[Failure]:
         """Step 4: every critical or high finding is fixed, or deferred by the human."""
+        still_open = [line for _, line in self.open_blocking()] + self.carried
+        return Failure(4, "open-blocking", still_open) if still_open else None
+
+    def open_blocking(self) -> List[Tuple[str, str]]:
+        """Each critical or high finding neither fixed nor deferred: its key, and the line that says so."""
         deferred: Set[str] = set()
         for member in self.members:
             deferred.update(str(d.get("finding")) for d in _deferrals(member.workspace, self.data))
-        still_open: List[str] = []
+        still_open: List[Tuple[str, str]] = []
         for key, finding in self.findings.items():
             triage = finding.get("triage")
             if finding.get("severity") not in BLOCKING or key in deferred:
                 continue
             if triage == "duplicate":
                 if not self._primary(key, finding):
-                    still_open.append("%s (duplicate, and its note names no blocking finding)" % key)
-            elif triage in DEFERRABLE and not (triage == "accepted" and self.fixed(key)):
-                still_open.append("%s (%s)" % (key, triage))
-        return Failure(4, "open-blocking", still_open) if still_open else None
+                    line = "%s (duplicate, and its note names no blocking finding)" % key
+                    still_open.append((key, line))
+            elif not (triage == "accepted" and self.fixed(key)):
+                still_open.append((key, "%s (%s)" % (key, triage or "needs-triage")))
+        return still_open
 
     def _primary(self, key: str, finding: Mapping[str, Any]) -> str:
         """The blocking finding ``key`` was triaged a duplicate of; "" when there is none.
@@ -965,18 +1008,93 @@ class Judge:
         Counted: one whose base is in the candidate's history, or unknown. A
         base before the tag is no reason to leave it out: it may have been
         merged after the tag. The owner clears a stale one with ``stop clear``.
+        A Project's tasks run in worktrees of their own, and count as well.
         """
         found: List[str] = []
-        for workspace, stop in stage_gate.fix_stopped(self.ctx.workspace, store_of(self.ctx)):
+        store = store_of(self.ctx)
+        stopped = [(item, stop, "") for item, stop in stage_gate.fix_stopped(self.ctx.workspace, store)]
+        here = {item.workflow for item, _, _ in stopped}
+        try:
+            runs = _project_runs(self.root)
+        except project_store.ProjectError as exc:
+            return Failure(5, "open-fix-check", ["the Projects could not be read: %s" % plain(str(exc))])
+        for item in runs:
+            elsewhere = stage_gate.recorded_fix_stop(item, store)
+            if elsewhere is not None and item.workflow not in here:
+                stopped.append((item, elsewhere, " (in %s)" % plain(item.root)))
+        for workspace, stop, where in stopped:
             name = workspace.workflow
             base = workflow_mod.read_task(workspace.dir, name)[1].get("base_sha")
-            if ws.is_tree_id(base) and not is_ancestor(self.root, str(base), self.candidate):
+            if ws.is_tree_id(base) and not ws.is_ancestor(self.root, str(base), self.candidate):
                 continue
-            found.append("%s: %s" % (name, stop.note))
+            found.append("%s%s: %s" % (name, where, stop.note))
         if not found:
             return None
         stale = "a workflow that is not in this release counts too, until its owner clears it: stop clear"
         return Failure(5, "open-fix-check", [*found, stale])
+
+
+def _project_runs(root: str) -> List[ws.Workspace]:
+    """The workflows of this repository's Projects whose worktree is there; none where no Project can be.
+
+    ``ProjectError`` when there may be some and they cannot be read.
+    """
+    try:
+        if git_pointers.main_of(home_state.common_dir(root)) is None:
+            return []
+    except home_state.HomeStateError:
+        return []
+    place = project_store.locate(root)
+    unread = project_store.unreadable(place)
+    if unread:
+        raise project_store.ProjectError("%s is damaged" % ", ".join(unread))
+    return project_store.run_workspaces(place)
+
+
+def earlier(judge: Judge) -> Tuple[List[str], List[str]]:
+    """What the sweeps before ``judge``'s, from the same commit, left open: the lines that block, and notes.
+
+    A finding a later sweep found again, critical or high, is that sweep's to
+    settle and is left out, so none counts twice. A sweep that is not in the
+    candidate's history, or a workflow that cannot be relied on, blocks
+    nothing -- no command could clear it -- and is said in a note.
+    """
+    lines: List[str] = []
+    notes: List[str] = []
+    later = [f for f in judge.findings.values() if f.get("severity") in BLOCKING]
+    for data in reversed(sweeps(judge.ctx.workspace.container)):
+        name = str(data["release"])
+        if data.get("base_sha") != judge.tag_sha or name == judge.data.get("release"):
+            continue
+        try:
+            old = Judge(judge.ctx, data, judge.tag_sha, judge.candidate)
+        except workflow_mod.WorkflowError as exc:
+            notes.append("the earlier sweep %s was not read: %s" % (name, exc))
+            continue
+        for member in old.members:
+            if not member.trusted:
+                notes.append(
+                    "%s of the earlier sweep %s was not read: %s" % (member.id, name, member.problem)
+                )
+        still_open = [
+            (key, line)
+            for key, line in old.open_blocking()
+            if not any(_found_again(old.findings[key], other) for other in later)
+        ]
+        if not ws.is_tree_id(old.head) or not ws.is_ancestor(judge.root, old.head, judge.candidate):
+            if still_open:
+                keys = ", ".join(key for key, _ in still_open)
+                notes.append("the earlier sweep %s is not of this candidate; it left open %s" % (name, keys))
+            continue
+        judge.before.append(old)
+        lines += ["%s:%s" % (name, line) for _, line in still_open]
+        later += [f for f in old.findings.values() if f.get("severity") in BLOCKING]
+    return lines, [plain(note) for note in notes]
+
+
+def _found_again(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """Whether two sweeps' findings are one: the same place and words, whichever seats reported them."""
+    return are_duplicates(dict(old, reported_by=["earlier"]), dict(new, reported_by=["later"]))
 
 
 def _ids_in(value: Any) -> List[str]:
@@ -987,14 +1105,6 @@ def _ids_in(value: Any) -> List[str]:
         if isinstance(name, str):
             found.append(name)
     return found
-
-
-def _file_sha256(path: str) -> Optional[str]:
-    try:
-        with open(path, "rb") as handle:
-            return hashlib.sha256(handle.read()).hexdigest()
-    except OSError:
-        return None
 
 
 def last_tag(root: str, candidate: str) -> str:
@@ -1017,16 +1127,18 @@ def check(ctx: Context, candidate: Optional[str], since: Optional[str]) -> int:
     root = ctx.root
     cut: Optional[Dict[str, Any]] = None
     withheld: List[str] = []
+    passed_over: List[str] = []
     try:
         head = resolve_commit(root, "HEAD" if candidate is None else candidate)
         tag = last_tag(root, head) if since is None else since
         tag_sha = resolve_commit(root, tag)
-        if not is_ancestor(root, tag_sha, head):
+        if not ws.is_ancestor(root, tag_sha, head):
             raise RangeError("%s is not an ancestor of the candidate" % tag)
         data = sweep_of(ctx.workspace.container, base=tag_sha) or {}
         if data:
             judge = Judge(ctx, data, tag_sha, head)
             cut, withheld = judge.cross_change_cut(), judge.withheld()
+            judge.carried, passed_over = earlier(judge)
             failure = judge.first_failure()
         else:
             failure = Failure(1, "missing", ["no sweep since %s: run release sweep --since %s" % (tag, tag)])
@@ -1048,9 +1160,10 @@ def check(ctx: Context, candidate: Optional[str], since: Optional[str]) -> int:
                 "detail": [] if failure is None else failure.detail,
                 "cross_change_cut": cut,
                 "withheld": withheld,
+                "earlier": passed_over,
             }
         )
-    notes = [line for line in (_cut_line(cut), _withheld_line(withheld)) if line]
+    notes = [line for line in (_cut_line(cut), _withheld_line(withheld), *passed_over) if line]
     if failure is None:
         if not ctx.as_json:
             out("release check: %s is ready (%s, since %s)" % (head[:12], data.get("release"), tag))
@@ -1079,12 +1192,19 @@ class _Found(NamedTuple):
 def _find(ctx: Context, keys: Sequence[str], since: Optional[str]) -> _Found:
     """The findings ``keys`` name, all of one chunk; :class:`RangeError` otherwise.
 
-    They are of the latest sweep, or with ``since`` of the one ``release check --since`` reads.
+    They are of the latest sweep, or with ``since`` of the one ``release check --since`` reads;
+    ``NAME:c01/F3`` is of the sweep called ``NAME``, whichever is the latest.
     """
+    names = {key.rpartition(":")[0] for key in keys}
+    if len(names) > 1:
+        raise RangeError("the findings are of several sweeps (%s): one at a time" % ", ".join(sorted(names)))
+    (name,) = names or {""}
+    keys = [key.rpartition(":")[2] for key in keys]
     base = None if since is None else resolve_commit(ctx.root, since)
-    data = sweep_of(ctx.workspace.container, base=base)
+    container = ctx.workspace.container
+    data = sweep_named(container, name) if name else sweep_of(container, base=base)
     if data is None:
-        where = "" if since is None else " since %s" % since
+        where = " %s" % plain(name) if name else "" if since is None else " since %s" % since
         raise RangeError("no sweep%s: run release sweep first" % where)
     parsed = [KEY_RE.match(key) for key in keys]
     bad = [key for key, match in zip(keys, parsed, strict=True) if match is None]
@@ -1103,7 +1223,7 @@ def _find(ctx: Context, keys: Sequence[str], since: Optional[str]) -> _Found:
         interventions.observe_pending(chunk_ctx)
     except (workflow_mod.WorkflowError, cast_mod.CastError, records.RecordsError) as exc:
         raise RangeError(str(exc)) from None
-    reported = _dicts(_report(chunk_ctx.workspace).get("findings"))
+    reported = _dicts(stage_gate.code_report(chunk_ctx.workspace).get("findings"))
     known = {finding_key(chunk_id, f.get("id")): f for f in reported}
     unknown = [key for key in keys if key not in known]
     if unknown:
@@ -1143,14 +1263,10 @@ def defer(
     keys: Sequence[str],
     note: Any,
     conclude: Conclude,
-    env: Optional[Mapping[str, str]] = None,
     since: Optional[str] = None,
 ) -> int:
     """``release defer <chunk>/<ID> --note T``: the human releases with this finding open, in their words."""
-    refusal = stage_gate.human_gate_refusal(store_of(ctx), note, env)
-    if refusal:
-        return refuse(refusal)
-    refused = redaction_refused(note)
+    refused = note_refused(store_of(ctx), note)
     if refused is not None:
         return refused
 
@@ -1200,14 +1316,16 @@ def fix_check_commit(
         if stop:
             return refuse(stop)
         if fix_check.STAGE not in cast_mod.stages_of(found.cast):
-            raise RangeError("the findings of the cross-change round have no fix checker: sweep again")
+            raise RangeError(
+                "the findings of the cross-change round have no fix checker: sweep again, or defer them"
+            )
         undecided = [key for key, f in found.findings.items() if f.get("triage") != "accepted"]
         if undecided:
             raise RangeError("not accepted: %s" % ", ".join(undecided))
         commit = resolve_commit(root, ref)
         head = str(found.data["head_sha"])
         parent = first_parent(root, commit)
-        if not parent or commit == head or not is_ancestor(root, head, commit):
+        if not parent or commit == head or not ws.is_ancestor(root, head, commit):
             raise RangeError("%s does not come after the sweep's head %s" % (ref, head[:12]))
         tree = snapshot_mod.tree_of(root, commit)
         changed = changed_paths(root, commit)

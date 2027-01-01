@@ -1,6 +1,6 @@
 """``status`` and ``jobs list|show|cancel``: reads that never write.
 
-``jobs wait`` and its exits are P9's, in ``test_commands`` and ``test_stage_worker``.
+``jobs wait`` and its exits are in ``test_commands`` and ``test_stage_worker``.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ class TestStatus(CliCase):
     def test_a_cast_that_does_not_load_is_said(self):
         self.start()
         path = cast_mod.cast_path(self.workspace())
-        ws.write_json(path, dict(ws.read_json(path, {}), tier="edited"))
+        ws.write_json(path, dict(ws.read_json(path, {}), written_by="edited"))
         out = self.status()
         self.assertIn("cast: does not load", out)
 
@@ -84,7 +84,7 @@ class TestStatus(CliCase):
         self.assertIn("live run: architect (pid %d)" % os.getpid(), out)
 
     def test_a_fix_stop_and_a_missing_callers_scope_are_said(self):
-        """T5: the workflow's own stop with its report, and the scope the last round went without."""
+        """The workflow's own stop with its report, and the scope the last round went without."""
         self.start()
         workspace = self.workspace()
         state = workspace.read_state()
@@ -129,7 +129,7 @@ class TestStatus(CliCase):
         self.assertIn("review", out)
 
 
-#: ``status --json``'s keys, in order: ``coverage`` sits after the code half (T3 PR 2).
+#: ``status --json``'s keys, in order: ``coverage`` sits after the code half.
 STATUS_KEYS = [
     "workflow",
     "cast",
@@ -167,7 +167,7 @@ NO_COVERAGE = {
 
 
 class TestCoverage(CliCase):
-    """What ``status`` says of the coverage each review's last report recorded (1.x ``review status``)."""
+    """What ``status`` says of the coverage each review's last report recorded."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -209,7 +209,7 @@ class TestCoverage(CliCase):
     def test_a_report_from_before_coverage(self):
         self.report({"iteration": 1, "counts": {}, "coverage": "complete"})
         self.assertIsNone(self.payload()["coverage"]["code"])
-        self.assertIn("coverage: not recorded -- this report predates it\n", self.status())
+        self.assertIn("coverage: unreadable\n", self.status())
 
 
 class TestJobs(CliCase):
@@ -252,11 +252,10 @@ class TestJobs(CliCase):
             ({"status": "succeeded", "stage_exit": 0}, 0),
             ({"status": "succeeded"}, 0),
             ({"status": "failed"}, 1),
-            ({"status": "succeeded", "output_written": False}, 1),
         )
         for job, expected in rows:
             with self.subTest(job=job):
-                self.assertEqual(status_mod.job_exit(job), expected)
+                self.assertEqual(jobs_mod.job_exit(job), expected)
 
 
 class TestCoverageValues(unittest.TestCase):

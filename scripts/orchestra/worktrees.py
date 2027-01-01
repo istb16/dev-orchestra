@@ -3,7 +3,7 @@
 A unit that could run beside another gets a worktree of its own, made from
 the user's working tree as it is -- uncommitted edits and untracked files
 included -- so the agent sees what the user sees, and nothing it does reaches
-the user's tree until ``units merge`` brings it back.
+the user's tree until its merge (``units_merge``) brings it back.
 
 The worktree is made without touching the user's index, HEAD or branches: the
 tree is written through a throwaway index (``ws.write_tree``), wrapped in an
@@ -27,7 +27,7 @@ import stat
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence
 
 from . import protected, push_guard
 from . import workspace as ws
@@ -65,6 +65,11 @@ def excludes(workspace: ws.Workspace, links: Sequence[str] = ()) -> List[str]:
     return found + [name for name in links if name not in found]
 
 
+def links_of(record: Mapping[str, Any]) -> List[str]:
+    """The names linked into the worktree a unit's ``record`` names, as :func:`create` recorded them."""
+    return [str(link) for link in (record.get("links") or [])]
+
+
 def units_dir(root: str) -> str:
     """``<parent>/<repo>.units``: where every unit worktree of ``root`` is made."""
     parent, repo = os.path.split(os.path.abspath(root))
@@ -74,26 +79,6 @@ def units_dir(root: str) -> str:
 def location(root: str, base_commit: str, name: str) -> str:
     """``<parent>/<repo>.units/<id8>-<name>``: beside the repository, never inside it."""
     return os.path.join(units_dir(root), "%s-%s" % (base_commit[:8], name))
-
-
-def linked_roots(common: str) -> List[str]:
-    """The tops of the linked worktrees of the git directory ``common``, as its own files name them.
-
-    Runs no git. A role can write those files, so each path is normalised as
-    text only: a caller vouches for it before anything there is opened.
-    """
-    directory = os.path.join(common, "worktrees")
-    try:
-        names = sorted(os.listdir(directory))
-    except OSError:
-        return []
-    found = []
-    for name in names:
-        own = os.path.join(directory, name)
-        marker = ws.read_text(os.path.join(own, "gitdir")).strip()
-        if marker:
-            found.append(os.path.dirname(os.path.normpath(os.path.join(own, marker))))
-    return found
 
 
 def _ignored(root: str, name: str) -> bool:
@@ -157,16 +142,6 @@ class _Checked(NamedTuple):
 _UNTOLD_SKIPS = ("not in the main tree", "outside the repository")
 
 
-def _within(base: str, path: str) -> bool:
-    """Whether ``path``, every link resolved, is ``base`` or below it."""
-    real_base = os.path.normcase(os.path.realpath(base))
-    real = os.path.normcase(os.path.realpath(path))
-    try:
-        return os.path.commonpath([real_base, real]) == real_base
-    except ValueError:
-        return False  # another drive
-
-
 def _check_copy(root: str, worktree: str, relative: str) -> _Checked:
     """A copy of ``relative`` from ``root`` to ``worktree``: its paths, or why it is skipped."""
     parts = ws.repository_parts(relative)
@@ -181,7 +156,7 @@ def _check_copy(root: str, worktree: str, relative: str) -> _Checked:
     if not os.path.isfile(source):
         return _Checked("not a file")
     # Checked again resolved, in case a step became a link after the walk above.
-    if not _within(root, source) or not _within(worktree, target):
+    if not ws.within(root, source) or not ws.within(worktree, target):
         return _Checked("a link")
     return _Checked("", source, target)
 
@@ -267,8 +242,8 @@ def create(
     base_tree, tree_error = ws.write_tree_or_error(root, excludes(workspace, wanted))
     if not base_tree:
         raise WorktreeError("git could not record the working tree (%s)" % (tree_error or "no reason given"))
-    code, head, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
-    parents = ["-p", head.strip()] if code == 0 and head.strip() else []
+    head = ws.head_commit(root)
+    parents = ["-p", head] if head else []
     code, out, err = ws.git(
         ["commit-tree", "--no-gpg-sign", base_tree, *parents, "-m", _commit_message(name)],
         root,
@@ -353,17 +328,13 @@ def _git_remove(root: str, path: str) -> None:
         raise PermissionError("git worktree remove failed: %s" % err.strip())
 
 
-def _same_path(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
-
-
 def _commit_message(name: str) -> str:
     return "dev-orchestra unit %s" % name
 
 
 def _unit_commit(root: str, base_commit: Any, name: str) -> bool:
     """Whether ``base_commit`` is the full id of a commit ``create`` made for unit ``name``."""
-    if not isinstance(base_commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base_commit):
+    if not ws.is_tree_id(base_commit):
         return False
     code, out, _ = ws.git(["cat-file", "commit", base_commit], root)
     if code != 0:
@@ -388,7 +359,7 @@ def _is_unit_worktree(root: str, path: str, base_commit: Any, name: str) -> bool
     expected = location(root, str(base_commit), name)
     if ws.is_link(os.path.dirname(expected)):
         return False
-    return _same_path(path, expected)
+    return ws.same_path(path, expected)
 
 
 def remove(root: str, record: Dict[str, Any], name: str) -> bool:
@@ -537,11 +508,14 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
         header, tab, raw = entry.partition(b"\t")
         if not tab:
             continue
-        name = os.fsdecode(raw)
+        name = ws.decode_name(raw)
         parts = name.split("/")
         target = os.path.join(path, *parts)
         steers = ("/" + name.casefold()).endswith(files) or any(p.casefold() in directories for p in parts)
-        leaves = header.startswith(b"120000") and not _within(path, target)
+        link = header.startswith(b"120000")
+        if ws.misnamed(raw) and (steers or link):
+            raise WorktreeError("%s cannot be removed from the worktree: its name is not UTF-8" % plain(name))
+        leaves = link and not ws.within(path, target)
         if not steers and not leaves:
             continue
         if ws.linked_on_path(path, parts[:-1]):
@@ -602,7 +576,7 @@ def _listed_at(root: str, path: str, head: str) -> bool:
     for block in out.split("\n\n"):
         lines = block.strip().split("\n")
         where = lines[0]
-        if where.startswith("worktree ") and _same_path(where[len("worktree ") :], path):
+        if where.startswith("worktree ") and ws.same_path(where[len("worktree ") :], path):
             return "HEAD %s" % head in lines
     return False
 
@@ -618,7 +592,7 @@ def remove_inert(root: str, path: str, head: str) -> bool:
     if not isinstance(path, str) or not path or not ws.is_tree_id(head):
         return False
     expected = inert_location(root, head)
-    if not _same_path(path, expected) or ws.is_link(os.path.dirname(expected)):
+    if not ws.same_path(path, expected) or ws.is_link(os.path.dirname(expected)):
         return False
     if not os.path.lexists(expected):
         ws.git(["worktree", "prune"], root)

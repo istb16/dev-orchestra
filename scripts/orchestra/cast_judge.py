@@ -1,4 +1,4 @@
-"""The casting judge: one light run per casting point that may add to the cast, never take away (T6 plan, 3).
+"""The casting judge: one light run per casting point that may add to the cast, never take away.
 
 ``cast_points.apply_point`` asks it at ``pre`` (before the architect) and at
 ``post`` (on the plan the architect wrote), beside the rules. It reads the
@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import cast as cast_mod
 from . import casting, execution_tree, pipeline, stage_runner
@@ -87,8 +87,8 @@ gives them. {units}
 """
 
 
-class JudgeError(ValueError):
-    """An answer that is not one: the rules' cast is used."""
+class ReplyError(ValueError):
+    """A judge's, or the approver's, reply that is no answer."""
 
 
 class Interrupted(Exception):
@@ -133,49 +133,60 @@ def prompt(request: str, decisions: str, plan: str, units: Sequence[str], stats:
 # --------------------------------------------------------------------------- the answer
 
 
+def reply_json(text: str, pairs: Optional[Callable[[List[Tuple[str, Any]]], Any]] = None) -> Dict[str, Any]:
+    """The JSON object ``text`` is, bare or in one code fence; :class:`ReplyError` for anything else.
+
+    ``pairs`` is ``json``'s ``object_pairs_hook``, which may raise one too.
+    """
+    reply = text.strip()
+    wrapped = _FENCED_REPLY.match(reply)
+    try:
+        data = json.loads(wrapped.group(1) if wrapped else reply, object_pairs_hook=pairs)
+        # A lone surrogate is valid JSON and nothing can write it down.
+        json.dumps(data, ensure_ascii=False).encode("utf-8")
+    except ReplyError:
+        raise
+    except UnicodeError:
+        raise ReplyError("the reply holds text that is not UTF-8") from None
+    except (ValueError, RecursionError):
+        raise ReplyError("the reply is not one JSON object and nothing else") from None
+    if not isinstance(data, dict):
+        raise ReplyError("the reply is not a JSON object")
+    return data
+
+
 def _entries(value: Any, what: str) -> List[Dict[str, Any]]:
     if value is None:
         return []
     if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
-        raise JudgeError("%s is not a list of objects" % what)
+        raise ReplyError("%s is not a list of objects" % what)
     return value
 
 
 def _named(entry: Dict[str, Any], key: str, what: str) -> Tuple[str, str]:
     name, reason = entry.get(key), entry.get("reason")
     if not isinstance(name, str) or not name.strip():
-        raise JudgeError("an entry of %s has no %s" % (what, key))
+        raise ReplyError("an entry of %s has no %s" % (what, key))
     text = " ".join(reason.split()) if isinstance(reason, str) else ""
     return name.strip(), text[:MAX_REASON]
 
 
 def parse(text: str, units: Sequence[str]) -> Answer:
-    """The :class:`Answer` in a judge's reply; :class:`JudgeError` for one that cannot be read.
+    """The :class:`Answer` in a judge's reply; :class:`ReplyError` for one that cannot be read.
 
     ``units`` are the plan's (none at ``pre``). A name or a key outside the
     closed list is dropped into ``ignored``, and what is past a limit is cut
     off; the answer still counts.
     """
-    reply = text.strip()
-    wrapped = _FENCED_REPLY.match(reply)
-    try:
-        data = json.loads(wrapped.group(1) if wrapped else reply)
-        # A lone surrogate is valid JSON and nothing can write it down.
-        json.dumps(data, ensure_ascii=False).encode("utf-8")
-    except UnicodeError:
-        raise JudgeError("the reply holds text that is not UTF-8") from None
-    except (ValueError, RecursionError):
-        raise JudgeError("the reply is not JSON") from None
-    if not isinstance(data, dict):
-        raise JudgeError("the reply is not a JSON object")
+    data = reply_json(text)
     risk = data.get("risk")
     if not isinstance(risk, str) or risk not in RISKS:
-        raise JudgeError("risk is not one of %s" % ", ".join(RISKS))
+        raise ReplyError("risk is not one of %s" % ", ".join(RISKS))
     ignored: List[str] = ["key:%s" % key for key in data if key not in _KEYS]
 
     asked = data.get("perspectives")
     if asked is not None and not isinstance(asked, dict):
-        raise JudgeError("perspectives is not an object")
+        raise ReplyError("perspectives is not an object")
     perspectives: List[Dict[str, str]] = []
     for stage, listed in (asked or {}).items():
         if stage not in casting.REVIEWING:
@@ -231,21 +242,29 @@ def _stats(ctx: Context, history: Sequence[Member]) -> str:
     return "\n".join(lines)
 
 
-def _ask(
-    ctx: Context, cast: Dict[str, Any], point: str, texts: Tuple[str, str, str], history: Sequence[Member]
+def ask_once(
+    ctx: Context,
+    cast: Mapping[str, Any],
+    seat: Mapping[str, Any],
+    write: Callable[[], str],
+    detail: Dict[str, Any],
+    read: Callable[[str], Any],
+    role: str = cast_mod.JUDGE_ROLE,
+    event: str = pipeline.JUDGE_EVENT,
 ) -> stage_runner.JudgeRun:
-    seat = cast_mod.judge_seat(cast)
-    if seat.get("refused"):
-        return stage_runner.JudgeRun(None, str(seat["refused"]))
-    request, decisions, plan = texts
-    units = [unit.name for unit in casting.units_of(plan)]
+    """The one run of ``seat`` as ``role`` on the prompt ``write`` gives, in an empty temporary directory.
+
+    With a refused seat, or one with no provider, nothing is spent; a spent
+    budget of ``event`` runs nothing either. Both, as a failed run, are a
+    ``JudgeRun`` with no answer.
+    """
+    if seat.get("refused") or not seat.get("provider"):
+        return stage_runner.JudgeRun(None, str(seat.get("refused") or "the cast holds no %s" % role))
     try:
-        ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data)).consume(
-            pipeline.JUDGE_EVENT
-        )
-        body = prompt(request, decisions, plan, units, _stats(ctx, history))
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(event)
+        body = write()
         with tempfile.TemporaryDirectory(
-            prefix="dev-orchestra-judge-", ignore_cleanup_errors=True
+            prefix="dev-orchestra-%s-" % role, ignore_cleanup_errors=True
         ) as directory:
             return stage_runner.run_judge(
                 ctx.workspace,
@@ -255,9 +274,11 @@ def _ask(
                 body,
                 directory,
                 JUDGE_SECONDS,
-                {"point": point},
-                lambda reply: parse(reply, units),
+                detail,
+                read,
                 cast=cast,
+                role=role,
+                event=event,
             )
     except (ledger_mod.BudgetExhausted, OSError) as exc:
         return stage_runner.JudgeRun(None, str(exc))
@@ -265,16 +286,23 @@ def _ask(
 
 def judge(
     ctx: Context, cast: Dict[str, Any], point: str, texts: Tuple[str, str, str], history: Sequence[Member]
-) -> Optional[Verdict]:
-    """What the judge says at ``point``; None for a cast started before there was one.
+) -> Verdict:
+    """What the judge says at ``point``.
 
     ``texts`` are the request, the decisions and the plan ("" at ``pre``);
     ``history`` the workflows the counts are read from. :class:`Interrupted`
     when the run was ended from outside, which is no failure to go on from.
     """
-    if not cast_mod.judge_seat(cast):
-        return None
-    found = _ask(ctx, cast, point, texts, history)
+    request, decisions, plan = texts
+    units = [unit.name for unit in casting.units_of(plan)]
+    found = ask_once(
+        ctx,
+        cast,
+        cast_mod.judge_seat(cast),
+        lambda: prompt(request, decisions, plan, units, _stats(ctx, history)),
+        {"point": point},
+        lambda reply: parse(reply, units),
+    )
     if execution_tree.interrupted():
         raise Interrupted("the casting judge was interrupted; nothing else was run")
     if found.answer is not None:

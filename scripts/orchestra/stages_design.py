@@ -1,34 +1,26 @@
 """The design half of the 2.0 pipeline: ``start``, the questions, the plan and its review.
 
-1.x left the order of these stages to the orchestrator's reading of the skill:
-it wrote the architect's prompt itself, chose ``--output .ai/plan.md``, ran
-``review run --design`` when it judged a round was due, and approved when it
-thought the user had said yes. Each step was a command anyone could run at any
-time with any arguments. 2.0 makes each stage one command whose seat comes
-from ``cast.json`` (``cast.load``), whose order is ``stage_gate.check``'s,
-and whose prompt the CLI builds from what the workflow recorded:
+Each stage is one command whose seat comes from ``cast.json``
+(``cast.load``), whose order is ``stage_gate.check``'s, and whose prompt the
+CLI builds from what the workflow recorded:
 
 - ``start`` resolves the cast once, freezes the global ``tests.commands``
-  and the writing roles' instructions (``instructions.write_frozen``, T4),
+  and the writing roles' instructions (``instructions.write_frozen``),
   records their digests in the 2.0 home, keeps the request, and links the
-  workflow to its task (``task.json``, T3);
+  workflow to its task (``task.json``);
 - ``questions ask`` runs the questioner seat on the request and records the
   blocks it prints (``questions record`` and ``questions answer`` are the
-  conductor's and the human's side, ported from 1.x ``cli_questions``);
+  conductor's and the human's side);
 - ``design`` runs the architect seat on the request, the decisions, the
   recent history and -- for a revision -- the reviewed plan with its triaged
   findings, and saves what the architect prints as ``plan.md``. The
   architect is never asked to write a file: its preamble says it may not;
 - ``design review`` fans the plan out over the cast's design-review seats,
-  as 1.x ``review run --design`` did, without the panel planning (no
-  ``when``, no trimming: exactly the cast's seats);
+  exactly those: no ``when``, no trimming;
 - ``triage --design`` records the conductor's decision on each finding;
 - ``design approve`` records the human's yes with their words verbatim,
-  attributed and checked against live runs (T2 plan, 4c);
-- ``design delegate`` approves in the human's place, at ``gates.level: C``
-  only: the rules of the bar decide (``delegation``), and one run of the
-  approver (``approver``) can still leave it to the human. These two are the
-  only callers of ``approval.record`` (a static test checks it).
+  attributed and checked against live runs. ``design delegate``, which
+  approves in the human's place, is in ``stages_delegate``.
 
 Every handler takes a :class:`Context` and returns the exit code. A handler
 that launches a role holds the live-run marker while it runs
@@ -38,42 +30,33 @@ that launches a role holds the live-run marker while it runs
 
 from __future__ import annotations
 
-import json
 import os
 import sys
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from . import approval as approval_mod
+from . import cast as cast_mod
 from . import (
-    WORKER_COMMAND,
-    approver,
     cast_judge,
     cast_points,
     casting,
-    delegation,
+    design_recheck,
     diffcheck,
-    fix_check,
     home_state,
     host,
     instructions,
     interventions,
     peers,
-    pipeline,
     project_start,
-    protected,
-    records,
     review,
+    review_base,
+    round_output,
     stage_gate,
     stage_runner,
-    stop_kinds,
-    units_merge,
     worktrees,
 )
-from . import acceptance as acceptance_mod
-from . import approval as approval_mod
-from . import cast as cast_mod
 from . import config as config_mod
 from . import fallback as fallback_mod
-from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import questions as questions_mod
@@ -85,10 +68,17 @@ from .config_policy import file_warnings
 from .console import emit_json, err, out, plain
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
-from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
+from .stage_context import (
+    Context,
+    budget_spent,
+    cast_and_checked,
+    cast_and_gate,
+    mirror_approval,
+    redaction_refused,
+)
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
-from .worker import STAGE_FLAG
+from .stage_detach import detach_stage, detachable
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -167,7 +157,7 @@ unrelated code alone. Where the request is vague, or the code contradicts it, sa
 plan instead of papering over it.
 """
 
-#: The output rules an ``unparsed`` retry repeats after ``fallback.FORMAT_REMINDER`` (T4).
+#: The output rules an ``unparsed`` retry repeats after ``fallback.FORMAT_REMINDER``.
 QUESTIONER_RULE = QUESTIONER_TEMPLATE.split("## Your answer\n\n", 1)[1]
 ARCHITECT_RULE = ARCHITECT_TEMPLATE.split("## The plan\n\n", 1)[1]
 
@@ -208,10 +198,6 @@ This plan had no design review. Give the whole revised plan, not a list of edits
 
 {plan}
 """
-
-
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
 
 
 # --------------------------------------------------------------------------- start
@@ -260,10 +246,10 @@ def start(
     ``project`` is the Project's task ``project_start.prepare`` found; its
     claim is released when this fails, or raises.
 
-    ``task.json`` links the workflow to its task (T3 plan, section 6): the
-    ``--task`` given, or the workflow's own ``workflow:<id>``, with the
-    commit HEAD names as ``base_sha`` -- where ``report metrics`` starts
-    looking for the commit that carried the accepted change.
+    ``task.json`` links the workflow to its task: the ``--task`` given, or the
+    workflow's own ``workflow:<id>``, with the commit HEAD names as
+    ``base_sha`` -- where ``report metrics`` starts looking for the commit that
+    carried the accepted change.
     """
     code: Optional[int] = None
     try:
@@ -296,8 +282,8 @@ def _start(
     refusal = stage_gate.start_refusal(workspace, loaded, store, text)
     if refusal:
         return _refuse(refusal)
-    # Preflight (T4 plan, 2.5): a provider whose credential is refused is
-    # unavailable before any seat is chosen, so diversity is the final seats'.
+    # Preflight: a provider whose credential is refused is unavailable before
+    # any seat is chosen, so diversity is the final seats'.
     probe = cast_mod.preflight_probe(loaded) if cast_mod.preflight_enabled(loaded) else cast_mod.Probe()
     for line in probe.warnings:
         err("warning: %s" % line)
@@ -311,11 +297,12 @@ def _start(
         if project is not None:
             project_start.claim(project)
         digests = cast_mod.write(workspace, cast, commands, store)
-        # The writing roles' instructions, read once now (T4 plan, 1.7); the
-        # tree is kept for audit only.
+        # The writing roles' instructions, read once now; the tree is kept for
+        # audit only.
         start_tree = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, [])).tree
         frozen_sha, notes = instructions.write_frozen(workspace, loaded, start_tree)
         home_state.record_instructions(store, workspace.workflow, frozen_sha)
+        review_base.record(store, workspace)
     except (cast_mod.CastError, home_state.HomeStateError, project_start.ProjectError) as exc:
         err(str(exc))
         return EXIT_REFUSED
@@ -324,14 +311,30 @@ def _start(
     ws.write_text(stage_gate.request_path(workspace), text)
     # A Project's task may have been accepted in another worktree, whose workflows are not here.
     kind = project.kind if project is not None else task_kind(workspace, task)
-    link = workflow_mod.write_task(workspace.dir, task, kind, acceptance_mod.head_commit(workspace.root))
+    link = workflow_mod.write_task(workspace.dir, task, kind, ws.head_commit(workspace.root))
     workspace.record_event(
         "start",
         "ok",
         {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
     replaced = fallback_mod.record_preflight(workspace, cast, resolution.replaced)
-    for warning in resolution.warnings:
+    _print_start(ctx, cast, project, digests, resolution.warnings, link, replaced, len(commands))
+    return EXIT_OK
+
+
+def _print_start(
+    ctx: Context,
+    cast: Dict[str, Any],
+    project: Optional[project_start.TaskStart],
+    digests: Mapping[str, Any],
+    warnings: Sequence[str],
+    link: Mapping[str, Any],
+    replaced: Sequence[Mapping[str, Any]],
+    commands: int,
+) -> None:
+    """What ``start`` prints of the workflow it made, ``commands`` being how many test commands are frozen."""
+    workspace, loaded = ctx.workspace, ctx.loaded
+    for warning in warnings:
         err("warning: %s" % warning)
     settings = file_warnings(loaded)
     for line in settings:
@@ -347,7 +350,7 @@ def _start(
                 "workflow": workspace.workflow,
                 "cast": workspace.relative(cast_mod.cast_path(workspace)),
                 "digests": digests,
-                "warnings": [*resolution.warnings, *settings],
+                "warnings": [*warnings, *settings],
                 "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.stages_of(cast)},
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
@@ -358,11 +361,11 @@ def _start(
                 **(project.payload() if project is not None else {}),
             }
         )
-        return EXIT_OK
+        return
     out("started workflow %s" % workspace.workflow)
     if project is not None and project.follow_up:
         out("  a follow-up: give every later command of it `--workflow %s`" % workspace.workflow)
-    out("  task: %s (%s)" % (task, link["kind"]))
+    out("  task: %s (%s)" % (link["task"], link["kind"]))
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
     for stage in cast_mod.stages_of(cast):
         labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))
@@ -382,20 +385,19 @@ def _start(
         out("  %s" % line)
     if skip.line:
         out("  %s" % plain(skip.line))
-    out("  tests: %d frozen command(s)" % len(commands))
+    out("  tests: %d frozen command(s)" % commands)
     out("  %s" % allowlist)
     out("next: questions ask")
-    return EXIT_OK
 
 
 # --------------------------------------------------------------------------- questions
 
 
-def _deadlines(ctx: Context, mode: str) -> "tuple[int, int]":
-    """The total and the no-output deadline of a planning run (the architect's, as 1.x read them)."""
+def _deadlines(ctx: Context) -> "tuple[int, int]":
+    """The total and the no-output deadline of a planning run (the architect's)."""
     return (
         config_mod.run_timeout(ctx.loaded, "architect").seconds,
-        config_mod.idle_timeout(ctx.loaded, mode).seconds,
+        config_mod.idle_timeout(ctx.loaded, MODE_PLAN).seconds,
     )
 
 
@@ -421,20 +423,20 @@ def questioner_prompt(ctx: Context) -> str:
 def _spend(ctx: Context, stage: str) -> Optional[int]:
     """Consume one attempt of ``stage``'s budget; exit 3 when it is spent."""
     try:
-        _book(ctx).consume(stage)
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(stage)
     except ledger_mod.BudgetExhausted as exc:
-        err("budget spent: %s" % exc)
-        err("Report what is still open to the human instead of retrying. Exit 3.")
-        return ledger_mod.EXIT_BUDGET_EXHAUSTED
+        return budget_spent(exc)
     return None
 
 
-def _cap_line(rounds: int, limit: Any) -> str:
-    """A question round refused under the state lock, worded as ``stage_gate``'s check before it."""
-    return (
-        "round cap reached (%d of %s, design.max_question_rounds): present the open points together "
-        "and ask the human how to proceed" % (rounds, limit)
-    )
+def _say_question(question: Mapping[str, Any]) -> None:
+    """A question's text, its options and the recommended one, under its heading."""
+    out("  %s" % question.get("question"))
+    for option in question.get("options") or []:
+        out("  %s: %s" % (option.get("key"), option.get("text")))
+    recommended = question.get("recommended")
+    if isinstance(recommended, dict):
+        out("  recommended: %s" % recommended.get("key"))
 
 
 def _show_questions(ids: Sequence[str], workspace: ws.Workspace) -> None:
@@ -444,12 +446,7 @@ def _show_questions(ids: Sequence[str], workspace: ws.Workspace) -> None:
             continue
         out("")
         out("%s %s" % (question.get("id"), question.get("topic")))
-        out("  %s" % question.get("question"))
-        for option in question.get("options") or []:
-            out("  %s: %s" % (option.get("key"), option.get("text")))
-        recommended = question.get("recommended")
-        if isinstance(recommended, dict):
-            out("  recommended: %s" % recommended.get("key"))
+        _say_question(question)
 
 
 def questions_ask(ctx: Context, detach: bool = False) -> int:
@@ -469,7 +466,7 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
         return spent
     workspace, loaded = ctx.workspace, ctx.loaded
     seat = cast_mod.seats(cast, "questions")[0]
-    timeout, idle = _deadlines(ctx, MODE_PLAN)
+    timeout, idle = _deadlines(ctx)
     prompt = questioner_prompt(ctx)
     detail = {"provider": seat.get("provider")}
     token = stage_runner.begin(workspace, loaded, "questions", detail, timeout, cast=cast)
@@ -523,7 +520,7 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
     try:
         recorded = questions_mod.record(workspace, parsed, "architect", max_rounds=info["max_rounds"])
     except questions_mod.RoundCapReached as exc:
-        err(_cap_line(exc.rounds, info["max_rounds"]))
+        err(questions_mod.cap_line(exc.rounds, info["max_rounds"]))
         return EXIT_REFUSED
     if ctx.as_json:
         emit_json({"round": recorded["round"], "ids": recorded["ids"], "workflow": workspace.workflow})
@@ -561,7 +558,7 @@ def questions_record(ctx: Context, file_arg: str, by: str = "orchestrator") -> i
     try:
         result = questions_mod.record(workspace, parsed, by, max_rounds=info["max_rounds"])
     except questions_mod.RoundCapReached as exc:
-        err(_cap_line(exc.rounds, info["max_rounds"]))
+        err(questions_mod.cap_line(exc.rounds, info["max_rounds"]))
         return EXIT_REFUSED
     decisions = workspace.relative(workspace.decisions_path)
     if result["ids"]:
@@ -673,12 +670,7 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
             "%s [%s] %s (asked by the %s)"
             % (question.get("id"), status, question.get("topic"), question.get("by"))
         )
-        out("  %s" % question.get("question"))
-        for option in question.get("options") or []:
-            out("  %s: %s" % (option.get("key"), option.get("text")))
-        recommended = question.get("recommended")
-        if isinstance(recommended, dict):
-            out("  recommended: %s" % recommended.get("key"))
+        _say_question(question)
         if isinstance(given, dict):
             out("  answer: %s" % given.get("text"))
     return EXIT_OK
@@ -687,18 +679,13 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
 # --------------------------------------------------------------------------- design
 
 
-def _design_data(workspace: ws.Workspace) -> Dict[str, Any]:
-    data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
-    return data if isinstance(data, dict) else {}
-
-
 def _history(root: str) -> str:
     code, text, _ = ws.git(["log", "--oneline", "--no-decorate", "-n", str(HISTORY_COMMITS)], root)
     lines = text.strip()
     return lines if code == 0 and lines else "No commits yet."
 
 
-def _finding_line(finding: Dict[str, Any]) -> str:
+def finding_line(finding: Dict[str, Any]) -> str:
     parts = ["- %s (%s" % (finding.get("id"), finding.get("severity") or "?")]
     if finding.get("file"):
         parts.append(", %s" % finding.get("file"))
@@ -725,11 +712,11 @@ def architect_prompt(ctx: Context, cast: Mapping[str, Any]) -> str:
     decisions = questions_mod.decisions_text(state).strip()
     revision = ""
     plan_text, _ = approval_mod.read_plan(workspace)
-    data = _design_data(workspace)
+    data = stage_gate.design_report(workspace)
     if plan_text and data.get("snapshot"):
         findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-        accepted = [_finding_line(f) for f in findings if f.get("triage") == "accepted"]
-        set_aside = [_finding_line(f) for f in findings if f.get("triage") in ("rejected", "duplicate")]
+        accepted = [finding_line(f) for f in findings if f.get("triage") == "accepted"]
+        set_aside = [finding_line(f) for f in findings if f.get("triage") in ("rejected", "duplicate")]
         revision = REVISION_TEMPLATE.format(
             plan=fenced(plan_text, "markdown"),
             accepted="\n".join(accepted) or "None.",
@@ -789,7 +776,7 @@ def design(ctx: Context, detach: bool = False) -> int:
         return spent
     workspace, loaded = ctx.workspace, ctx.loaded
     seat = cast_mod.seats(cast, "design")[0]
-    timeout, idle = _deadlines(ctx, MODE_PLAN)
+    timeout, idle = _deadlines(ctx)
     prompt = architect_prompt(ctx, cast)
     detail = {"provider": seat.get("provider")}
     token = stage_runner.begin(workspace, loaded, "design", detail, timeout, cast=cast)
@@ -844,6 +831,13 @@ def design(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         # The plan is written and paid for: ``design approve`` applies the point it finds missing.
         err("warning: the cast was not changed to fit the plan: %s" % exc)
+    _print_design(ctx, cast)
+    return EXIT_OK
+
+
+def _print_design(ctx: Context, cast: Mapping[str, Any]) -> None:
+    """What ``design`` prints of the plan it wrote, and the step that follows."""
+    workspace, loaded = ctx.workspace, ctx.loaded
     plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
     view = stage_gate.design_view(workspace, state, level=loaded.gate_level())
@@ -878,56 +872,6 @@ def design(ctx: Context, detach: bool = False) -> int:
             out("next: design review")
         else:
             out("next: show the human the plan, then design approve")
-    return EXIT_OK
-
-
-def _consolidate(
-    scope: ws.Workspace,
-    reviewers: Sequence[Dict[str, Any]],
-    runs: Sequence[review.ReviewerRun],
-    iteration: int,
-    round_id: Optional[str],
-    reviewed: bool,
-) -> Tuple[Dict[str, Any], List[str]]:
-    """The round's report, from the seats' reports, saved under its lock (1.x ``_consolidate_round``).
-
-    Every seat of the cast runs every round (no ``--only``, no panel
-    planning), so the round's own runs are the whole reviewer table: 1.x's
-    merge with the previous table has nothing to keep. A round no seat
-    reviewed publishes its id as ``unreviewed_round``, never as a completed
-    one: approving over it would look clean. The lineage recorded is "",
-    the one ``stage_gate.design_round`` counts the iteration with: the
-    report lives in the workflow's own directory, so a branch switch does not
-    start the count again.
-    """
-    ids = [str(r.get("id")) for r in reviewers]
-    findings, stale = review.read_reports(scope, ids, review.current_snapshot_stamp(scope))
-    run_dicts = [run.to_dict() for run in runs]
-
-    def rebuilt(_previous: Dict[str, Any]) -> Dict[str, Any]:
-        return review.build_consolidation(
-            scope,
-            run_dicts,
-            findings,
-            iteration,
-            "",
-            completed_round=round_id if reviewed else None,
-            unreviewed_round=None if reviewed else round_id,
-        )
-
-    data = review.update_consolidation(scope, rebuilt) or {}
-    return data, stale
-
-
-def _reviewer_line(run: review.ReviewerRun) -> str:
-    mark = "ok" if run.status == "ok" else ("PARTIAL" if run.status == "partial" else "FAILED")
-    return "%-7s %-24s %-8s %-18s %s" % (
-        mark,
-        run.reviewer.get("id"),
-        run.reviewer.get("provider"),
-        run.model_display or "?",
-        run.error or "%d finding(s)" % run.findings,
-    )
 
 
 def design_review(ctx: Context, detach: bool = False) -> int:
@@ -962,12 +906,12 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     book.clear_stalls()
     cap = loaded.design_max_iterations()
     context = loaded.context_settings()
     inline = context.get("inline_chars")
-    inline_chars = inline if isinstance(inline, int) and not isinstance(inline, bool) else None
+    inline_chars = inline if ws.is_int(inline) else None
     budget_chars = len(plan_text) + len(request_text) + len(decisions)
     meta = review.write_design_snapshot(scope, scope.plan_path, request_path, plan_text, digest, decisions)
     reviewers = stage_runner.reviewers_for(cast, "design_review")
@@ -984,7 +928,6 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             scope,
             plan_text,
             request_text,
-            "",
             max_findings,
             inline_chars,
             decisions,
@@ -1025,7 +968,18 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         return EXIT_REFUSED
     reviewed = any(run.status in ("ok", "partial") for run in runs)
     round_id = meta.get("round_id")
-    data, stale = _consolidate(scope, reviewers, runs, iteration, round_id, reviewed)
+    # A round no seat reviewed is never a completed one: approving over it would look clean.
+    # The lineage is "", the one ``stage_gate.design_round`` counts the iteration with: the report
+    # lives in the workflow's own directory, so a branch switch does not start the count again.
+    data, stale = round_output.consolidate(
+        scope,
+        reviewers,
+        runs,
+        iteration,
+        "",
+        completed_round=round_id if reviewed else None,
+        unreviewed_round=None if reviewed else round_id,
+    )
     repeats = book.register_signature("design_review", review.findings_signature(data))
     counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
     stage_runner.finish_reviews(
@@ -1045,49 +999,12 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         token=token,
         cast=cast,
     )
-    for run in runs:
-        for warning in run.warnings:
-            err("warning: reviewer %s: %s" % (run.reviewer.get("id"), warning))
-    for reviewer_id in stale:
-        err("note: %s has no report for this plan; its earlier report was ignored" % reviewer_id)
-    if repeats > 1:
-        err(
-            "note: design round %d produced the same findings as the previous round -- the last revision "
-            "changed nothing the reviewers can see." % iteration
-        )
-    ok, failed, partial = review.summarise_runs(runs)
-    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-    if ctx.as_json:
-        emit_json(
-            {
-                "ok": ok,
-                "failed": failed,
-                "partial": partial,
-                "iteration": iteration,
-                "max_iterations": cap,
-                "reviewers": [run.to_dict() for run in runs],
-                "findings": [f.get("id") for f in findings],
-                "counts": counts,
-            }
-        )
-    else:
-        for run in runs:
-            out(_reviewer_line(run))
-        out("")
-        line = "%d successful, %d failed" % (ok, failed)
-        if partial:
-            line += ", %d partial (change handed over as a file)" % partial
-        out(line)
-        out(
-            "round %d of %d; findings: %s"
-            % (iteration, cap, ", ".join(str(f.get("id")) for f in findings) or "none")
-        )
-        out("Consolidated: %s" % scope.relative(scope.consolidated_md_path))
-        if findings:
-            out("next: triage --design <ID> --status accepted|rejected|duplicate|needs-investigation")
-    if ok == 0 and (failed or partial):
-        return EXIT_FAILED
-    return EXIT_OK
+    repeated = (
+        "design round %d produced the same findings as the previous round -- the last revision "
+        "changed nothing the reviewers can see." % iteration
+    )
+    round_output.say_notes(runs, (), stale, "plan", repeated if repeats > 1 else "")
+    return round_output.print_round(ctx, scope, runs, data, iteration, cap, "triage --design")
 
 
 def triage_design(ctx: Context, ids: Sequence[str], status: str, note: Optional[str]) -> int:
@@ -1110,154 +1027,6 @@ def triage_design(ctx: Context, ids: Sequence[str], status: str, note: Optional[
         return EXIT_REFUSED
     out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
     return EXIT_OK
-
-
-def recheck_value(
-    approval: Optional[str],
-    status: str,
-    matched: Sequence[Tuple[str, str]] = (),
-    trees: Sequence[Sequence[str]] = (),
-    unchecked: str = "",
-    head: Optional[str] = None,
-) -> Dict[str, Any]:
-    """A ``design_recheck`` record: the digest of the delegated ``approval`` it checks, and what it found.
-
-    ``matched`` are ``delegation.match``'s pairs, ``trees`` the (base, result)
-    git trees of each run checked, ``unchecked`` why what was changed could
-    not all be read, ``head`` the commit ``HEAD`` was at when the record was
-    set pending (None when git could not say).
-    """
-    return {
-        "approval": approval,
-        "status": status,
-        "matched": [{"path": path, "why": why} for path, why in matched],
-        "trees": [list(pair) for pair in trees],
-        "unchecked": unchecked or None,
-        "head": head,
-        "at": ws.utcnow(),
-    }
-
-
-def write_recheck(ctx: Context, value: Optional[Dict[str, Any]], settled: bool = False) -> None:
-    """Write ``state["design_recheck"]`` (None removes it), pinned first under the state lock.
-
-    A write cut short is a pin that does not match, which every stage but
-    ``design approve`` refuses. ``settled`` appends the record's
-    ``approvals.jsonl`` line as well. ``HomeStateError`` when the home cannot
-    be written: the record is then as it was.
-    """
-    workspace, store = ctx.workspace, _store(ctx)
-    with ws.file_lock(workspace.state_path):
-        state = workspace.read_state()
-        try:
-            if value is None:
-                home_state.clear_gate(store, workspace.workflow, stop_kinds.RECHECK)
-            else:
-                home_state.record_gate(store, workspace.workflow, stop_kinds.RECHECK, value)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
-        if value is None:
-            state.pop(stop_kinds.RECHECK, None)
-        else:
-            state[stop_kinds.RECHECK] = value
-        workspace.write_state(state)
-    if settled and value is not None:
-        try:
-            interventions.record_recheck(ctx, value)
-        except records.RecordsError as exc:
-            err("warning: the re-check's line of approvals.jsonl was not written: %s" % exc)
-
-
-def _recheck_over_approval(ctx: Context) -> Optional[Dict[str, Any]]:
-    """The re-check ``design approve`` writes again, read off the working tree now; None for none to write.
-
-    For one still pending, and for one whose record is not the one the home
-    pinned. A settled one stays as it is. What the run committed is read from
-    the commit the pinned record holds; without one, the check is not whole.
-    What a unit not merged yet changed is not in the working tree: it is read
-    off the unit's trees (:func:`_unmerged_changes`).
-    """
-    workspace, store = ctx.workspace, _store(ctx)
-    state = workspace.read_state()
-    recorded = state.get(stop_kinds.RECHECK)
-    found = stop_kinds.read_recheck(state)
-    trusted = not home_state.gate_problem(store, workspace.workflow, stop_kinds.RECHECK, recorded)
-    if trusted and (found is None or found.status != stop_kinds.RECHECK_PENDING):
-        return None
-    approved = state.get(approval_mod.STAGE)
-    if trusted and isinstance(recorded, dict):
-        approval = recorded.get("approval")
-    else:
-        approval = home_state.digest_of(approved) if approval_mod.delegated(approved) else None
-    changed = delegation.changed_since_head(workspace)
-    # A record the home did not pin could name any commit, so its own is not used.
-    head = recorded.get("head") if trusted and isinstance(recorded, dict) else None
-    committed = delegation.changed_since_head(workspace, str(head)) if ws.is_tree_id(head) else None
-    unmerged, trees, unread = _unmerged_changes(workspace)
-    problems = [] if changed is not None else ["git could not list the working tree's changes"]
-    if committed is None:
-        problems.append("what was committed since the run started could not be read")
-    if unread:
-        problems.append("the edits of %s are not merged and could not all be read" % ", ".join(unread))
-    unchecked = "; ".join(problems)
-    protected_set = protected.ProtectedSet.build(
-        workspace, ctx.loaded, stage_runner.repository_hooks(workspace.root)
-    )
-    paths = [*(changed or []), *(committed or []), *unmerged]
-    matched = delegation.match(paths, delegation.patterns(ctx.loaded), protected_set)
-    status = stop_kinds.recheck_status(matched, unchecked)
-    return recheck_value(approval, status, matched, trees, unchecked, head=head)
-
-
-def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[str, str]], List[str]]:
-    """What the plan's units not merged yet changed: the paths, the trees read, and the units not read.
-
-    A finished unit's worktree is gone, and its edits are only in its result
-    tree, which ``implement`` merges later. A unit whose trees are missing or
-    unreadable, or whose worktree is still there, is not read; one that ran in
-    place with no result tree is, as its edits are in the working tree. One
-    that failed or was cancelled, with no result tree and no worktree, left
-    nothing to read.
-    """
-    paths: List[str] = []
-    trees: List[Tuple[str, str]] = []
-    unread: List[str] = []
-    entries = units_mod.records(units_mod.load_state(workspace), approval_mod.read_plan(workspace)[1])
-    for name, unit in sorted(entries.items()):
-        # Pending, its trees are of a run under other answers (``units_run.forget_other_answers``).
-        if unit.get("status") in (units_mod.MERGED, units_mod.PENDING):
-            continue
-        base, result = unit.get("base_tree"), unit.get("result_tree")
-        if unit.get("in_place") and not result:
-            continue
-        kept = os.path.isdir(str(unit.get("worktree") or ""))
-        if not result and not kept and unit.get("status") in (units_mod.FAILED, units_mod.CANCELLED):
-            continue
-        read = False
-        if ws.is_tree_id(base) and ws.is_tree_id(result):
-            excludes = worktrees.excludes(workspace, [str(link) for link in (unit.get("links") or [])])
-            try:
-                paths += units_merge.changed_paths(workspace.root, str(base), str(result), excludes)
-                trees.append((str(base), str(result)))
-                read = True
-            except units_merge.MergeError:
-                pass
-        if not read or kept:
-            unread.append(name)
-    return paths, trees, unread
-
-
-def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
-    """What ``design approve`` says it found over a re-check that was not settled."""
-    lines: List[str] = []
-    if value["matched"]:
-        lines.append("note: the delegated run left changes to files only a human may approve:")
-        lines += ["  %s" % plain("%s (%s)" % (item["path"], item["why"])) for item in value["matched"]]
-    if value["unchecked"]:
-        lines.append(
-            "note: what the delegated run changed could not be checked: %s" % plain(value["unchecked"])
-        )
-    return lines or ["note: the working tree has no change to a file only a human may approve"]
 
 
 def _cast_meaning(cast: Dict[str, Any]) -> Dict[str, Any]:
@@ -1302,7 +1071,7 @@ def _new_cast_text(cast: Dict[str, Any]) -> str:
     return "\n".join([*lines, *("  %s" % plain(line) for line in casting.shown_lines(cast))])
 
 
-def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+def design_approve(ctx: Context, note: Any) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
     Every refusal of the order is ``stage_gate``'s (the human-gate checks
@@ -1337,7 +1106,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     ``design_review_skipped``. Where the review is owed the exit is 2 and
     ``next.json`` is written all the same: the next step is ``design review``.
     """
-    cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
+    cast = cast_and_gate(ctx, "design_approve", {"note": note})
     if isinstance(cast, int):
         return cast
     peers.note_passed_over(_store(ctx), ctx.workspace)
@@ -1364,25 +1133,18 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
         if skip is not None and stage_gate.approval_skip(workspace, held, cast, digest) != skip:
             raise ValueError("not recording an approval: the answers or the design review changed meanwhile")
 
-    data = _design_data(workspace)
+    data = stage_gate.design_report(workspace)
     bound = stage_gate.approval_round(workspace, data)
     round_id, unreviewed = bound.round_id, bound.unreviewed
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(data)]
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
+    pin, pin_holds = home_state.gate_pin(store, workspace.workflow, approval_mod.STAGE)
 
-    def pin_holds(entry: Any) -> bool:
-        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
-
-    recheck = _recheck_over_approval(ctx)
+    recheck = design_recheck.over_approval(ctx)
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
     reviewed_this = of_plan is True
     of_current_plan = of_plan if open_findings else None
-    # Resolved once, now, against the files as they are: the run it checks never widens it (T4, 1.6).
+    # Resolved once, now, against the files as they are: the run it checks never widens it.
     approved, marks = plan_checks(ctx, plan_text)
     try:
         entry = approval_mod.record(
@@ -1417,13 +1179,12 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     except home_state.HomeStateError as exc:
         err("not recording an approval: its digest could not be pinned in the 2.0 home (%s)" % exc)
         return EXIT_REFUSED
-    has_decisions = os.path.isfile(workspace.decisions_path)
     mirror_approval(
         ctx,
         "design_approve",
         note,
         plan_sha256=digest or None,
-        decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
+        decisions_sha256=home_state.file_sha256(workspace.decisions_path),
         recheck=recheck,
         # Why the approver did not approve this plan, when it was asked to.
         fallback_reason=approval_mod.failed_text(
@@ -1432,23 +1193,15 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
         or None,
     )
     if recheck is not None:
-        for line in _recheck_lines(recheck):
+        for line in design_recheck.lines_of(recheck):
             err(line)
         try:
-            write_recheck(ctx, recheck, settled=True)
+            design_recheck.write(ctx, recheck, settled=True)
         except home_state.HomeStateError as exc:
             err("the approval is recorded, but its re-check could not be pinned in the 2.0 home (%s)" % exc)
             err("run `design approve` again")
             return EXIT_FAILED
-    plan_relative = workspace.relative(workspace.plan_path)
-    if ctx.as_json:
-        emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
-    else:
-        out("approved %s (sha256 %s) for workflow %s" % (plan_relative, digest[:12], workspace.workflow))
-        if with_cast:
-            out("approved with it, the cast:")
-            for line in casting.shown_lines(cast):
-                out("  %s" % plain(line))
+    _print_approval(ctx, cast, entry, digest, with_cast)
     skipped = plain(skip.line) if skip is not None else ""
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan, skipped):
         err(line)
@@ -1457,6 +1210,22 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("note: %s" % plain(line))
     return EXIT_OK
+
+
+def _print_approval(
+    ctx: Context, cast: Dict[str, Any], entry: Dict[str, Any], digest: str, with_cast: bool
+) -> None:
+    """What ``design approve`` recorded, with the cast the yes covered when ``with_cast``."""
+    workspace = ctx.workspace
+    if ctx.as_json:
+        emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
+        return
+    plan = workspace.relative(workspace.plan_path)
+    out("approved %s (sha256 %s) for workflow %s" % (plan, digest[:12], workspace.workflow))
+    if with_cast:
+        out("approved with it, the cast:")
+        for line in casting.shown_lines(cast):
+            out("  %s" % plain(line))
 
 
 def _review_first(ctx: Context, skip: stage_gate.DesignSkip) -> int:
@@ -1483,7 +1252,7 @@ def approval_notes(
     of_current_plan: Optional[bool],
     skipped: str = "",
 ) -> List[str]:
-    """What ``design approve`` prints on stderr after recording, in this order (1.x ``_approval_notes``).
+    """What ``design approve`` prints on stderr after recording, in this order.
 
     ``skipped`` is the line of a design review the settings skipped, "" when there was none to skip."""
     notes: List[str] = []
@@ -1516,501 +1285,14 @@ def approval_notes(
     return notes
 
 
-# --------------------------------------------------------------------------- delegating
-
-
-class _NotAsJudged(Exception):
-    """What the bar was computed on changed before the approval could be written; ``rows`` say what."""
-
-    def __init__(self, rows: List[delegation.Condition]) -> None:
-        super().__init__("; ".join("%s: %s" % (row.name, row.why) for row in rows))
-        self.rows = rows
-
-
-def _note_delegation(ctx: Context, plan_sha256: str, **fields: Any) -> bool:
-    """Write ``fields`` into this plan's entry of ``state["delegation"]``; False when a launch was
-    already recorded there and ``fields`` record another: the approver runs once on a plan."""
-    workspace = ctx.workspace
-    with ws.file_lock(workspace.state_path):
-        state = workspace.read_state()
-        attempt = approval_mod.attempt_of(state, plan_sha256)
-        if fields.get("launched") and attempt.get("launched"):
-            return False
-        kept = state.get(approval_mod.ATTEMPTS)
-        state[approval_mod.ATTEMPTS] = {
-            **(kept if isinstance(kept, dict) else {}),
-            plan_sha256: {"at": ws.utcnow(), "launched": False, **attempt, **fields},
-        }
-        workspace.write_state(state)
-    return True
-
-
-class _Judged(NamedTuple):
-    """What the bar and the approver judge: the digests, and the texts of that very read."""
-
-    #: By the name a change is reported under.
-    digests: Dict[str, Any]
-    request: str
-    decisions: str
-    plan: str
-    #: The consolidated design report.
-    report: Dict[str, Any]
-
-    def texts(self) -> Tuple[str, str, str, str]:
-        """What ``approver.ask`` is given."""
-        findings = [f for f in self.report.get("findings") or [] if isinstance(f, dict)]
-        return self.request, self.decisions, self.plan, "\n".join(_triaged_line(f) for f in findings)
-
-
-def _judged_on(ctx: Context) -> _Judged:
-    """Everything the bar and the approver judge, read once; ``ValueError`` when some of it cannot be."""
-    workspace, state = ctx.workspace, ctx.workspace.read_state()
-    plan, plan_sha256 = approval_mod.read_plan(workspace)
-    if not plan:
-        raise ValueError("there is no plan")
-    request, report = delegation.request_text(workspace), delegation.design_report(workspace)
-    decisions = questions_mod.decisions_text(state)
-    written = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, []))
-    if not written.tree:
-        raise ValueError("the working tree cannot be recorded: %s" % written.error)
-    digests = {
-        "the plan": plan_sha256,
-        "the request": home_state.digest_of(request),
-        "the decisions": home_state.digest_of(decisions),
-        "the findings": home_state.digest_of(report),
-        "the working tree": written.tree,
-        "the cast": cast_mod.sha_of(cast_mod.load(workspace, _store(ctx))),
-        "the approval": home_state.digest_of(state.get(approval_mod.STAGE)),
-        "gates.level": ctx.loaded.gate_level(),
-    }
-    return _Judged(digests, request, decisions, plan, report)
-
-
-def _still_as_judged(ctx: Context, before: Mapping[str, Any], held: Mapping[str, Any]) -> None:
-    """:class:`_NotAsJudged` unless everything is as it was before the approver ran, and the rules
-    still pass. Asked under the state lock, with the configuration read again.
-
-    ``held`` is the state ``approval.record`` read and is about to write
-    back. The lock is best effort and the rules take a while, so the file is
-    read once more at the end, and what was written to it meanwhile is kept.
-    """
-    try:
-        now = ctx._replace(loaded=config_mod.load(ctx.root, validate_result=False))
-        after = _judged_on(now).digests
-        moved = [name for name, value in before.items() if after.get(name) != value]
-        if stage_gate.implement_recorded(now.workspace.read_state()):
-            moved.append("the implementation")
-        cast = cast_mod.load(now.workspace, _store(now))
-    except (
-        config_mod.ConfigError,
-        cast_mod.CastError,
-        home_state.HomeStateError,
-        OSError,
-        ValueError,
-    ) as exc:
-        raise _NotAsJudged([delegation.Condition("inputs", False, "cannot be read again: %s" % exc)]) from exc
-    if moved:
-        why = "changed while the approver ran: %s" % ", ".join(moved)
-        raise _NotAsJudged([delegation.Condition("inputs", False, why)])
-    failed = [row for row in delegation.bar(now, cast) if not row.ok]
-    if failed:
-        raise _NotAsJudged(failed)
-    if now.workspace.read_state() != held:
-        why = "state.json changed while the approval was being recorded"
-        raise _NotAsJudged([delegation.Condition("inputs", False, why)])
-
-
-def _triaged_line(finding: Dict[str, Any]) -> str:
-    return "%s Status: %s." % (_finding_line(finding), finding.get("triage") or "needs-triage")
-
-
-def _delegate_result(
-    ctx: Context,
-    plan_sha256: str,
-    rows: Sequence[delegation.Condition],
-    seat: Mapping[str, Any],
-    run: Optional[stage_runner.JudgeRun] = None,
-) -> int:
-    """Print how ``design delegate`` ended: 0 with every row of ``rows`` passed, else 5 for the human."""
-    failed = [row for row in rows if not row.ok]
-    answer = run.answer if run is not None else None
-    if ctx.as_json:
-        emit_json(
-            {
-                "workflow": ctx.workspace.workflow,
-                "plan_sha256": plan_sha256,
-                "delegated": not failed,
-                "conditions": [row._asdict() for row in rows],
-                "answer": answer._asdict() if answer is not None else None,
-                "approver": _approver_of(seat, run) if run is not None else None,
-                "usage": dict(run.usage) if run is not None else {},
-            }
-        )
-    if failed:
-        err("the human must approve this design:")
-        for row in failed:
-            err("- %s: %s" % (row.name, plain(row.why)))
-        return approval_mod.EXIT_APPROVAL_REQUIRED
-    if not ctx.as_json and answer is not None:
-        plan = ctx.workspace.relative(ctx.workspace.plan_path)
-        out("the approver approved %s (sha256 %s)" % (plan, plan_sha256[:12]))
-        out(plain(approval_mod.answer_line(answer._asdict())))
-        if seat.get("same_as_architect"):
-            err("note: the approver ran on the same model as the architect")
-    return EXIT_OK
-
-
-def _delegated_already(ctx: Context, entry: Mapping[str, Any]) -> int:
-    """``design delegate`` over the delegated approval ``entry``, which is in force: exit 0."""
-    digest = str(entry.get("sha256"))
-    if ctx.as_json:
-        emit_json(
-            {
-                "workflow": ctx.workspace.workflow,
-                "plan_sha256": digest,
-                "delegated": True,
-                "conditions": entry.get("conditions"),
-                "answer": entry.get("answer"),
-                "approver": entry.get("approver"),
-                "usage": {},
-            }
-        )
-        return EXIT_OK
-    plan = ctx.workspace.relative(ctx.workspace.plan_path)
-    out("the approver already approved %s (sha256 %s)" % (plan, digest[:12]))
-    out(plain(approval_mod.answer_line(entry.get("answer"))))
-    return EXIT_OK
-
-
-def _approver_of(seat: Mapping[str, Any], run: stage_runner.JudgeRun) -> Dict[str, Any]:
-    model = seat.get("model")
-    return {
-        "provider": seat.get("provider"),
-        "model": run.model or (dict(model) if isinstance(model, dict) else None),
-        "session_id": run.session_id or None,
-        "same_as_architect": seat.get("same_as_architect") is True,
-    }
-
-
-def design_delegate(ctx: Context, detach: bool = False) -> int:
-    """``design delegate``: approve the plan in the human's place, or say why the human must (T8 plan, 3).
-
-    Exit 0 when it is approved. Exit 5 whenever the human is to approve: a
-    condition of the bar failed, the approver failed, was cut short or left
-    it to the human, one already ran on this plan, what it judged changed
-    meanwhile, or code was already written under the plan. Never exit 1: the
-    way on from every one of them is ``design approve``.
-
-    The rules come first (``delegation.bar``); when one fails nothing is
-    launched and nothing charged. The attempt is written before the launch,
-    so a run that was killed is not made again. Over a delegated approval
-    already in force it says so and exits 0: no run, no new record. The digests and the rules are
-    computed again under the state lock, in ``approval.record``'s
-    ``still_so``: what raises there leaves neither a pin nor a record.
-    """
-    cast = cast_and_gate(ctx, "design_delegate")
-    if isinstance(cast, int):
-        return cast
-    if detach:
-        return detach_stage(ctx, "design delegate", {})
-    workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
-    _, digest = approval_mod.read_plan(workspace)
-    state = workspace.read_state()
-    seat = cast_mod.approver_seat(cast)
-
-    def to_human(
-        rows: Sequence[delegation.Condition], run: Optional[stage_runner.JudgeRun] = None, **fields: Any
-    ) -> int:
-        noted = [row._asdict() for row in rows]
-        _note_delegation(ctx, digest, conditions=noted, **fields)
-        # A plan that moved meanwhile: the human is asked about the one there is now.
-        now = approval_mod.read_plan(workspace)[1]
-        if now and now != digest:
-            if not approval_mod.attempt_of(workspace.read_state(), now).get("launched"):
-                _note_delegation(ctx, now, conditions=noted)
-        return _delegate_result(ctx, digest, rows, seat, run)
-
-    if stage_gate.implement_recorded(state):
-        why = "code was already written under this workflow's plan: only a human approves it from here"
-        return to_human([delegation.Condition("implement", False, why)])
-
-    entry = state.get(approval_mod.STAGE)
-    if isinstance(entry, dict) and approval_mod.delegated(entry):
-        asking, level = questions_mod.asking(loaded), loaded.gate_level()
-        if approval_mod.current(workspace, True, asking, state, level=level)["state"] == "approved":
-            return _delegated_already(ctx, entry)
-
-    def ran_before() -> int:
-        # The first answer stands as it was recorded.
-        failed = approval_mod.failed_conditions(workspace.read_state(), digest)
-        rows = [delegation.Condition(row["name"], False, row["why"]) for row in failed]
-        again = delegation.Condition(delegation.APPROVER, False, "an approver already ran on this plan")
-        return _delegate_result(ctx, digest, rows or [again], seat)
-
-    if approval_mod.attempt_of(state, digest).get("launched"):
-        return ran_before()
-    skip = stage_gate.approval_skip(workspace, state, cast, digest)
-    if skip is not None:  # the row lets one through only while no review is owed
-        return to_human(delegation.bar(ctx, cast))
-    try:
-        judged: Optional[_Judged] = _judged_on(ctx)
-        unread = ""
-    except (cast_mod.CastError, home_state.HomeStateError, OSError, ValueError) as exc:
-        judged, unread = None, str(exc)
-    if judged is not None:
-        digest = judged.digests["the plan"]  # what is asked, and recorded, is all of that one read
-    rows = delegation.bar(ctx, cast)
-    if judged is None:
-        rows.append(delegation.Condition("inputs", False, "cannot be read: %s" % unread))
-    elif not seat.get("provider"):
-        why = "no approver: %s" % (seat.get("refused") or "the cast was written before there was one")
-        rows.append(delegation.Condition(delegation.APPROVER, False, why))
-    if judged is None or not all(row.ok for row in rows):
-        return to_human(rows)
-    digests, report = judged.digests, judged.report
-    if not _note_delegation(ctx, digest, launched=True, conditions=[row._asdict() for row in rows]):
-        return ran_before()
-    run = approver.ask(ctx, cast, judged.texts(), digest)
-    rows.append(delegation.approver_condition(run))
-    answered = run.answer._asdict() if run.answer is not None else None
-    who = _approver_of(seat, run)
-    if not rows[-1].ok:
-        return to_human(rows, run, answer=answered, approver=who)
-
-    def still_so(held: Dict[str, Any]) -> None:
-        _still_as_judged(ctx, digests, held)
-
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
-
-    def pin_holds(entry: Any) -> bool:
-        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
-
-    open_findings = [str(f.get("id")) for f in approval_mod.open_findings(report)]
-    approved, marks = plan_checks(ctx, judged.plan)
-    conditions = [row._asdict() for row in rows]
-    try:
-        approval_mod.record(
-            workspace,
-            digest,
-            open_findings,
-            True if open_findings else None,
-            stage_gate.approval_round(workspace, report).round_id,
-            questions_mod.asking(loaded),
-            note=None,
-            session=host.session_id(),
-            pin=pin,
-            extra={
-                "approved_set": approved.to_dict(),
-                "overrides_instruction": [mark.to_dict() for mark in marks],
-            },
-            delegation={"answer": answered, "conditions": conditions, "approver": who},
-            pin_holds=pin_holds,
-            still_so=still_so,
-        )
-    except _NotAsJudged as exc:
-        passed = [row for row in rows if row.name not in {moved.name for moved in exc.rows}]
-        return to_human([*passed, *exc.rows], run, answer=answered, approver=who)
-    except (questions_mod.QuestionsOpen, home_state.HomeStateError, ValueError) as exc:
-        why = "the approval could not be recorded: %s" % exc
-        return to_human(
-            [*rows, delegation.Condition("record", False, why)], run, answer=answered, approver=who
-        )
-    has_decisions = os.path.isfile(workspace.decisions_path)
-    mirror_approval(
-        ctx,
-        "design_approve",
-        None,
-        by=approval_mod.BY_DELEGATED,
-        confirmed_by=approval_mod.DELEGATED_CONFIRMED_BY,
-        gate_basis=approval_mod.DELEGATED_GATE_BASIS,
-        plan_sha256=digest,
-        decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
-        approver=who,
-        approver_answer=answered,
-        conditions=conditions,
-    )
-    _note_delegation(ctx, digest, conditions=conditions, answer=answered, approver=who)
-    return _delegate_result(ctx, digest, rows, seat, run)
-
-
 # --------------------------------------------------------------------------- detaching
 
 
-#: The handler of each ``stage_gate`` row that ``--detach`` can run.
-_HANDLERS: Dict[str, Callable[[Context, bool], int]] = {
-    "questions_ask": questions_ask,
-    "design": design,
-    "design_review": design_review,
-    "design_delegate": design_delegate,
-}
-
-#: The stages of this module ``--detach`` hands to a stage worker: command
-#: name -> (``stage_gate`` row, handler). Only the ``pipeline.DETACHED`` rows
-#: this module handles; each stage module registers its own, and
-#: ``stage_worker.detachable`` merges them -- and raises when a detached row
-#: is left with no handler, which ``detach_stage`` reports before any job.
-DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
-
-
-def stage_run_record(
-    ctx: Context, stage: str, args: Dict[str, Any], cast: Optional[Mapping[str, Any]] = None
-) -> Dict[str, Any]:
-    """The ``stage_run`` a detached stage's job carries (T2 plan, 4b).
-
-    ``cast`` is the one the command loaded; read now when it is not given.
-    One that no longer loads is recorded as None, which the worker refuses.
-    """
-    if cast is None:
-        try:
-            cast = cast_mod.load(ctx.workspace, _store(ctx))
-        except cast_mod.CastError:
-            pass
-    _, plan_sha = approval_mod.read_plan(ctx.workspace)
-    return {
-        "stage": stage,
-        "args": dict(args),
-        "cast_sha256": cast_mod.sha_of(cast) if cast is not None else None,
-        "plan_sha256": plan_sha or None,
-        "round": None,
-        "batch": None,
+#: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
+DETACHABLE = detachable(
+    {
+        "questions_ask": questions_ask,
+        "design": design,
+        "design_review": design_review,
     }
-
-
-def _waves(ctx: Context, args: Dict[str, Any]) -> int:
-    """How many unit batches ``implement`` runs one after another: 1 in place or for one ``--unit``."""
-    if args.get("unit"):
-        return 1
-    plan_text, _ = approval_mod.read_plan(ctx.workspace)
-    settings = ctx.loaded.implementation_settings()
-    checked = units_mod.check(plan_text, settings, units_mod.known_files(ctx.workspace.root))
-    if not checked.units:
-        return 1
-    return max(len(units_mod.schedule(checked.units, settings.max_parallel)), 1)
-
-
-def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[float]:
-    """The deadline a detached ``stage`` job records as ``jobs.DEADLINE_KEY`` (``jobs.job_deadline``).
-
-    Every run the stage may make one after another: per seat, its fallback
-    chain (the seat and each allowed ``fallback[]`` entry) times
-    ``pipeline.RUNS_PER_SEAT`` times one run's deadline
-    (``pipeline.run_seconds``); times the reviewer
-    seats of a review that is not parallel (``review.parallel: false``; the
-    code review's counts the security seat it may still add), or
-    the unit batches of an ``implement``; plus ``jobs.DEADLINE_SLACK_SECONDS``.
-    ``test`` is every frozen command's deadline, and ``design delegate`` the
-    approver's one run. ``design`` adds the casting
-    judge's two runs (``cast_judge.seconds``), and ``fix`` the fix check it
-    ends with (``fix_check.chain_seconds``), and so does a ``test`` that has a
-    pending one to run first. None when it cannot be told: the job then takes
-    ``jobs.job_deadline``'s bound from its stage.
-    """
-    slack = jobs_mod.DEADLINE_SLACK_SECONDS
-    try:
-        if stage == "test":
-            from .stages_build import TEST_TIMEOUT  # lazy: stages_build imports this module
-
-            commands = cast_mod.load_test_commands(ctx.workspace, _store(ctx))
-            checking = 0.0
-            if fix_check.pending(ctx.workspace) is not None:
-                checking = fix_check.chain_seconds(ctx.loaded, cast_mod.load(ctx.workspace, _store(ctx)))
-            return float(TEST_TIMEOUT) * max(len(commands), 1) + checking + slack
-        row = pipeline.by_command(stage)
-        if row.gate == "design_delegate":
-            return float(approver.APPROVER_SECONDS) + slack
-        if row.cast is None:
-            return None
-        cast = cast_mod.load(ctx.workspace, _store(ctx))
-        allow = cast_mod.fallback_allow(ctx.loaded, cast_mod.kind_of(cast))
-        seats = cast_mod.seats(cast, row.cast)
-        if stage == "review" and casting.seat_of(cast, stage, casting.SECURITY_SEAT) is None:
-            # The round may add it once it has read the real diff (``cast_points.add_required``).
-            bench = cast_mod.bench_seat(cast, stage, casting.SECURITY_SEAT)
-            seats = [*seats, bench] if bench.get("provider") else seats
-        chains = [1 + len(fallback_mod.candidates(seat, allow)) for seat in seats] or [1]
-        reviewing = row.cast in cast_mod.perspectives_of(cast)
-        if reviewing and not ctx.loaded.review_settings().get("parallel", True):
-            runs = sum(chains)
-        else:
-            runs = max(chains)
-        if stage == "implement":
-            runs *= _waves(ctx, args)
-        one = pipeline.run_seconds(ctx.loaded, stage)
-        if one is None:
-            return None
-        checking = fix_check.chain_seconds(ctx.loaded, cast) if stage == "fix" else 0.0
-        if stage == "design":
-            checking = cast_judge.seconds(cast)
-        return one * pipeline.RUNS_PER_SEAT * runs + checking + slack
-    except Exception:  # the bound is advice: a job without one takes jobs.job_deadline's
-        return None
-
-
-def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
-    """Start ``stage`` in a stage worker, once the foreground has let it run; print the job.
-
-    The worker checks everything again before it claims the job: its argv
-    against the job record, the cast's digest, ``stage_gate.check``, and that
-    the plan is still the one this command saw. A stage the worker's
-    registry does not hold (``stage_worker.detachable``) is refused here,
-    before any job is started, not left to fail in the worker.
-    """
-    from . import stage_worker  # lazy: stage_worker imports this module
-
-    try:
-        registered = stage_worker.detachable()
-    except RuntimeError as exc:
-        err("not detaching %s: %s" % (stage, exc))
-        return EXIT_REFUSED
-    if stage not in registered:
-        err("not detaching %s: it is not a stage a stage worker runs" % stage)
-        return EXIT_REFUSED
-    record: Dict[str, Any] = {"stage_run": stage_run_record(ctx, stage, args)}
-    bound = job_seconds(ctx, stage, args)
-    if bound is not None:
-        record[jobs_mod.DEADLINE_KEY] = bound
-    argv = [
-        WORKER_COMMAND,
-        STAGE_FLAG,
-        stage,
-        "--prompt-file",
-        jobs_mod.PROMPT_FILE,
-        "--job-file",
-        jobs_mod.JOB_FILE,
-    ]
-    prompt = json.dumps({"stage": stage, "args": dict(args)}, sort_keys=True)
-    # The job id is made first, so the foreground's ``next.json`` can name it
-    # once the job has started -- and only then (T3 plan, section 1).
-    interventions.note_detached(ctx, "")
-    try:
-        job_stage = pipeline.by_command(stage).job
-        job_id = jobs_mod.new_job_id(job_stage)
-        job = jobs_mod.start(
-            ctx.workspace,
-            job_stage,
-            argv,
-            prompt=prompt,
-            record=record,
-            job_id=job_id,
-        )
-    except ValueError as exc:
-        err(str(exc))
-        return EXIT_REFUSED
-    if job.get("status") == "failed":
-        err("the stage worker could not be started: %s" % job.get("error"))
-        return EXIT_FAILED
-    interventions.note_detached(ctx, job_id)
-    if ctx.as_json:
-        emit_json(job)
-    else:
-        out("started %s as job %s" % (stage, job.get("id")))
-        out("next: jobs wait %s" % job.get("id"))
-    return EXIT_OK
+)

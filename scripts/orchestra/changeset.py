@@ -1,4 +1,4 @@
-"""What a guarded run changed, sorted into the kinds a scope stop names (T4 plan, 1.2).
+"""What a guarded run changed, sorted into the kinds a scope stop names.
 
 :func:`classify` reads the run's result tree against its base tree twice --
 ``git diff --raw -z --no-abbrev -M`` for renames, and the ``--no-renames``
@@ -32,7 +32,7 @@ What each run kind stops on:
   and ``mode`` only outside the approved set, where they are
   ``outside-plan``; any other change outside it is ``outside-plan`` too;
 - ``test``: the first five; the tree having changed at all is the test's
-  ``failed`` (T2).
+  ``failed``.
 
 This module records no stop: the caller does (``stage_runner``). The kinds
 are ``stop_kinds``', the leaf that owns the whole stop vocabulary.
@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import sys
 from typing import Any, Iterable, List, NamedTuple, Optional, Protocol, Sequence, Tuple
 
@@ -204,7 +205,7 @@ def renamed_changes(cwd: str, base: str, result: str, excludes: Sequence[str] = 
         names = fields[index + 1 : index + (3 if two else 2)]
         if len(names) != (2 if two else 1):
             raise Unreadable("git diff -M ended inside an entry")
-        paths = [os.fsdecode(name) for name in names]
+        paths = [ws.decode_name(name) for name in names]
         if two:
             found.append(Change(paths[1], status, old_mode, new_mode, old_blob, new_blob, paths[0]))
         else:
@@ -229,8 +230,8 @@ def _outside_repo(root: str, path: str) -> str:
     directories = list(parts[:-1])
     if ws.linked_on_path(root, directories):
         return "%s goes through a link in the working tree" % path
-    real_root = os.path.normcase(os.path.realpath(root))
-    parent = os.path.normcase(os.path.realpath(os.path.join(root, *directories)))
+    real_root = ws.real_key(root)
+    parent = ws.real_key(os.path.join(root, *directories))
     if parent != real_root and not parent.startswith(os.path.join(real_root, "")):
         return "%s resolves outside the working tree" % path
     return ""
@@ -252,6 +253,14 @@ def _mode_change(change: Change) -> bool:
     )
 
 
+def _shown(change: Change, lines: Sequence[str]) -> bool:
+    """Whether the ``lines`` name every path of ``change``, each as a whole path."""
+    return all(
+        any(re.search(r"(?<![\w./-])%s(?![\w/-]|\.\w)" % re.escape(path), line) for line in lines)
+        for path in change.paths()
+    )
+
+
 def classify(
     root: str,
     cwd: str,
@@ -263,6 +272,8 @@ def classify(
     kind: str,
     allowed: Optional[PathSet] = None,
     approved: Optional[PathSet] = None,
+    *,
+    shown: Sequence[str] = (),
 ) -> Classified:
     """The change set of ``cwd``'s ``result`` tree against ``base``, sorted (see the module docstring).
 
@@ -271,6 +282,8 @@ def classify(
     names ``worktrees.create`` linked into ``cwd``, which are not new links.
     ``allowed`` is the fix brief's set (``kind="fix"``), ``approved`` the
     approval's (``implement``, ``unit``); without one no set is checked.
+    ``shown`` are the lines of stops a human cleared: a change whose every
+    path one of them names is let pass.
     """
     if kind not in RUN_KINDS:
         raise ValueError("unknown run kind %r" % kind)
@@ -281,6 +294,9 @@ def classify(
         return Classified(("unreadable", "the change set could not be read: %s" % exc), (), ())
     changed = tuple(entry[0] for entry in raw)
     plain = [Change(path, "", old, new, ob, nb) for path, old, new, ob, nb in raw]
+    if shown:
+        plain = [change for change in plain if not _shown(change, shown)]
+        moved = [change for change in moved if not _shown(change, shown)]
 
     def stop(name: str, detail: Any) -> Classified:
         return Classified((name, detail), changed, ())

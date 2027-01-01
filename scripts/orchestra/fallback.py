@@ -1,6 +1,6 @@
-"""What a failed run of a seat does next: retry it, remind it, or hand it to another vendor (T4 plan, 2.4).
+"""What a failed run of a seat does next: retry it, remind it, or hand it to another vendor.
 
-A run's failure has a class (``providers.base.FAILURE_CLASSES``:
+A run's failure has a class (``providers.base``'s ``FAILURE_*``:
 ``Provider.classify_failure`` gives every one but ``unparsed``, which only the
 reader of a reply can tell). The policy, with **at most one retry per seat**:
 
@@ -18,7 +18,7 @@ unparsed                  retry once with                 fail
 
 A switch takes the seat's next ``fallback[]`` entry (``cast.resolve``) whose
 vendor ``cast.fallback_allow`` still allows; a fallback run carries no
-options. When there is none left the stage fails as it did before T4, with
+options. When there is none left the stage fails, with
 ``fallbacks_exhausted: true`` on its event and no ``fallbacks.jsonl`` line,
 since no switch was made. A switch made is one line (:func:`record`): the
 class of the **last** failure on the seat it left, and how many runs were
@@ -44,8 +44,6 @@ from .providers.base import (
     FAILURE_CRASH,
     FAILURE_MISSING,
     FAILURE_QUOTA,
-    FAILURE_STALL,
-    FAILURE_TIMEOUT,
     FAILURE_UNPARSED,
     Provider,
     RunResult,
@@ -61,8 +59,6 @@ BLOCKED_DIRTY = "blocked-dirty"
 
 #: The classes a seat is left for at once: running it again would fail the same way.
 SWITCH_AT_ONCE = (FAILURE_AUTH, FAILURE_MISSING, FAILURE_QUOTA)
-#: The classes a reading seat is run once more for.
-RETRIED = (FAILURE_TIMEOUT, FAILURE_STALL, FAILURE_CRASH)
 
 #: What an ``unparsed`` retry's prompt ends with, before the role's output rule.
 FORMAT_REMINDER = "Your previous reply could not be read. Answer again using exactly the format below."

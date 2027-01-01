@@ -1,4 +1,4 @@
-"""What the guard and the human gates let pass for the other tasks of a Project (T7).
+"""What the guard and the human gates let pass for the other tasks of a Project.
 
 Tasks of one Project run at once, each in a worktree of its own. They share
 the repository's refs and the 2.0 home, so without this module a commit by one
@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import home_state, project_store, push_guard, worktrees
+from . import git_pointers, home_state, project_store, push_guard, worktrees
 from . import workspace as ws
 from .console import err, plain
 from .project_file import task_name
@@ -146,12 +146,11 @@ def _pattern(ref: str) -> str:
 def _fast_forward(cwd: str, older: Optional[str], newer: Optional[str]) -> bool:
     if not ws.is_tree_id(older) or not ws.is_tree_id(newer):
         return False  # created, deleted, or a symbolic ref
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", str(older), str(newer)], cwd)
-    return code == 0
+    return ws.is_ancestor(cwd, str(older), str(newer))
 
 
 def compare(
-    before: push_guard.RefState, after: push_guard.RefState, ignore: Iterable[str], peers: Sequence[Peer]
+    before: push_guard.RefState, after: push_guard.RefState, peers: Sequence[Peer]
 ) -> Tuple[Tuple[str, ...], Tuple[Move, ...]]:
     """``RefState.compare``, less the fast-forwards of the branches of ``peers``; those are the second part.
 
@@ -164,18 +163,17 @@ def compare(
     is all that is left, the state is captured once more and judged in place
     of ``after``; a ref still unmoved there stops.
     """
-    allowed = list(ignore)
-    moved, moves = _judged(before, after, allowed, peers)
-    if moved and peers and _only_unmoved_reflogs(before, after, allowed, peers, moves):
-        moved, moves = _judged(before, push_guard.RefState.capture(after.cwd), allowed, peers)
+    moved, moves = _judged(before, after, peers)
+    if moved and peers and _only_unmoved_reflogs(before, after, peers, moves):
+        moved, moves = _judged(before, push_guard.RefState.capture(after.cwd), peers)
     return moved, () if moved else moves
 
 
 def _judged(
-    before: push_guard.RefState, after: push_guard.RefState, allowed: List[str], peers: Sequence[Peer]
+    before: push_guard.RefState, after: push_guard.RefState, peers: Sequence[Peer]
 ) -> Tuple[Tuple[str, ...], Tuple[Move, ...]]:
     """What stops between the two states, and the peers' branches that moved forward."""
-    moved = before.compare(after, [*allowed, *(_pattern(peer.ref) for peer in peers)])
+    moved = before.compare(after, [_pattern(peer.ref) for peer in peers])
     if moved or not peers:
         return moved, ()
     moves: List[Move] = []
@@ -191,21 +189,20 @@ def _judged(
                     "root": peer.root,
                 }
             )
-    moved = before.compare(after, [*allowed, *(_pattern(move["ref"]) for move in moves)])
+    moved = before.compare(after, [_pattern(move["ref"]) for move in moves])
     return moved, tuple(moves)
 
 
 def _only_unmoved_reflogs(
     before: push_guard.RefState,
     after: push_guard.RefState,
-    allowed: List[str],
     peers: Sequence[Peer],
     moves: Sequence[Move],
 ) -> bool:
     """Whether all that stops is the reflog of a peer whose ref looks unmoved."""
     unmoved = [peer.ref for peer in peers if before.refs.get(peer.ref) == after.refs.get(peer.ref)]
     passed = [*(move["ref"] for move in moves), *unmoved]
-    return bool(unmoved) and not before.compare(after, [*allowed, *map(_pattern, passed)])
+    return bool(unmoved) and not before.compare(after, map(_pattern, passed))
 
 
 def report(workspace: ws.Workspace, moves: Iterable[Move]) -> None:
@@ -373,7 +370,7 @@ def nested_problem(place: project_store.Place, store: home_state.Store, root: st
         except _UNREADABLE:
             pass
         return said(task_name(entry["project"], entry["task"]), entry["root"], how)
-    for other in worktrees.linked_roots(place.common):
+    for other in git_pointers.linked_roots(place.common):
         # git's own files name it, and a role can write those: looked at by its text first.
         try:
             if project_store.may_look_at(place, other) and home_state.unreadable_worktree(store, other):
@@ -401,7 +398,8 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
     if home_state.has_worktree_files(store) is False:
         return ""
     common = home_state.common_dir(workspace.root)
-    if os.path.basename(common) != ".git" or not ws.same_path(os.path.dirname(common), workspace.root):
+    main = git_pointers.main_of(common)
+    if main is None or not ws.same_path(main, workspace.root):
         return ""
     try:
         place = project_store.locate(workspace.root)
@@ -418,7 +416,7 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
         except _UNREADABLE as exc:
             doubt = " (whether it still does cannot be told: %s)" % exc
         return _beside(task_name(entry["project"], entry["task"]), entry["root"], why, remedy) + doubt
-    for root in worktrees.linked_roots(common):
+    for root in git_pointers.linked_roots(common):
         # git's own files name it, and a role can write those: looked at by its text first.
         if project_store.may_look_at(place, root) and home_state.unreadable_worktree(store, root):
             why, remedy = in_the_way(place, root)

@@ -1,4 +1,4 @@
-"""The committed live smoke records (T1 plan section 7a), written and checked.
+"""The committed live smoke records, written and checked.
 
 ``smoke_live.py --role all --write-record`` writes
 ``tests/fixtures/smoke_records/<provider>.json``: a sanitised copy of what the
@@ -15,7 +15,7 @@ live run found, with no path and no credential in it.
   supported (layer 2 on native Windows, say), by OS, kept apart: a refusal
   is never a pass.
 
-:func:`check_record` is what ``tests/test_smoke_records.py`` (N19) asks: it
+:func:`check_record` is what ``tests/test_smoke_records.py`` asks: it
 recomputes each hash from the current code with the recorded inputs and help
 text, so an adapter change that alters a role's launch makes the record
 stale until the live run is repeated. A record made on a platform that is not
@@ -46,7 +46,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES_DIR = os.path.join(_REPO_ROOT, "tests", "fixtures")
 RECORDS = "smoke_records"
 
-#: The ``sys.platform`` values a record may be made on (open question 3).
+#: The ``sys.platform`` values a record may be made on.
 SUPPORTED_OS = ("linux", "darwin")
 
 VERDICT_PASS = verified.VERDICT_PASS
@@ -146,7 +146,7 @@ def load_help(
     return texts, problems
 
 
-# -- the check (N19) ----------------------------------------------------------------
+# -- the check ----------------------------------------------------------------
 
 
 def _mapping(value: Any) -> Dict[str, Any]:

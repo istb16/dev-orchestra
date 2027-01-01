@@ -2,8 +2,7 @@
 
 2.0 lets an agent write (the implementer and the fixer), and a writing agent
 that can reach a remote can publish work nobody approved. No single mechanism
-is trusted to stop that, so the guard is layered (design section 8.3, T1 plan
-section 6):
+is trusted to stop that, so the guard is layered (design section 8.3):
 
 * **Layer 1, the environment** (:func:`guard_env`). Every launched role's
   child gets an environment in which git allows no transport, has no
@@ -12,7 +11,7 @@ section 6):
   can re-enable a transport. It is not enough on its own -- an agent can
   start a process with a cleared environment -- which is why layer 1 alone
   never clears a provider.
-* **Layer 2, the sandbox** is the adapters' (part B): the pinned flags of a
+* **Layer 2, the sandbox** is the adapters': the pinned flags of a
   writing role, described by a :class:`LaunchSpec` whose hash a clearance
   record is bound to.
 * **Layer 3, the after-run check** (:class:`RefState`). The caller captures
@@ -564,6 +563,17 @@ def _known_hooks(directory: str, label: str) -> Dict[str, str]:
     return found
 
 
+def _may_name_hooks_path(config_path: str) -> bool:
+    """Whether the config file holds the word ``hooksPath`` or ``include``, in any case; False when it
+    cannot be read."""
+    try:
+        with open(config_path, "rb") as handle:
+            text = handle.read().lower()
+    except OSError:
+        return False
+    return b"hookspath" in text or b"include" in text
+
+
 def _inside(path: str, roots: Iterable[str]) -> bool:
     """Whether ``path`` (links resolved) is one of ``roots`` or lies below one."""
     real = os.path.normcase(os.path.realpath(path))
@@ -641,10 +651,13 @@ class RefState:
             sha, _, symref = rest.partition("\t")
             refs[name] = sha + (" -> " + symref if symref else "")
 
-        code, out, _ = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd)
-        head = out.strip() if code == 0 else "unborn"
         code, out, _ = _git(["symbolic-ref", "-q", "HEAD"], cwd)
         head_ref = out.strip() if code == 0 else ""
+        head = refs.get(head_ref, "")
+        if not head or " -> " in head:
+            # Detached, unborn, or on a ref the list above leaves out or gives as a symbolic one.
+            code, out, _ = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd)
+            head = out.strip() if code == 0 else "unborn"
 
         reflogs = _reflog_sizes(common_dir, "common")
         if os.path.normcase(git_dir) != os.path.normcase(common_dir):
@@ -658,13 +671,19 @@ class RefState:
             # What changes which objects git reads, without a ref.
             "objects/info/alternates": _git_read_file(common_dir, "objects/info/alternates"),
             "info/grafts": _git_read_file(common_dir, "info/grafts"),
+            # What hides a new file from the run's tree, or changes how one is stored in it.
+            "info/exclude": _git_read_file(common_dir, "info/exclude"),
+            "info/attributes": _git_read_file(common_dir, "info/attributes"),
         }
         if os.path.normcase(git_dir) != os.path.normcase(common_dir):
             # A linked worktree's own refs (refs/bisect, refs/worktree, ...),
             # which a for-each-ref of the common dir does not list.
             files.update(_tree_hashes(os.path.join(git_dir, "refs"), "worktree refs"))
         files.update(_tree_hashes(os.path.join(common_dir, "hooks"), "hooks"))
-        for hooks_path in cls._hooks_paths(common_dir, git_dir, top):
+        hooks_paths, included = cls._config_reads(common_dir, git_dir, top)
+        for path in included:
+            files["included config " + path] = entry_state(path)
+        for hooks_path in hooks_paths:
             label = "core.hooksPath " + hooks_path
             files[label] = "configured"
             # Walked only inside the repository. A path anywhere else (``/``,
@@ -680,30 +699,42 @@ class RefState:
         return cls(cwd, "", refs, head, head_ref, reflogs, files)
 
     @staticmethod
-    def _hooks_paths(common_dir: str, git_dir: str, top: str) -> List[str]:
-        """Every ``core.hooksPath`` the repository's own config files set.
+    def _config_reads(common_dir: str, git_dir: str, top: str) -> Tuple[List[str], List[str]]:
+        """Every ``core.hooksPath`` the repository's own config files set, and every file they include.
 
+        An included file is one git reads a setting from, through
+        ``include.path`` or an ``includeIf`` whose condition holds here.
         Read from the files, not through git's merged view: the CLI's own
         hardening sets ``core.hooksPath`` too, and would hide the repository's.
         """
         found: List[str] = []
+        included: List[str] = []
         for path in (
             os.path.join(common_dir, "config"),
             os.path.join(common_dir, "config.worktree"),
             os.path.join(git_dir, "config.worktree"),
         ):
-            if not os.path.isfile(path):
+            # Git is asked only about a file that names the key or an include: no spelling hides the word.
+            if not _may_name_hooks_path(path):
                 continue
-            code, out, _ = _git(["config", "--file", path, "--get-all", "core.hooksPath"], top)
+            code, out, _ = _git(
+                ["config", "--file", path, "--includes", "--list", "--show-origin", "-z"], top
+            )
             if code != 0:
                 continue
-            for value in out.splitlines():
+            # Pairs of ``file:<path>`` and ``<key>\n<value>``.
+            entries = out.split("\0")
+            for origin, entry in zip(entries[::2], entries[1::2], strict=False):
+                source = os.path.normpath(os.path.join(top, origin.partition(":")[2]))
+                if source != os.path.normpath(path) and source not in included:
+                    included.append(source)
+                key, _, value = entry.partition("\n")
                 value = os.path.expanduser(value.strip())
-                if value:
+                if key == "core.hookspath" and value:
                     resolved = os.path.normpath(os.path.join(top, value))
                     if resolved not in found:
                         found.append(resolved)
-        return found
+        return found, included
 
     def compare(self, other: "RefState", ignore: Iterable[str] = ()) -> Tuple[str, ...]:
         """What changed from this state (before) to ``other`` (after); ``()`` for nothing.

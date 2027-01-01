@@ -2,19 +2,15 @@
 
 Nothing else records that the user accepted what a workflow produced, so
 nothing could check before a merge that the merged code is what they were
-shown. ``workflow accept`` records the **git tree id** of the working tree: it
-depends only on file contents, so it stays the same through a commit, and
-``workflow check-accepted <rev>`` passes only when ``<rev>``'s tree is exactly
-that one, apart from this workflow's folder (where the record itself is
-written). A branch updated with main, rebased or changed in any other way
-fails by design; the orchestrator presents the files and asks again.
+shown. ``accept`` records the **git tree id** of the working tree: it
+depends only on file contents, so it stays the same through a commit.
 
 The record is attribution, not authentication. Like ``design approve``
 (``approval.py``, the model for this module), the CLI cannot tell who ran it:
 it records that the orchestrator stated the user said yes, with the user's
 words, and every acceptance stays in the run log. It is kept under its own key
-in ``state.json``, written by :func:`record` alone, so an event that
-``state record`` wrote can never stand in for it.
+in ``state.json``, written by :func:`record` alone, so no run-log event can
+stand in for it.
 
 Every git call runs at the repository root given as ``root``, so ``--cwd`` and
 a subdirectory work.
@@ -27,13 +23,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import review_snapshot, review_tests
 from . import workspace as ws
 from .approval import CONFIRMED_BY, GATE_BASIS
+from .console import plain
 
 #: The state key the acceptance is kept under, and the stage of its run-log event.
 STAGE = "workflow_acceptance"
 
-#: ``workflow check-accepted`` found no acceptance: ask the user. Apart from 1
-#: (the trees differ) and 2 (a usage or git error), in the style of 5 and 6.
-EXIT_NOT_ACCEPTED = 8
 
 #: Paths printed in text before ``and N more``; ``--json`` lists them all.
 LIST_CAP = 20
@@ -44,8 +38,8 @@ ORCHESTRATOR_ONLY = "orchestrator-only"
 CHANGED = "changed"
 UNKNOWN = "unknown"
 
-#: Why the reviewed tree is not known: the last snapshot kept none.
-REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: --full or review.incremental_rounds off)"
+#: Why the reviewed tree is not known: no snapshot on disk names one.
+REVIEWED_UNKNOWN = "unknown (no review snapshot with a tree is recorded)"
 
 #: Why the tested tree is not known: the newest test result carries none.
 TESTED_UNKNOWN = "unknown (the last test result does not say which tree it ran on)"
@@ -144,11 +138,6 @@ def resolve_tree(root: str, rev: str) -> str:
     return _rev_parse(root, rev + "^{tree}")
 
 
-def head_commit(root: str) -> Optional[str]:
-    """The commit HEAD names, or None in a repository with no commits."""
-    return _rev_parse(root, "HEAD^{commit}") or None
-
-
 #: One definition of the tree diff and of "orchestrator file", shared with the
 #: review gate (``review_tests.same_tree``).
 diff_paths = review_tests.tree_diff_paths
@@ -156,8 +145,8 @@ split_artifacts = review_tests.split_artifacts
 
 
 def shown(paths: Sequence[str]) -> List[str]:
-    """``paths`` as they may be recorded and printed (``review_snapshot.shown_name``)."""
-    return [review_snapshot.shown_name(path) for path in paths]
+    """``paths`` as they may be recorded and printed (``console.plain``)."""
+    return [plain(path) for path in paths]
 
 
 def reviewed_tree(workspace: ws.Workspace) -> str:
@@ -272,41 +261,6 @@ def entry_of(state: Any) -> Optional[Dict[str, Any]]:
     return entry
 
 
-def current(workspace: ws.Workspace, state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """The acceptance with how the working tree compares with it, or None.
-
-    With no acceptance nothing is written: no tree, no git call. With one,
-    ``matches_working_tree`` is True or False, or None when git could not
-    write or compare the tree, and ``changed_since`` the shown paths or None.
-    Paths under this workflow's folder are left out (``outside_workspace``):
-    ``record`` itself rewrites ``state.json`` there, so a tracked workspace
-    differs right after the acceptance. ``dirty_submodules`` lists the
-    submodules with edits inside (None when git could not check): those edits
-    are in no tree, so a match is then unknown (None), while a difference that
-    is certain stays False with its files.
-    """
-    if state is None:
-        state = workspace.read_state()
-    entry = entry_of(state)
-    if entry is None:
-        return None
-    accepted = str(entry["tree"])
-    tree = working_tree(workspace.root)
-    dirty = dirty_submodules(workspace.root)
-    matches: Optional[bool] = None
-    changed: Optional[List[str]] = None
-    if tree == accepted:
-        matches, changed = True, []
-    elif tree:
-        paths = diff_paths(workspace.root, accepted, tree)
-        if paths is not None:
-            outside = outside_workspace(workspace, paths)
-            matches, changed = not outside, shown(outside)
-    if matches is True and (dirty is None or dirty):
-        matches, changed = None, None  # edits inside a submodule are in no tree
-    return dict(entry, matches_working_tree=matches, changed_since=changed, dirty_submodules=dirty)
-
-
 def record(
     workspace: ws.Workspace,
     tree: str,
@@ -324,17 +278,16 @@ def record(
     Returns (entry, previous): the latest acceptance replaces the key, and the
     events keep the history, each naming the tree it replaced.
 
-    The 6.0 fields, as ``approval.record`` writes them (2.0, T2 plan 4c):
-    ``confirmed_by`` (``approval.CONFIRMED_BY`` -- nothing but the human
-    confirms before T8), ``session_id`` (the host session, "" outside one)
-    and ``gate_basis`` (``approval.GATE_BASIS``: what the CLI could check).
-    The note is stored as :func:`check_note` stores it; that it is required
-    and one line is the ``accept`` gate's to refuse before this is called.
-    ``pin`` is given the finished entry under the state lock, before
-    ``state.json`` is written (``accept`` pins its digest in the 2.0 home
-    with it): if it raises, nothing is written, and a process that dies
-    after it leaves a pin with no record, which the later stages refuse --
-    never a record no pin vouches for.
+    The attribution fields, as ``approval.record`` writes them:
+    ``confirmed_by`` (``approval.CONFIRMED_BY`` -- nobody but the human
+    accepts), ``session_id`` (the host session, "" outside one) and
+    ``gate_basis`` (``approval.GATE_BASIS``: what the CLI could check). The
+    note is stored as :func:`check_note` stores it; that it is required and one
+    line is the ``accept`` gate's to refuse before this is called. ``pin`` is
+    given the finished entry under the state lock, before ``state.json`` is
+    written (``accept`` pins its digest in the 2.0 home with it): if it raises,
+    nothing is written, and a process that dies after it leaves a pin with no
+    record, which the later stages refuse -- never a record no pin vouches for.
     """
     if not is_tree_id(tree):
         raise AcceptanceError("not a tree id: %r" % tree)

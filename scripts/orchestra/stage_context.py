@@ -1,6 +1,6 @@
 """What every 2.0 command runs in, and the one way a stage asks whether it may run.
 
-The stage modules (``stages_design``, and PR 2's code stages), ``status``,
+The stage modules (``stages_design``, ``stages_build``, ``stages_review``), ``status``,
 ``stage_worker`` and ``commands`` all open a :class:`Context` and, for a
 stage, call :func:`cast_and_gate`. They live here rather than in one of the
 stage modules, so a read-only command does not load a stage's prompts,
@@ -13,9 +13,11 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 
+from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
 from . import config_paths, home_state, interventions, records, stage_gate
+from . import ledger as ledger_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import err, plain
@@ -47,7 +49,7 @@ class Context(NamedTuple):
 
 
 def _requested(root: str, requested: str) -> str:
-    """``requested``, or the workflow of the Project task the worktree at ``root`` runs (T7).
+    """``requested``, or the workflow of the Project task the worktree at ``root`` runs.
 
     The 2.0 home's registry decides, whatever the session, unless
     ``--workflow`` or the environment names a workflow. "" when neither does
@@ -106,12 +108,12 @@ def open_context_without_git(
 ) -> Context:
     """:func:`open_context` for a command a scope stop does not refuse, found with no git call.
 
-    After a stop no git call may be made (T2 plan, 4a), yet ``status``,
-    ``jobs``, ``intervene`` and ``stop clear`` still run and read or write the
-    records (T3 plan, section 3). The repository's top is the nearest ``.git``
-    entry (``config_paths.repository_root``) and the workflow is resolved
-    there, as :func:`stop_before_git` does; the configuration is told that
-    top, so nothing later asks git for it. ``records`` makes no git call.
+    After a stop no git call may be made, yet ``status``, ``jobs``,
+    ``intervene`` and ``stop clear`` still run and read or write the records.
+    The repository's top is the nearest ``.git`` entry
+    (``config_paths.repository_root``) and the workflow is resolved there, as
+    :func:`stop_before_git` does; the configuration is told that top, so
+    nothing later asks git for it. ``records`` makes no git call.
     """
     top = config_paths.repository_root(start)
     if top is None:
@@ -137,11 +139,11 @@ def open_context_without_git(
 def stop_before_git(start: str, requested: str = "") -> Optional[stage_gate.Refusal]:
     """The scope-stop refusal of the workflow a command run from ``start`` is in, found without git.
 
-    :func:`open_context` asks git for the repository's top; after a scope
-    stop no git call may be made at all (T2 plan, 4a), so the commands a
-    stop refuses ask this first. The home is found from the filesystem
-    (``home_state.open_store``), and so is the top (the nearest ``.git``,
-    as ``config_paths.repository_root`` finds it), from which the workflow's
+    :func:`open_context` asks git for the repository's top; after a scope stop
+    no git call may be made at all, so the commands a stop refuses ask this
+    first. The home is found from the filesystem (``home_state.open_store``),
+    and so is the top (the nearest ``.git``, as
+    ``config_paths.repository_root`` finds it), from which the workflow's
     ``state.json`` is read. None when there is no stop -- or no home or
     workflow to read one from, which :func:`open_context` then reports.
     """
@@ -170,6 +172,13 @@ def store_of(ctx: Context) -> home_state.Store:
     return ctx.store
 
 
+def budget_spent(exc: ledger_mod.BudgetExhausted) -> int:
+    """Say that an attempt was refused for its budget; exit 3."""
+    err("budget spent: %s" % exc)
+    err("Report what is still open to the human instead of retrying. Exit 3.")
+    return ledger_mod.EXIT_BUDGET_EXHAUSTED
+
+
 def refuse(refusal: stage_gate.Refusal) -> int:
     """Say ``refusal`` on stderr, a line at a time, then its warnings; its exit code."""
     for line in refusal.message.splitlines() or [""]:
@@ -177,6 +186,11 @@ def refuse(refusal: stage_gate.Refusal) -> int:
     for line in refusal.warnings:
         err("warning: %s" % plain(line))
     return refusal.exit
+
+
+def refuse_with(message: Any) -> int:
+    """:func:`refuse` with ``message`` alone: exit 2."""
+    return refuse(stage_gate.Refusal(stage_gate.EXIT_REFUSED, str(message)))
 
 
 def recast_refused(ctx: Context, cast: Mapping[str, Any], what: str) -> Optional[int]:
@@ -195,29 +209,26 @@ def cast_and_gate(
     ctx: Context,
     gate: str,
     args: Optional[Dict[str, Any]] = None,
-    env: Optional[Mapping[str, str]] = None,
 ) -> Union[int, Dict[str, Any]]:
     """The cast, once the scope stop, the cast's own checks and ``stage_gate.check`` let ``gate`` run.
 
     The exit code of the first refusal otherwise, said on stderr. The scope
     stop is asked before the cast is read, so it is the refusal a stopped
-    workflow gives whatever else is wrong with it. ``env`` is the
-    environment a human gate is judged in (this process's by default).
+    workflow gives whatever else is wrong with it.
     """
-    found = cast_and_checked(ctx, gate, args, env)
+    found = cast_and_checked(ctx, gate, args)
     return found if isinstance(found, int) else found[0]
 
 
 def observe_records(ctx: Context) -> Optional[int]:
     """``interventions.observe`` the command ``commands.dispatch`` named; exit 2 when the records refuse.
 
-    Verifies the records and commits what the verify found, then classifies
-    the command (T3 plan, section 3). Called by :func:`cast_and_checked`
-    before the cast is loaded, and at its entry by a handler that never
-    reaches it (``stop clear``, ``jobs cancel``). A records lock held past its
-    wait, or a workflow with no usable git directory for the head, refuses
-    the command before anything runs. A handler run outside ``dispatch``
-    observes nothing.
+    Verifies the records and commits what the verify found, then classifies the
+    command. Called by :func:`cast_and_checked` before the cast is loaded, and
+    at its entry by a handler that never reaches it (``stop clear``, ``jobs
+    cancel``). A records lock held past its wait, or a workflow with no usable
+    git directory for the head, refuses the command before anything runs. A
+    handler run outside ``dispatch`` observes nothing.
     """
     try:
         interventions.observe_pending(ctx)
@@ -228,17 +239,27 @@ def observe_records(ctx: Context) -> Optional[int]:
 
 
 def redaction_refused(text: Optional[str]) -> Optional[int]:
-    """Exit 2, said, when the human's ``text`` would be stored with a secret in it; None otherwise.
+    """Exit 2, said, when the human's ``text`` cannot be stored as it is; None otherwise.
 
     For ``--note`` on every human gate and ``questions answer --text``: the
     words are kept verbatim (``approvals.jsonl``, ``state.json``), so one that
-    ``ws.redact`` would mask is refused rather than stored.
+    ``ws.redact`` would mask, or that no file can hold, is refused rather
+    than stored.
     """
+    if isinstance(text, str) and not approval_mod.encodable(text):
+        return refuse_with("the text is not valid UTF-8 on the command line")
     refusal = records.redaction_refusal(text if isinstance(text, str) else None)
     if not refusal:
         return None
     err(refusal)
     return stage_gate.EXIT_REFUSED
+
+
+def note_refused(store: home_state.Store, note: Any, asking: Optional[ws.Workspace] = None) -> Optional[int]:
+    """The refusal a human gate with no row in ``stage_gate`` makes of its note, its environment and the
+    live runs, said; None when it may go on. ``asking`` is ``stage_gate.human_gate_refusal``'s."""
+    refusal = stage_gate.human_gate_refusal(store, note, asking=asking)
+    return refuse(refusal) if refusal else redaction_refused(note)
 
 
 def mirror_approval(ctx: Context, gate: str, text: Optional[str], **fields: Any) -> None:
@@ -257,7 +278,6 @@ def cast_and_checked(
     ctx: Context,
     gate: str,
     args: Optional[Dict[str, Any]] = None,
-    env: Optional[Mapping[str, str]] = None,
 ) -> Union[int, Tuple[Dict[str, Any], Any]]:
     """:func:`cast_and_gate`, with what the row checked (``stage_gate.evaluate``) beside the cast.
 
@@ -278,7 +298,7 @@ def cast_and_checked(
     except cast_mod.CastError as exc:
         err(str(exc))
         return refused_by_gate(ctx, stage_gate.EXIT_REFUSED)
-    found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
+    found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {})
     if isinstance(found, stage_gate.Refusal):
         if found.moved:  # the observation stays: ``conclude`` writes the step that comes first now
             interventions.note_step_moved(ctx)
@@ -291,9 +311,9 @@ def refused_by_gate(ctx: Context, code: int) -> int:
     """``code``, once the command's observation is let go: a refusal of the gate writes no record.
 
     Whatever its exit (2, 3, 5, 6, 10), a command the cast or the gate refused
-    ran nothing, so neither its kinds nor a new ``next.json`` are written
-    (T3 plan, P3b and N6); what ``observe``'s verify found is kept. The one
-    refusal that does not come here is a ``Refusal`` marked ``moved``.
+    ran nothing, so neither its kinds nor a new ``next.json`` are written; what
+    ``observe``'s verify found is kept. The one refusal that does not come here
+    is a ``Refusal`` marked ``moved``.
     """
     try:
         interventions.discard(ctx)

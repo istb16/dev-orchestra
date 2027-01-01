@@ -1,10 +1,4 @@
-"""Which module of the package may import which, and when.
-
-From test_skill.py's TestImportLayering and TestImportCheckers, which left
-with 1.x (#461): the rules hold for the modules that moved. The entry modules
-1.x checked a user adapter against (``cli``, ``doctor``, ``wizard`` ...)
-stayed with it; the 2.0 worker is the entry here.
-"""
+"""Which module of the package may import which, and when."""
 
 from __future__ import annotations
 
@@ -37,6 +31,7 @@ _REGISTRY_FREE = (
     "config_reviewers",
     "config_seats",
     "config_validation",
+    "git_pointers",
     "execution",
     "execution_common",
     "execution_drain",
@@ -56,8 +51,8 @@ _REGISTRY_FREE = (
 #: as written)``. Each needs a reason comment.
 _ALLOWED = {
     # Windows only.
-    ("atomic_file.py", "_kernel32", "ctypes"),
-    ("atomic_file.py", "_kernel32", "ctypes.wintypes"),
+    ("atomic_file.py", "load_kernel32", "ctypes"),
+    ("atomic_file.py", "load_kernel32", "ctypes.wintypes"),
     ("atomic_file.py", "_rename_by_handle", "ctypes"),
     ("clocks.py", "_windows_awake_clock", "ctypes"),
     ("execution_tree.py", "pid_alive", "ctypes"),
@@ -77,12 +72,9 @@ _ALLOWED = {
     ("providers/__init__.py", "_bootstrap", ".mock"),
     # The registry and presets both need config complete before they load.
     ("config_paths.py", "user_providers_hint", ".providers"),
-    ("config.py", "_compose", ".presets"),
-    ("config.py", "root", ".workspace"),
+    ("config.py", "compose", ".presets"),
     ("config.py", "load", ".presets"),
     ("config.py", "without_project", ".presets"),
-    # home_state reaches the registry; only a file with ``tests.repositories`` needs it.
-    ("config.py", "tests_settings", ".home_state"),
     ("config_validation.py", "validate", ".presets"),
     ("config_validation.py", "validate", ".providers"),
     ("config_validation.py", "_validate_role_options", ".providers"),
@@ -92,33 +84,34 @@ _ALLOWED = {
     ("presets.py", "user_fit", ".providers"),
     ("presets.py", "_named_fit", ".providers"),
     ("presets.py", "installed_providers", ".providers"),
-    ("presets.py", "suggestion_provider", ".providers"),
     # The 2.0 entry loads only what the command asked for: ``--version`` and
     # the worker load no stage, ``status`` and ``jobs`` no stage module.
     ("commands.py", "main", ".worker"),
     ("commands.py", "dispatch", ".stage_context"),
-    ("commands.py", "_handle", ".stages_design"),
+    ("commands.py", "_open_context", ".stage_context"),
+    ("commands.py", "_design", ".stages_design"),
+    ("commands.py", "_design", ".stages_delegate"),
     ("commands.py", "_status_or_jobs", ".status"),
-    # ``hooks`` and ``--version`` load no records (T3).
+    ("commands.py", "_status_or_jobs", ".jobs_cmd"),
+    # ``hooks`` and ``--version`` load no records.
     ("commands.py", "main", ".records"),
     ("commands.py", "main", ".workspace"),
     ("commands.py", "dispatch", ".interventions"),
     ("commands.py", "_conclude", ".interventions"),
     ("commands.py", "_conclude", ".records"),
-    ("commands.py", "_conclude", ".status"),
+    ("commands.py", "_conclude", ".proposal_view"),
     ("commands.py", "_intervene", ".interventions"),
     ("commands.py", "_intervene", ".records"),
-    ("commands.py", "_intervene", ".console"),
     ("stage_gate.py", "human_gate_refusal", ".peers"),
-    # Only a worker that concludes reads the status view.
-    ("stage_worker.py", "_view", ".status"),
+    # Only a worker that concludes reads the proposal's view.
+    ("stage_worker.py", "_view", ".proposal_view"),
     ("worker.py", "main", ".records"),
     # Only ``implement``, ``test``, ``fix`` and ``stop clear`` load the build stages,
     # and only ``review``, code ``triage`` and ``accept`` the review stages.
     ("commands.py", "_build", ".stages_build"),
     ("commands.py", "_review", ".stages_review"),
     # Only ``review range`` and ``release`` load the range engine, and only a
-    # triaged finding of a sweep changes its ``sweep.json`` (T5).
+    # triaged finding of a sweep changes its ``sweep.json``.
     ("commands.py", "_review", ".sweep_file"),
     ("commands.py", "_review", ".release"),
     ("commands.py", "_range_or_release", ".interventions"),
@@ -132,31 +125,31 @@ _ALLOWED = {
     ("commands.py", "_report_or_doctor", ".metrics"),
     # A single run never needs the stage handlers.
     ("worker.py", "_main", ".stage_worker"),
-    # Cycle: stage_worker imports stages_design.
-    ("stages_design.py", "detach_stage", ".stage_worker"),
+    # Cycle: stage_worker imports the stage modules, which import stage_detach.
+    ("stage_detach.py", "detach_stage", ".stage_worker"),
     # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
     ("commands.py", "_handle", ".drive"),
     ("drive.py", "infra", ".cast"),
-    # Only ``gates.level: A`` reads the cast before each step (T6), and shows it at the approval (T8).
+    # Only ``gates.level: A`` reads the cast before each step, and shows it at the approval.
     ("drive.py", "_cast", ".cast"),
     ("drive.py", "_infeasible", ".casting"),
     ("drive.py", "_with_cast", ".casting"),
-    # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard (T6).
+    # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard.
     ("commands.py", "_handle", ".cast_cmd"),
     ("cast_judge.py", "_stats", ".perspective_stats"),
     # Only ``config`` loads what shows and writes the settings.
     ("commands.py", "_handle", ".config_cmd"),
-    # Only ``project`` and ``task`` load their handlers (T7); the guard loads ``project_store`` too.
-    ("commands.py", "_handle", ".project_commands"),
+    # Only ``project`` and ``task`` load their handlers; the guard loads ``project_store`` too.
+    ("commands.py", "_projects", ".project_commands"),
     ("commands.py", "_end_task", ".project_accept"),
     # Cycle: project_cost reaches status, which imports interventions.
     ("interventions.py", "_refresh_project", ".project_cost"),
+    # ``hooks`` converts nothing, and loads no configuration.
+    ("commands.py", "dispatch", ".config_convert"),
     # Only ``start`` asks which Project's task a worktree has.
     ("commands.py", "dispatch", ".project_start"),
     # The stage table stays free of the package but for one read of the configuration.
     ("pipeline.py", "run_seconds", ".config"),
-    # Cycle: stages_build imports stages_design.
-    ("stages_design.py", "job_seconds", ".stages_build"),
 }
 
 
@@ -366,7 +359,7 @@ _FUTURE = "from __future__ import annotations\n"
 _ADAPTER_IMPORTS = """
 from orchestra import config, optimization, presets, review_common
 
-_USED = (config.KNOWN_ROLES, presets.DEFAULT, optimization.DEFAULT_LEVEL, review_common.SEVERITIES)
+_USED = (config.RUN_ROLES, presets.DEFAULT, optimization.DEFAULT_LEVEL, review_common.SEVERITIES)
 """
 
 #: Run in a child for each entry module, with user adapters enabled.
@@ -374,22 +367,21 @@ _LOAD_USER_ADAPTER = """\
 import sys; sys.path.insert(0, %r)
 import orchestra.%s
 from orchestra import providers
-assert "mycli" in providers.available_providers(), providers.user_provider_report()
-assert not providers.user_provider_report()["errors"]
+assert "mycli" in providers.available_providers()
 """
 
 #: Run in a child with user adapters enabled: ``presets`` imports without the
-#: registry, and ``suggestion_provider`` reaches it only when asked about a user
-#: adapter -- never for no candidate or a fitted one.
+#: registry, and ``expand`` reaches it only when a user adapter is installed
+#: -- never for no CLI or a fitted one.
 _PRESETS_ALONE = """\
 import sys; sys.path.insert(0, %r)
 from orchestra import presets
 assert "orchestra.providers" not in sys.modules
-assert presets.suggestion_provider(["claude"]) == "claude"
-assert presets.suggestion_provider([]) is None
-assert presets.suggestion_provider(["agy"]) is None
+presets.expand("standard", ["claude"])
+presets.expand("standard", [])
+presets.expand("standard", ["agy"])
 assert "orchestra.providers" not in sys.modules
-assert presets.suggestion_provider(["seated"]) == "seated"
+assert presets.expand("standard", ["seated"]).values["roles"]["implementer"]["provider"] == "seated"
 assert "orchestra.providers" in sys.modules
 assert "orchestra.config_policy" not in sys.modules
 """

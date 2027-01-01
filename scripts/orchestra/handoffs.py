@@ -1,4 +1,4 @@
-"""The generated hand-offs between roles: the fix brief, and the ``## Conflicts`` notes (T4 plan, 1.4, 1.7).
+"""The generated hand-offs between roles: the fix brief, and the ``## Conflicts`` notes.
 
 ``fix`` builds ``handoffs/fix.md`` from ``consolidated.json`` on every run
 (:func:`fix_brief`) and writes it through ``ws.write_text``, so the records
@@ -27,9 +27,9 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from . import changeset
+from . import changeset, pipeline
 from . import units as units_mod
 from . import workspace as ws
 from .console import plain
@@ -55,9 +55,6 @@ PROTECTED_LINE = "Protected paths (never applied): config files, `.ai/`, hooks, 
 #: The writing event's field holding its report's ``## Conflicts`` when it names
 #: any. Not ``conflicts``: a fix event names its merge conflicts so.
 REPORT_CONFLICTS = "report_conflicts"
-
-#: The events of the writing runs, whose hand-off fields :func:`event_notes` reads.
-WRITING_EVENTS = ("implementer", "review_fixer")
 
 #: ``:12``, ``:12:4`` or ``#L12`` (``#L12-L20``) after a cited file.
 _LOCATION_RE = re.compile(r"(?::\d+(?::\d+)?|#L\S*)$")
@@ -283,7 +280,7 @@ def write_brief(workspace: ws.Workspace, brief: Brief) -> str:
     return path
 
 
-# --------------------------------------------------------------------------- what a fix left out (1.5)
+# --------------------------------------------------------------------------- what a fix left out
 
 #: The file a fix's rejected entries are recorded in, under ``execution/fix/r<N>/``.
 SCOPE_EXCEEDED = "scope-exceeded.json"
@@ -340,7 +337,7 @@ def diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[s
         fields = record.split(b"\t", 2)
         if len(fields) == 3:
             added, deleted = fields[0].decode("ascii", "replace"), fields[1].decode("ascii", "replace")
-            found[os.fsdecode(fields[2])] = "+%s -%s" % (added, deleted)
+            found[ws.decode_name(fields[2])] = "+%s -%s" % (added, deleted)
     return found
 
 
@@ -431,17 +428,28 @@ def _writing_events(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [
         event
         for event in state.get("events") or []
-        if isinstance(event, dict) and event.get("stage") in WRITING_EVENTS
+        if isinstance(event, dict) and event.get("stage") in pipeline.WRITING_EVENTS
     ]
 
 
 def scope_exceeded(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The latest fix's ``scope_exceeded`` (``{file, paths}``), or None (``status --json``'s ``fix``)."""
     for event in reversed(_writing_events(state)):
-        if event.get("stage") == "review_fixer":
+        if event.get("stage") == pipeline.FIX_EVENT:
             found = event.get("scope_exceeded")
             return found if isinstance(found, dict) else None
     return None
+
+
+def exceeded_line(exceeded: Mapping[str, Any], lead: str) -> str:
+    """:func:`scope_exceeded` on one line, after ``lead``; the paths through ``console.plain``."""
+    paths = [plain(str(path)) for path in exceeded.get("paths") or []]
+    return "%s %d file(s) outside its allowed set, not applied: %s (see %s)" % (
+        lead,
+        len(paths),
+        ", ".join(paths),
+        plain(str(exceeded.get("file"))),
+    )
 
 
 def event_notes(state: Dict[str, Any]) -> List[str]:
@@ -454,7 +462,7 @@ def event_notes(state: Dict[str, Any]) -> List[str]:
     """
     lines: List[str] = []
     for event in _writing_events(state):
-        who = "the fixer" if event.get("stage") == "review_fixer" else "the implementer"
+        who = "the fixer" if event.get("stage") == pipeline.FIX_EVENT else "the implementer"
         unit = event.get("unit")
         if unit:
             who = "%s (unit %s)" % (who, plain(str(unit)))
@@ -464,9 +472,5 @@ def event_notes(state: Dict[str, Any]) -> List[str]:
             lines += ["  %s" % plain(line) for line in conflicts.strip().splitlines()]
     exceeded = scope_exceeded(state)
     if exceeded:
-        paths = [plain(str(path)) for path in exceeded.get("paths") or []]
-        lines.append(
-            "the last fix changed %d file(s) outside its allowed set, not applied: %s (see %s)"
-            % (len(paths), ", ".join(paths), plain(str(exceeded.get("file"))))
-        )
+        lines.append(exceeded_line(exceeded, "the last fix changed"))
     return lines

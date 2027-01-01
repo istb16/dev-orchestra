@@ -6,11 +6,11 @@ a payment path, a deploy config -- are matched by patterns
 not. A plan's text is judged by the same patterns, token by token
 (``token_matches``), and its Files to Modify section by ``plan_files``.
 
-A relevance rule (``rule_answer``) says whether a change, or a plan, has
-anything for a ``security``, ``test`` or ``architecture`` reviewer. Only
-evidence of absence answers no: no security-relevant path, a docs-only change,
-one small module with no contract path. What a caller makes of the answer, and
-of evidence it cannot judge, is the caller's to say.
+A relevance rule (``tests_needed``, ``architecture_needed``) says whether a change, or a plan, has
+anything for a ``test`` or ``architecture`` reviewer. Only evidence of absence
+answers no: a docs-only change, one small module with no contract path. What a
+caller makes of the answer, and of evidence it cannot judge, is the caller's
+to say.
 
 ``findings_cap`` is how many findings a reviewer is asked for.
 """
@@ -18,20 +18,17 @@ of evidence it cannot judge, is the caller's to say.
 from __future__ import annotations
 
 import fnmatch
-import glob
 import posixpath
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Sequence, Tuple
 
 from .workspace import is_int
 
-#: Ordered least to most careful, so a comparison can ask "at least as careful
-#: as", and so an escalation can be expressed as a maximum rather than a jump.
-LEVELS = ("aggressive", "balanced", "quality")
+#: The key of ``MAX_FINDINGS_BY_LEVEL`` the defaults take.
 DEFAULT_LEVEL = "balanced"
 
-#: What each level asked a reviewer for: the ``review.max_findings`` a file's old
-#: ``optimization.level`` stands for (``config_keys``), and each preset's own.
+#: The ``review.max_findings`` each level stands for, used by
+#: each preset.
 MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 
 #: Paths where a small diff is not a small change.
@@ -90,11 +87,6 @@ DEFAULT_HIGH_RISK_PATHS = (
     ".github/workflows/*",
     "*/.github/workflows/*",
 )
-
-#: The model slot of a run that took another model because the round was
-#: high-risk. A run record without one is ``usual``.
-HIGH_RISK_SLOT = "high-risk"
-USUAL_SLOT = "usual"
 
 #: Paths a security reviewer has something to read in. Deliberately broad:
 #: the rule only ever leaves the seat out when nothing changed matches, and a
@@ -227,18 +219,6 @@ DEFAULT_ARCHITECTURE_PATHS = (
 DOC_SUFFIXES = (".md", ".rst", ".txt")
 
 
-def normalise_level(value: Any) -> str:
-    """A level we recognise, or the default. Never raises.
-
-    Validation reports a bad level at ``config validate``; a run that reaches
-    this point with one should be careful rather than broken, and the default
-    is the careful-enough middle.
-    """
-    if isinstance(value, str) and value.strip().lower() in LEVELS:
-        return value.strip().lower()
-    return DEFAULT_LEVEL
-
-
 def high_risk_matches(paths: Sequence[str], patterns: Sequence[str]) -> List[Tuple[str, str]]:
     """Every ``(path, pattern)`` pair that makes this change high-risk.
 
@@ -266,17 +246,14 @@ def high_risk_matches(paths: Sequence[str], patterns: Sequence[str]) -> List[Tup
     return hits
 
 
-def risk_patterns(settings: Dict[str, Any], literal_paths: Sequence[str] = ()) -> List[str]:
+def risk_patterns(settings: Dict[str, Any]) -> List[str]:
     """Every high-risk path pattern in force.
 
     ``high_risk_paths`` when configured as a list, the defaults otherwise,
     plus ``extra_high_risk_paths`` -- so a repository can add the one path
-    the defaults miss without copying the thirty they already cover. Then
-    each of ``literal_paths``, escaped so it matches only itself: unlike the
-    settings' entries, these are paths, not patterns.
+    the defaults miss without copying the thirty they already cover.
     """
-    patterns = _patterns(settings, "high_risk_paths", DEFAULT_HIGH_RISK_PATHS)
-    return patterns + [glob.escape(path) for path in literal_paths]
+    return _patterns(settings, "high_risk_paths", DEFAULT_HIGH_RISK_PATHS)
 
 
 def security_patterns(settings: Dict[str, Any]) -> List[str]:
@@ -308,24 +285,6 @@ def _and_more(more: int) -> str:
 # --------------------------------------------------------------------------- role relevance
 
 
-class Evidence(NamedTuple):
-    """What a stage knows about its change, for ``rule_answer`` to judge from."""
-
-    #: What the security patterns are matched against: a code round's changed
-    #: paths, withheld ones included; every token of a plan.
-    touched: Sequence[str]
-    #: What size and directories are read from: a code round's reviewed files;
-    #: a plan's code files in Files to Modify.
-    files: Sequence[str]
-    #: What the architecture patterns are matched against: a code round's
-    #: changed paths; every file-shaped entry in a plan's Files to Modify.
-    named: Sequence[str]
-    #: A plan's Files to Modify entries under ``DESIGN_TESTS_PREFIXES``.
-    tests: Sequence[str] = ()
-    #: Why the evidence cannot be judged at all, or "". Doubt means run.
-    doubt: str = ""
-
-
 def is_doc(path: str) -> bool:
     """A ``.md``, ``.rst`` or ``.txt`` file, or one under ``DESIGN_DOCS_PREFIXES``."""
     normal = _plan_path(str(path))
@@ -344,87 +303,40 @@ def _top_dirs(paths: Sequence[str]) -> List[str]:
     return dirs
 
 
-def _matches(stage: str, paths: Sequence[str], patterns: Sequence[str]) -> List[Tuple[str, str]]:
-    """``high_risk_matches`` on a diff's paths; case-insensitive on a plan's tokens."""
-    if stage == "design":
-        return token_matches(paths, patterns)
-    return high_risk_matches(paths, patterns)
-
-
 def _hit_reason(hits: Sequence[Tuple[str, str]]) -> str:
     return "%s matches %s%s" % (hits[0][0], hits[0][1], _and_more(len(hits) - 1))
 
 
-def _security_needed(
-    stage: str, evidence: Evidence, settings: Dict[str, Any], literal_paths: Sequence[str] = ()
-) -> Tuple[bool, str]:
-    hits = _matches(
-        stage, evidence.touched, risk_patterns(settings, literal_paths) + security_patterns(settings)
-    )
-    if hits:
-        return True, _hit_reason(hits)
-    if stage == "design":
-        return False, "no security-relevant token in the plan (optimization.security_paths)"
-    return False, "no security-relevant path changed (optimization.security_paths)"
-
-
-def _test_needed(stage: str, evidence: Evidence) -> Tuple[bool, str]:
-    if stage == "design":
-        if evidence.files:
-            return True, "Files to Modify names code: %s" % evidence.files[0]
-        if evidence.tests:
-            return True, "Files to Modify names a test: %s" % evidence.tests[0]
-        return False, "docs-only plan: Files to Modify names no code or test file"
-    code = [path for path in evidence.files if not is_doc(path)]
+def tests_needed(reviewed: Sequence[str]) -> Tuple[bool, str]:
+    """Whether a change of the files ``reviewed`` has anything for a test reviewer, and why."""
+    code = [path for path in reviewed if not is_doc(path)]
     if code:
         return True, "%s is not documentation" % code[0]
     return False, "docs-only change: every reviewed file is documentation"
 
 
-def _architecture_needed(stage: str, evidence: Evidence, settings: Dict[str, Any]) -> Tuple[bool, str]:
-    count = len(evidence.files)
-    design = stage == "design"
+def architecture_needed(
+    files: Sequence[str], named: Sequence[str], settings: Dict[str, Any]
+) -> Tuple[bool, str]:
+    """Whether a plan has anything for an architecture reviewer, and why. The reason is not redacted.
+
+    ``files`` are the code files of its Files to Modify, which size and
+    directories are read from; ``named`` is what the architecture patterns are
+    matched against, every file-shaped entry there.
+    """
+    count = len(files)
     if count >= DESIGN_LARGE_PLAN_FILES:
-        return True, "%d %s" % (count, "code files in Files to Modify" if design else "files reviewed")
-    dirs = _top_dirs([path for path in evidence.files if not is_doc(path)])
+        return True, "%d code files in Files to Modify" % count
+    dirs = _top_dirs(files)
     if len(dirs) >= 2:
         return True, "spans %d directories (%s)" % (len(dirs), ", ".join(dirs))
-    hits = _matches(stage, evidence.named, architecture_patterns(settings))
+    hits = token_matches(named, architecture_patterns(settings))
     if hits:
         return True, _hit_reason(hits)
-    where = "%d director%s" % (len(dirs), "y" if len(dirs) == 1 else "ies")
-    reason = "%s, %d %s, no contract, schema, config or CLI path" % (
-        where,
-        count,
-        "code file(s)" if design else "file(s)",
+    return False, (
+        "%d director%s, %d code file(s), no contract, schema, config or CLI path "
+        "(optimization.architecture_paths)" % (len(dirs), "y" if len(dirs) == 1 else "ies", count)
     )
-    return False, reason + " (optimization.architecture_paths)"
-
-
-def rule_answer(
-    rule: str, stage: str, evidence: Evidence, settings: Dict[str, Any], literal_paths: Sequence[str] = ()
-) -> Tuple[bool, str]:
-    """A relevance rule's bare answer on ``evidence``: ``(needed, reason)``.
-
-    What the rule says about the change alone. ``stage`` is ``code`` or
-    ``design``. The reason is not redacted.
-    """
-    if rule == "security":
-        return _security_needed(stage, evidence, settings, literal_paths)
-    if rule == "test":
-        return _test_needed(stage, evidence)
-    return _architecture_needed(stage, evidence, settings)
-
-
-def code_evidence(paths: Sequence[str], reviewed: Optional[Sequence[str]]) -> Evidence:
-    """A code round's evidence: ``paths`` the whole change, ``reviewed`` the
-    snapshot's ``files`` (None when it has none)."""
-    if reviewed is None:
-        return Evidence((), (), (), doubt="the snapshot lists no reviewed files")
-    if not reviewed:
-        return Evidence((), (), (), doubt="no file was reviewed")
-    touched = [str(path) for path in paths]
-    return Evidence(touched, [str(path) for path in reviewed], touched)
 
 
 #: Under ``review.design.enabled: auto``, a plan whose Files to Modify names

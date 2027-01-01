@@ -1,4 +1,4 @@
-"""Whether an accepted task of a Project is merged (T7).
+"""Whether an accepted task of a Project is merged.
 
 Derived each time from the task's latest accept decision, in the main
 checkout: it does not need the worktree. A finding is kept in the 2.0 home

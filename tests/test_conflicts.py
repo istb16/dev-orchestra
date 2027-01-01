@@ -1,4 +1,4 @@
-"""The writing roles' ``## Conflicts`` section and its one reminder (T4 plan, 1.7; T-C1 to T-C4)."""
+"""The writing roles' ``## Conflicts`` section and its one reminder."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ class ConflictsCase(ImplementCase):
 
 class TestConflicts(ConflictsCase):
     def test_missing_then_reminder_ok(self):
-        """T-C1: two runs; the second prompt carries the reminder; exit 0."""
+        """Two runs; the second prompt carries the reminder; exit 0."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -88,7 +88,7 @@ class TestConflicts(ConflictsCase):
         self.assertNotIn(handoffs.REPORT_CONFLICTS, event)
 
     def test_second_miss_fails_implementer(self):
-        """T-C2 (implementer, in place): exit 1, the event failed."""
+        """The implementer, in place: exit 1, the event failed."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.edits("implementer", files={"src/app.py": "x\n"})
@@ -99,7 +99,7 @@ class TestConflicts(ConflictsCase):
         self.assertEqual((event["status"], event.get("conflicts_missing")), ("failed", True))
 
     def test_second_miss_fails_fixer(self):
-        """T-C2 (fixer): exit 1, nothing applied, the worktree kept."""
+        """Exit 1, nothing applied, the worktree kept."""
         self.approve()
         self.fix_ready()
         self.reply("fixer", NO_SECTION)
@@ -112,7 +112,7 @@ class TestConflicts(ConflictsCase):
         self.assertIs(self.events("review_fixer")[-1].get("conflicts_missing"), True)
 
     def test_second_miss_fails_unit(self):
-        """T-C2 (units): exit 1; no unit of the batch is merged, and the worktrees are kept."""
+        """Exit 1; no unit of the batch is merged, and the worktrees are kept."""
         self.write("src/b.py", "b = 1\n")
         self.commit_all("b")
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
@@ -125,8 +125,8 @@ class TestConflicts(ConflictsCase):
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 1\n")
 
-    def test_reminder_is_fresh_even_with_resume(self):
-        """T-C3: the first run leaves a session it could resume; the reminder does not resume it."""
+    def test_reminder_is_a_fresh_run(self):
+        """The first run leaves a session; the reminder's command does not name it."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -137,11 +137,10 @@ class TestConflicts(ConflictsCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0]["result"].session_id, session)
         for call in self.calls:
-            self.assertIn("resume_session", call)
-            self.assertIsNone(call["resume_session"])
+            self.assertNotIn(session, " ".join(call["result"].command))
 
     def test_reminder_carries_the_whole_first_prompt(self):
-        """F7: the reminder holds the decisions, instructions, plan and request it must compare, fenced."""
+        """The reminder holds the decisions, instructions, plan and request it must compare, fenced."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -159,7 +158,7 @@ class TestConflicts(ConflictsCase):
         )
 
     def test_a_reminder_that_changes_the_tree_fails(self):
-        """F7: the reminder may only print; one that edits a file fails the run (exit 1)."""
+        """The reminder may only print; one that edits a file fails the run (exit 1)."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -177,7 +176,7 @@ class TestConflicts(ConflictsCase):
         self.assertEqual((event["status"], event.get("conflicts_reminded")), ("failed", True))
 
     def test_a_reminder_whose_tree_cannot_be_read_fails(self):
-        """F9: a tree that cannot be read around the reminder fails it: nothing tells it only printed."""
+        """A tree that cannot be read around the reminder fails it: nothing tells it only printed."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -193,7 +192,7 @@ class TestConflicts(ConflictsCase):
         self.assertEqual((event["status"], event.get("conflicts_reminded")), ("failed", True))
 
     def test_the_reminder_takes_its_trees_through_the_guards_helper(self):
-        """F3: both reminder trees come from ``stage_runner.run_tree`` on the run's directory, so they leave
+        """Both reminder trees come from ``stage_runner.run_tree`` on the run's directory, so they leave
         out what the guard's leave out."""
         self.approve()
         self.reply("implementer", NO_SECTION)
@@ -212,7 +211,7 @@ class TestConflicts(ConflictsCase):
         self.assertEqual({cwd for cwd, _ in seen}, {str(self.calls[1]["cwd"])})
 
     def test_a_failing_reminder_fails_the_run(self):
-        """F13: the reminder run itself fails: exit 1, two runs, the event failed (not
+        """The reminder run itself fails: exit 1, two runs, the event failed (not
         ``conflicts_missing``)."""
         self.approve()
         self.reply("implementer", NO_SECTION)
@@ -227,7 +226,7 @@ class TestConflicts(ConflictsCase):
         self.assertNotIn("conflicts_missing", event)
 
     def test_a_failed_first_run_gets_no_reminder(self):
-        """F13: a first run that failed is not reminded: one run, exit 1."""
+        """A first run that failed is not reminded: one run, exit 1."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
@@ -237,7 +236,7 @@ class TestConflicts(ConflictsCase):
         self.assertNotIn("conflicts_reminded", self.events("implementer")[-1])
 
     def test_two_runs_are_charged_as_their_sum(self):
-        """F8/F13: the event's usage and duration are the two runs' totals."""
+        """The event's usage and duration are the two runs' totals."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -254,7 +253,7 @@ class TestConflicts(ConflictsCase):
         )
 
     def test_conflicts_text_kept_with_the_event(self):
-        """T-C4 (the event half; ``accept`` printing it is in ``test_pipeline_e2e``)."""
+        """The event half; ``accept`` printing it is in ``test_pipeline_e2e``."""
         self.approve()
         self.reply("implementer", NAMED)
         self.edits("implementer", files={"src/app.py": "x\n"})
@@ -269,7 +268,7 @@ class TestConflicts(ConflictsCase):
 
 class TestMockHold(unittest.TestCase):
     def test_a_hold_whose_file_never_appears_times_out(self):
-        """F9: ``_hold(limit)`` raises ``HoldTimeout`` once ``limit`` passes with no file."""
+        """``_hold(limit)`` raises ``HoldTimeout`` once ``limit`` passes with no file."""
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "never-made")
             with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_HOLD": missing}):
@@ -291,7 +290,7 @@ class TestSection(unittest.TestCase):
         self.assertIsNone(prompts.conflicts_section("## Conflicts\n\n"))
 
     def test_formats(self):
-        """F13: CRLF, a closed heading, a tilde fence, a lowercase heading, a later ``## `` heading."""
+        """CRLF, a closed heading, a tilde fence, a lowercase heading, a later ``## `` heading."""
         for report, expected in (
             ("Done.\r\n\r\n## Conflicts\r\n\r\nNone.\r\n", "None."),
             ("Done.\n\n## Conflicts ##\n\nNone.\n", "None."),
@@ -305,7 +304,7 @@ class TestSection(unittest.TestCase):
                 self.assertEqual(prompts.conflicts_section(report), expected)
 
     def test_usage_sum_keeps_the_first_run_when_the_last_reports_none(self):
-        """F8: the union of the runs' keys; a later run with no usage keeps the earlier measures."""
+        """The union of the runs' keys; a later run with no usage keeps the earlier measures."""
         self.assertEqual(
             stages_build._usage_sum([{"cost_usd": 1.25, "input_tokens": 100}, {}]),
             {"cost_usd": 1.25, "input_tokens": 100},

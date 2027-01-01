@@ -1,6 +1,6 @@
 """The user's approval of the plan, and whether the current plan still has it.
 
-``implement`` refuses a plan nobody approved. SKILL.md tells the orchestrator
+``implement`` refuses a plan nobody approved. The skill tells the orchestrator
 to ask before implementing, but prose can be skipped; this is the part that
 cannot. An approval is always required; ``gates.level`` alone says who may
 give it. A delegated entry (``by: delegated``) says so in its own fields and
@@ -9,12 +9,10 @@ it holds only while the level is C (``level-changed`` below).
 
 A record is attribution, not proof. It keeps the human's note verbatim, the
 host session it was given in, and ``gate_basis``: what the CLI could check
-(that a note was given, and that no role run was live when it was). A host
-that runs the command without the human's words defeats it; that residual
-risk is stated in the skill and in T2's plan (section 4c).
-The approval is recorded by ``design approve`` only, under its own key in
-``state.json`` -- ``state record`` can write any event, so an event alone would
-be an approval anyone could fake by accident.
+(that a note was given, and that no role run was live when it was). A host that
+runs the command without the human's words defeats it; that residual risk is
+stated in the skill. The approval is recorded by ``design approve`` only, under
+its own key in ``state.json``: an event of the run log alone is no approval.
 
 An approval is of one plan as it was reviewed: the sha256 of the plan text and
 the design review round it was given over -- the last one with a report, whose
@@ -35,22 +33,18 @@ from . import workspace as ws
 #: The state key the approval is kept under, and the stage of its run-log event.
 STAGE = "design_approval"
 
-#: ``run implementer`` refused: the plan is not approved. Not 3: that one means
+#: ``implement`` refused: the plan is not approved. Not 3: that one means
 #: a budget is spent and the orchestrator is told to report and stop, where
 #: this one means ask the user.
 EXIT_APPROVAL_REQUIRED = 5
 
-#: States in which ``run implementer`` is refused.
-REFUSED = ("pending", "stale", "implemented-unapproved")
-
 #: Who a human gate's record says confirmed it.
 CONFIRMED_BY = "human"
 
-#: What the CLI checked before a human gate was recorded (T2 plan, 4c).
+#: What the CLI checked before a human gate was recorded.
 GATE_BASIS = "attribution; live-run marker"
 
-#: Who approved a plan, in an entry's ``by`` (T8). An entry without one is the human's.
-BY_HUMAN = "human"
+#: Who approved a plan, in an entry's ``by``. An entry without one is the human's.
 BY_DELEGATED = "delegated"
 
 #: The ``confirmed_by`` and ``gate_basis`` of a delegated entry.
@@ -65,6 +59,9 @@ CAST_LEVEL = "A"
 
 #: The entry's digest of that cast (``stage_gate.cast_shown``), recorded under :data:`CAST_LEVEL` only.
 CAST_SHOWN = "cast_shown"
+
+#: Why an approval is stale when an answer changed since.
+DECISIONS_CHANGED = "decisions-changed"
 
 #: Why an approval is stale when the cast in force is not the one it was given with.
 CAST_CHANGED = "cast-changed"
@@ -155,7 +152,14 @@ def note_problem(note: Any) -> str:
         return "a note in the human's own words is required (--note)"
     if "\n" in note or "\r" in note:
         return "the note must be one line"
+    if not encodable(note):
+        return "the note is not valid UTF-8 on the command line"
     return ""
+
+
+def encodable(text: str) -> bool:
+    """Whether ``text`` can be written down: an argument that is not UTF-8 arrives with lone surrogates."""
+    return not any("\ud800" <= char <= "\udfff" for char in text)
 
 
 def plan_digest(plan_text: str) -> str:
@@ -176,12 +180,12 @@ def read_plan(workspace: ws.Workspace) -> "tuple[str, str]":
 def design_round(workspace: ws.Workspace) -> Optional[str]:
     """The id of the latest design review round, or None.
 
-    Written by ``review run --design`` alone, new every time, so re-running
-    the same plan is a new round and neither ``review consolidate --design``
-    nor a triage is one. None covers both "no design review ever ran" and a
-    round written before rounds had ids: an approval over either records None,
-    and the first round that does carry an id makes it stale -- the safe side
-    of not knowing whether the review came after the approval.
+    Written by ``design review`` alone, new every time, so reviewing the same
+    plan again is a new round and a triage is none. None covers both "no design
+    review ever ran" and a round written before rounds had ids: an approval
+    over either records None, and the first round that does carry an id makes
+    it stale -- the safe side of not knowing whether the review came after the
+    approval.
     """
     meta = workspace.design_review().read_snapshot_meta()
     round_id = meta.get("round_id") if isinstance(meta, dict) else None
@@ -191,7 +195,7 @@ def design_round(workspace: ws.Workspace) -> Optional[str]:
 def reported_round(design_data: Dict[str, Any]) -> Optional[str]:
     """The design round a consolidated report describes, or None.
 
-    ``design_round`` moves on as soon as ``review run --design`` starts, before
+    ``design_round`` moves on as soon as ``design review`` starts, before
     any reviewer has answered; this one only once the round has a report. An
     approval is bound to this one, read from the same report as the findings
     it names, so it can never be given over a round whose findings nobody has
@@ -281,7 +285,7 @@ def current(
     cast_shown: Optional[str] = None,
     review_owed: bool = False,
 ) -> Dict[str, Any]:
-    """The approval state `status` prints and `run implementer` gates on.
+    """The approval state `status` prints and `implement` gates on.
 
     ``matches_current_plan`` and ``reviewed_since_approval`` are worked out
     whether or not approval is required, so turning the setting off does not
@@ -315,9 +319,7 @@ def current(
         reviewed_since = approved.get("design_round") != round_id
         if digest:
             matches = approved.get("sha256") == digest
-        # Only an entry that recorded the answers can find them changed: one
-        # from before the design questions has no key and never goes stale by it.
-        if asking and "decisions_sha256" in approved:
+        if asking:
             decisions_changed = approved.get("decisions_sha256") != questions_mod.decisions_digest(state)
 
     stale_reason = None
@@ -326,9 +328,7 @@ def current(
     elif not digest:
         name = "no-plan"
     elif approved is None:
-        # Informational only: the gate refuses this state like `pending`. It
-        # keeps a workflow finished before the gate existed from being told to
-        # ask at every later stage.
+        # Informational only: the gate refuses this state like `pending`.
         name = "implemented-unapproved" if implemented_since_plan(workspace, events) else "pending"
     elif review_owed:
         name, stale_reason = "stale", REVIEW_OWED
@@ -337,7 +337,7 @@ def current(
     elif reviewed_since:
         name, stale_reason = "stale", "reviewed-since"
     elif decisions_changed:
-        name, stale_reason = "stale", "decisions-changed"
+        name, stale_reason = "stale", DECISIONS_CHANGED
     elif delegated(approved) and level != DELEGATING_LEVEL:
         name, stale_reason = "stale", "level-changed"
     elif cast_shown is not None and approved.get(CAST_SHOWN) != cast_shown:
@@ -379,8 +379,8 @@ def record(
     """Write state["design_approval"] and append the run-log event under one lock.
 
     ``extra`` are keys added to both the entry and the event, as they are
-    (``design approve``'s ``approved_set`` and ``overrides_instruction``, T4,
-    and under level A its :data:`CAST_SHOWN`, T8).
+    (``design approve``'s ``approved_set`` and ``overrides_instruction``,
+    and under level A its :data:`CAST_SHOWN`).
 
     ``pin`` is given the finished entry under that lock, before
     ``state.json`` is written (``design approve`` pins its digest in the 2.0
@@ -389,7 +389,7 @@ def record(
     record, which the later stages refuse and a second ``design approve``
     repairs -- never a record no pin vouches for.
 
-    The 6.0 fields: ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
+    The entry holds ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
     verbatim, ``session_id`` (the host session, "" outside one),
     ``gate_basis`` (:data:`GATE_BASIS`), ``last_revision_reviewed``:
     False for the one revision after the last permitted design round, or a

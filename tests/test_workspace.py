@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import List
@@ -29,33 +28,51 @@ class TestRedaction(IsolatedCase):
             cleaned = ws.redact(sample)
             self.assertIn("[redacted]", cleaned, sample)
 
+    def test_the_secret_itself_is_gone_whatever_stands_around_it(self):
+        secret = "q7Zk2mVb9XcT4LpW8sRd"
+        for shape in (
+            "github_pat_%s",
+            "xoxb-%s",
+            "OPENAI_API_KEY=%s",
+            "MY_SECRET=%s",
+            "AWS_SECRET_ACCESS_KEY=abcd/%s+x=",
+            '{"api_key": "%s"}',
+            '{\\"access_token\\": \\"%s\\"}',
+            "Authorization: Basic %s==",
+            "https://user:%s@example.com/repo.git",
+        ):
+            with self.subTest(shape=shape):
+                cleaned = ws.redact(shape % secret)
+                self.assertNotIn(secret, cleaned)
+                self.assertIn("[redacted]", cleaned)
+                self.assertEqual(ws.redact(cleaned), cleaned)
+
+    def test_a_secret_that_looks_like_code_is_scrubbed(self):
+        for text in (
+            "secret: correct.horse.battery.staple",
+            "access_token=QWERTYUIOPAS.zxcvbnmasdfg",
+            "api_key: 9f8e7d6c5b4a3210(prod)",
+        ):
+            self.assertIn("[redacted]", ws.redact(text), text)
+
     def test_ordinary_text_is_untouched(self):
-        text = "implementer finished in 12 seconds using opus"
-        self.assertEqual(ws.redact(text), text)
+        for text in (
+            "implementer finished in 12 seconds using opus",
+            "secretary: appointed-yesterday",
+            "see https://example.com:8080/docs/user@host",
+            "SECRET_KEY = get_random_secret_key()",
+            "client_secret=self._client_secret",
+            "postgres://{user}:{password}@{host}/db",
+            "https://oauth2:${GITLAB_TOKEN}@gitlab.com/x",
+            "Secret\n======================",
+            "api_key = os.environ.API_KEY_NAME",
+        ):
+            self.assertEqual(ws.redact(text), text)
 
     def test_the_adapter_interface_hands_out_the_same_function(self):
-        """User adapters import it from ``providers.base``; it has one home."""
+        """User adapters import it from ``providers.base``."""
         self.assertIs(base.redact, ws.redact)
         self.assertIs(providers.redact, ws.redact)
-        self.assertEqual(ws.redact.__module__, "orchestra.workspace")
-        self.assertFalse(hasattr(base, "_SECRET_PATTERNS"))
-
-    def test_the_patterns_are_the_ones_that_moved(self):
-        self.assertEqual(
-            [(pattern.pattern, pattern.flags) for pattern in ws._SECRET_PATTERNS],
-            [
-                (r"\b(sk-[A-Za-z0-9_\-]{12,})", re.UNICODE),
-                (r"\b(sk-ant-[A-Za-z0-9_\-]{12,})", re.UNICODE),
-                (r"\b(gh[pousr]_[A-Za-z0-9]{16,})", re.UNICODE),
-                (r"\b(ey[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})", re.UNICODE),
-                (r"(?i)\bbearer\s+([A-Za-z0-9_\-\.]{12,})", re.IGNORECASE | re.UNICODE),
-                (
-                    r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret)"
-                    r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-\.]{12,})",
-                    re.IGNORECASE | re.UNICODE,
-                ),
-            ],
-        )
 
 
 class TestIsNumber(IsolatedCase):
@@ -165,8 +182,6 @@ class TestPlural(IsolatedCase):
 
 
 class ParseStampTest(unittest.TestCase):
-    """Moved from test_review_decisions.py, which left with 1.x (#461)."""
-
     def test_parse_stamp(self):
         utc = timezone.utc
         for value, expected in (
@@ -197,8 +212,7 @@ class ParseStampTest(unittest.TestCase):
 
 class TestDurableWrites(IsolatedCase):
     """A record is flushed before its move on POSIX, and its directory after:
-    a new file a stopped VM left unflushed came back empty (the T2 live run
-    under WSL)."""
+    a new file a stopped VM left unflushed came back empty."""
 
     def events(self, windows: bool) -> List[str]:
         """What two writes flush and move, in order."""
@@ -234,6 +248,25 @@ class TestDurableWrites(IsolatedCase):
 
     def test_windows_does_not(self):
         self.assertEqual(self.events(windows=True), ["replace"] * 2)
+
+
+class TestReadBlobs(IsolatedCase):
+    def test_a_path_that_ends_in_a_carriage_return_is_read_as_itself(self):
+        self.assertEqual(ws.git(["init", "-q"], self.project)[0], 0)
+        ids = []
+        for content in (b"plain\n", b"with a return\n"):
+            code, out, _ = ws.git_bytes(["hash-object", "-w", "--stdin"], self.project, input=content)
+            self.assertEqual(code, 0)
+            ids.append(out.strip())
+        listing = b"100644 blob %s\tcr\x00100644 blob %s\tcr\r\x00" % tuple(ids)
+        code, out, err = ws.git_bytes(["mktree", "-z"], self.project, input=listing)
+        self.assertEqual(code, 0, err)
+        tree = out.decode("ascii").strip()
+        names = ["%s:cr" % tree, "%s:cr\r" % tree]
+        self.assertEqual(
+            ws.read_blobs(self.project, names),
+            dict(zip(names, (b"plain\n", b"with a return\n"), strict=True)),
+        )
 
 
 if __name__ == "__main__":

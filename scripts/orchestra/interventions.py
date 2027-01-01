@@ -1,4 +1,4 @@
-"""Which commands count as a manual intervention, found as each command runs (T3 plan, sections 3-5).
+"""Which commands count as a manual intervention, found as each command runs.
 
 Why. The Epic measures manual interventions per accepted task (design 7.3).
 Asking the conductor to report them would count only what it noticed, so
@@ -13,41 +13,40 @@ each kind is detected where it happens:
   moved meanwhile the command is classified again against it; its kinds
   (``off-path-command``, ``manual-rerun``) and the new ``next.json``
   (``next_steps.propose``) are written. Exit 2 writes neither, so a refused
-  command leaves ``next.json`` byte-identical. Once the lock is released, a
+  command leaves ``next.json`` as it was. Once the lock is released, a
   Project's task has its cost and branch refreshed (``project_cost.refresh``).
 * The recorders the other call sites use: ``note_wait_out`` (``jobs wait``
   exit 4), ``record_scope_stop`` (``stage_runner.record_scope_stop``),
-  ``cast_override`` (``force``, ``required-removed``; T6 calls it),
+  ``cast_override`` (``force``, ``required-removed``; ``cast set`` calls it),
   ``intervene`` (``outside-cli``, the self-report), and
   ``record_approval`` (``approvals.jsonl``, the mirror of the human gates).
 
 No lock is held while a handler runs, and no function here that holds the
 lock calls another that takes it.
 
-The interface T3 PR 1, part B wires:
+The interface:
 
 ``invocation(command, given, option_strings) -> Invocation``
     the command and its key arguments, ``detached`` from ``--detach``.
 ``observe(ctx, invocation) -> Observation``
     ``records.RecordsBusy`` (exit 2) when the lock is held.
 ``conclude(ctx, code, *, view=None, job=None, worker=False, invocation=None,
-issued_by=None, fallback=None) -> Optional[dict]``
+issued_by=None) -> Optional[dict]``
     the ``next.json`` written, or None.
 ``note_wait_out(ctx, job, timeout)``, ``record_scope_stop(ctx, stop_kind,
 detail, stop_at, stage=None)``, ``cast_override(ctx, stage, before, after,
-reason, removed_required, forced)``, ``intervene(ctx, sub_kind, reason)``,
+reason)``, ``intervene(ctx, sub_kind, reason)``,
 ``record_approval(ctx, gate, text, ...)``.
 
 ``ctx`` is a ``stage_context.Context`` (or anything with a ``workspace``,
 and a ``store`` for the approvals' pins); this module does not import it.
 
-How the commands use it (T3 PR 1, part B): ``commands.dispatch`` names the
-command (``begin``); ``stage_context.cast_and_checked`` -- or a handler that
-never reaches it -- observes it (``observe_pending``); a refusal of the cast
-or the gate lets the observation go (``discard``: no kinds, no
-``next.json``); the detach helpers say what ``jobs.start`` did
-(``note_detached``), so ``dispatch`` concludes a started job with ``exit:
-null`` and writes nothing for one that never started.
+How the commands use it: ``commands.dispatch`` names the command (``begin``);
+``stage_context.cast_and_checked`` -- or a handler that never reaches it --
+observes it (``observe_pending``); a refusal of the cast or the gate lets the
+observation go (``discard``: no kinds, no ``next.json``); the detach helpers
+say what ``jobs.start`` did (``note_detached``), so ``dispatch`` concludes a
+started job with ``exit: null`` and writes nothing for one that never started.
 """
 
 from __future__ import annotations
@@ -60,11 +59,12 @@ from . import home_state, next_steps, project_file, records, stop_kinds
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
+from .approval import GATE_BASIS, encodable
 from .console import err
 
 SCHEMA = 1
 
-# The command classes of section 3.
+# The command classes.
 GENESIS = "genesis"
 READ_ONLY = "read-only"
 WAIT = "wait"
@@ -73,11 +73,11 @@ GATE = "gate"
 SELF_REPORT = "self-report"
 OUTSIDE = "outside"
 OVERRIDE = "override"
-#: ``drive`` (T4): never observed or concluded, so it writes no record and no
+#: ``drive``: never observed or concluded, so it writes no record and no
 #: ``next.json``; each step it runs is the ``--detach`` foreground the host's own would be.
 DRIVER = "driver"
 
-#: Every command, by class (section 3). A command not listed is unclassified.
+#: Every command, by class. A command not listed is unclassified.
 CLASSES: Dict[str, str] = {
     "start": GENESIS,
     "status": READ_ONLY,
@@ -115,13 +115,13 @@ CLASSES: Dict[str, str] = {
     # A setting belongs to no workflow: neither is observed, and ``next.json`` stays as it is.
     "config show": READ_ONLY,
     "config set": OVERRIDE,
-    # T5: a range and a release sweep make workflows of their own.
+    # A range and a release sweep make workflows of their own.
     "review range": GENESIS,
     "release sweep": GENESIS,
     "release check": READ_ONLY,
     "release fix-check": MUTATING,
     "release defer": GATE,
-    # T7: these change a Project and no workflow. ``task accept`` is the gate of a task's own workflow.
+    # These change a Project and no workflow. ``task accept`` is the gate of a task's own workflow.
     "project save": OUTSIDE,
     "project show": READ_ONLY,
     "task confirm": OUTSIDE,
@@ -169,7 +169,6 @@ GATE_RECORDS: Dict[str, Optional[str]] = {
     "questions_answer": None,
     "release_defer": None,
 }
-PINNED_BASIS = "attribution; live-run marker"
 UNPINNED_BASIS = "none (not a pinned gate)"
 
 
@@ -178,7 +177,7 @@ class InterventionError(ValueError):
 
 
 def command_class(command: str) -> Optional[str]:
-    """The class of ``command`` (section 3), or None for one the table does not list."""
+    """The class of ``command``, or None for one the table does not list."""
     return CLASSES.get(command)
 
 
@@ -296,9 +295,9 @@ def classify(
     """The kinds ``invocation`` counts as against ``next.json`` (``current``), as (kind, detail).
 
     Only a mutating command is ever counted. The same command with the same
-    key arguments after an effective exit 1 is a ``manual-rerun`` -- or
-    nothing when the failure was a handled fallback; any other mutating
-    command that matches no ``allowed[]`` entry is an ``off-path-command``.
+    key arguments after an effective exit 1 is a ``manual-rerun`` (a failure a
+    fallback handled ended with exit 0); any other mutating command that
+    matches no ``allowed[]`` entry is an ``off-path-command``.
     """
     if command_class(invocation.command) != MUTATING or not isinstance(current, Mapping):
         return []
@@ -308,8 +307,6 @@ def classify(
     allowed: List[Any] = list(listed) if isinstance(listed, list) else []
     same = issued.get("command") == invocation.command and _same_args(issued.get("args"), invocation.args)
     if same and effective_exit(workspace, issued) == 1:
-        if issued.get("fallback") == "handled":
-            return []
         failed = {"exit": 1, "ts": current.get("ts"), "job": issued.get("job")}
         return [(MANUAL_RERUN, {"command": invocation.command, "failed": failed})]
     if next_steps.matches(allowed, invocation):
@@ -342,7 +339,7 @@ _observed: Dict[str, Observation] = {}
 
 
 def _key(workspace: ws.Workspace) -> str:
-    return records._key(workspace.dir)
+    return records.path_key(workspace.dir)
 
 
 def observe(ctx: Any, invocation: Invocation) -> Observation:
@@ -440,7 +437,7 @@ def discard(ctx: Any) -> None:
     """Forget this process's observation of ``ctx``'s workflow, writing no kind and no ``next.json``.
 
     For a detached command whose ``jobs.start`` refused or failed to spawn:
-    the foreground writes nothing (F12). Tracked writes the hook could not
+    the foreground writes nothing. Tracked writes the hook could not
     journal are still committed, as ``late`` nodes.
     """
     workspace = _workspace(ctx)
@@ -459,7 +456,7 @@ def detached_job(ctx: Any) -> Optional[str]:
 def next_record(
     workspace: ws.Workspace, issued_by: Mapping[str, Any], allowed: Sequence[Mapping[str, Any]]
 ) -> Any:
-    """A ``build(seq, prev_hash)`` for ``next.json`` (section 5's shape)."""
+    """A ``build(seq, prev_hash)`` for ``next.json``."""
 
     def build(seq: int, prev_hash: str) -> Dict[str, Any]:
         return {
@@ -484,7 +481,6 @@ def conclude(
     worker: bool = False,
     invocation: Optional[Invocation] = None,
     issued_by: Optional[Mapping[str, Any]] = None,
-    fallback: Optional[str] = None,
     no_view: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Write the command's kinds and the new ``next.json``, under the lock; the ``next.json`` written.
@@ -496,7 +492,7 @@ def conclude(
     ``no_view`` when it could not be built: ``allowed`` is ``[]`` too, as a
     proposal from no view could name a step the workflow is not at.
 
-    * Exit 2 writes no kinds and no ``next.json`` (byte-identical). After
+    * Exit 2 writes no kinds and no ``next.json``. After
       :func:`note_step_moved` it writes ``next.json``, and still no kinds;
       so does an override (``cast set``), which writes none without it, and
       the exit 5 of an ``implement`` the gate refused because the design
@@ -508,8 +504,7 @@ def conclude(
       found, not reclassified against that outcome.
     * ``issued_by`` overrides keys of the ``issued_by`` written (``jobs
       cancel``: the cancelled job's command, ``exit: 1``, ``job``,
-      ``cancelled_by``); ``fallback`` is ``"handled"`` when an automatic
-      fallback absorbed a failure.
+      ``cancelled_by``).
 
     Tracked writes the hook could not journal (lock busy) are committed here
     as ``late`` nodes, whatever the exit.
@@ -535,7 +530,6 @@ def conclude(
         "exit": code,
         "job": job,
         "session_id": _session(),
-        "fallback": fallback,
     }
     if issued_by:
         issued.update(records.redact_value(dict(issued_by)))
@@ -609,7 +603,7 @@ def note_wait_out(ctx: Any, job: str, timeout: Optional[float]) -> Dict[str, Any
     """``jobs wait`` ran out (exit 4): one ``wait-loop`` record, ``ts`` the time of the exit 4."""
     workspace = _workspace(ctx)
     record = intervention_record(
-        workspace, WAIT_LOOP, {"job": job, "timeout": timeout}, "status.jobs_wait", "jobs wait"
+        workspace, WAIT_LOOP, {"job": job, "timeout": timeout}, "jobs_cmd.jobs_wait", "jobs wait"
     )
     return _append(workspace, ws.INTERVENTIONS_FILE, record)
 
@@ -617,7 +611,8 @@ def note_wait_out(ctx: Any, job: str, timeout: Optional[float]) -> Dict[str, Any
 def record_scope_stop(
     ctx: Any, stop_kind: str, detail: Any, stop_at: Optional[str], stage: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
-    """One ``scope-stop`` record per stop, de-duplicated by ``stop_at`` (its ``at``); the record, or None.
+    """One ``scope-stop`` record per stop, de-duplicated by its kind, detail and ``stop_at`` (its ``at``);
+    the record, or None.
 
     ``stage_runner.record_scope_stop`` calls it, a unit worker as well as the
     run that found the stop; a second call for the same stop writes nothing.
@@ -630,10 +625,10 @@ def record_scope_stop(
         "stage_runner.record_scope_stop",
         stage,
     )
+    same = json.loads(json.dumps(record["detail"]))  # as a line read back holds it
     with records.locked(workspace) as held:
         for line in held.record_lines(ws.INTERVENTIONS_FILE):
-            found = line.get("detail")
-            if line.get("kind") == SCOPE_STOP and isinstance(found, dict) and found.get("stop_at") == stop_at:
+            if line.get("kind") == SCOPE_STOP and line.get("detail") == same:
                 return None
         return held.append_record(ws.INTERVENTIONS_FILE, records.linked(record))
 
@@ -651,58 +646,52 @@ def cast_override(
     before: Sequence[Any],
     after: Sequence[Any],
     reason: Optional[str],
-    removed_required: bool,
-    forced: bool,
 ) -> List[Dict[str, Any]]:
-    """Record what a cast override counts as: ``required-removed`` and ``force``; the records written.
+    """Record the removal of a required perspective: ``required-removed`` and ``force``; the records written.
 
     ``before`` and ``after`` are the stage's seats (perspective names, or
-    seats with a ``perspective``). A required perspective removed is one
-    ``required-removed`` per removed perspective; ``forced`` (the
-    ``--force-required`` flag T6 adds) is one ``force``. An override with a
-    reason that removes nothing required records nothing.
+    seats with a ``perspective``). Each perspective removed is one
+    ``required-removed``, and the ``--force-required`` that let it is one
+    ``force``.
     """
     workspace = _workspace(ctx)
-    found: List[Dict[str, Any]] = []
-    if removed_required:
-        kept = {_perspective(seat) for seat in after}
-        removed = [p for p in (_perspective(seat) for seat in before) if p not in kept] or [None]
-        for perspective in removed:
-            found.append(
-                intervention_record(
-                    workspace,
-                    REQUIRED_REMOVED,
-                    {"stage": stage, "perspective": perspective, "reason": reason},
-                    "interventions.cast_override",
-                    stage,
-                    reason,
-                )
-            )
-    if forced:
-        found.append(
-            intervention_record(
-                workspace,
-                FORCE,
-                {"flag": "--force-required", "command": "cast set"},
-                "interventions.cast_override",
-                stage,
-                reason,
-            )
+    kept = {_perspective(seat) for seat in after}
+    removed = [p for p in (_perspective(seat) for seat in before) if p not in kept] or [None]
+    found = [
+        intervention_record(
+            workspace,
+            REQUIRED_REMOVED,
+            {"stage": stage, "perspective": perspective, "reason": reason},
+            "interventions.cast_override",
+            stage,
+            reason,
         )
-    if not found:
-        return []
+        for perspective in removed
+    ]
+    found.append(
+        intervention_record(
+            workspace,
+            FORCE,
+            {"flag": "--force-required", "command": "cast set"},
+            "interventions.cast_override",
+            stage,
+            reason,
+        )
+    )
     with records.locked(workspace) as held:
         nodes = held.commit([(ws.INTERVENTIONS_FILE, records.linked(record)) for record in found])
     return [json.loads(node["line"]) for node in nodes if node.get("op") == "append"]
 
 
 def check_reason(text: Optional[str]) -> str:
-    """``text`` as one stored line; :class:`InterventionError` when empty, multi-line or holding a secret."""
+    """``text`` as one stored line; :class:`InterventionError` for none, several, not UTF-8 or a secret."""
     value = (text or "").strip()
     if not value:
         raise InterventionError("a reason is required: say in one line what was done by hand")
     if "\n" in value or "\r" in value:
         raise InterventionError("the reason must be one line")
+    if not encodable(value):
+        raise InterventionError("the reason is not valid UTF-8 on the command line")
     refusal = records.redaction_refusal(value)
     if refusal:
         raise InterventionError(refusal)
@@ -751,7 +740,7 @@ def approval_record(
     fallback_reason: Optional[str] = None,
     recheck: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """The ``approvals.jsonl`` line for ``gate`` (section 5), before its link.
+    """The ``approvals.jsonl`` line for ``gate``, before its link.
 
     ``deferral`` is ``release_defer``'s alone; its fields are keys of the line.
 
@@ -783,7 +772,7 @@ def approval_record(
         "session_id": _session(),
         "turn": None,
         "turn_source": "not exposed",
-        "gate_basis": gate_basis or (PINNED_BASIS if record_name is not None else UNPINNED_BASIS),
+        "gate_basis": gate_basis or (GATE_BASIS if record_name is not None else UNPINNED_BASIS),
         "pin": pin,
         "plan_sha256": plan_sha256,
         "decisions_sha256": decisions_sha256,

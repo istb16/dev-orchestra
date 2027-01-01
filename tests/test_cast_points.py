@@ -1,4 +1,4 @@
-"""``cast_points``: when a task's cast changes after ``start``, run through the 2.0 commands (T6).
+"""``cast_points``: when a task's cast changes after ``start``, run through the 2.0 commands.
 
 Every seat is on the mock, so its price is the claude opus one of the built-in
 table: a default cast is $13.85, $0.20 of it the casting judge's two runs. The
@@ -821,44 +821,6 @@ class BuildPointsCase(PointsCase, ReviewCase):
         self.edits("fixer", files=files)
         self.step("fix")
         self.step("test")
-
-
-class TestAnOldCast(BuildPointsCase):
-    def test_an_old_cast_is_never_touched(self):
-        """Started before T6: over its ceiling and with a high-risk diff, it finishes as it was."""
-        path = cast_mod.cast_path(self.workspace())
-        data = ws.read_json(path, {})
-        del data["bench"]
-        data["ceiling"] = {"issue_usd": 1.0, "limit_usd": 0.7, "source": "default"}
-        ws.write_json(path, data)
-        pinned = self.store.workflow_path(self.workspace().workflow)
-        record = ws.read_json(pinned, {})
-        record["files"][cast_mod.FILE] = home_state.file_sha256(path)
-        ws.write_json(pinned, record)
-        self.settings(code=1)
-        before = self.cast_bytes()
-        self.spend(50.0)
-
-        def untouched(after: str) -> None:
-            self.assertEqual(self.cast_bytes(), before, "%s changed the cast" % after)
-
-        self.plan("src/auth.py")
-        untouched("design")
-        self.design_round(CLEAN)
-        untouched("design review")
-        self.step("design", "approve", "--note", APPROVE)
-        untouched("design approve")
-        self.implemented_as({"src/auth.py": "KEY = 1\n"})
-        untouched("implement")
-        ids = self.code_round(FINDING.replace("src/app.py", "src/auth.py"))
-        untouched("review")
-        self.assertEqual(self.reviewers("review"), ["mock-correctness", "mock-callers", "mock-tests"])
-        self.fixed_with(ids, {"src/auth.py": "KEY = 2\n"})
-        untouched("fix")
-        _out, err = self.step("accept", "--note", NOTE)
-        untouched("accept")
-        self.assertNotIn("review gap", err)
-        self.assertIsNone(json.loads(self.step("status", "--json")[0])["casting"])
 
 
 class TestTheRealDiff(BuildPointsCase):

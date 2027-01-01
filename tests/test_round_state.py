@@ -1,4 +1,4 @@
-"""``round_state``, the design half: the final-pass rules copied from 1.6.0's ``round_progress``."""
+"""``round_state``: the final-pass rules, design half and code half."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def review(invoked: bool = True):
 
 
 def architect(status: str = "ok", **extra):
-    return dict({"stage": "architect", "status": status}, **extra)
+    return dict({"stage": "architect", "status": status, "answered": True}, **extra)
 
 
 class TestReviewedSomething(unittest.TestCase):
@@ -43,6 +43,7 @@ class TestRanSinceLastRound(unittest.TestCase):
     def test_a_failed_or_silent_run_does_not_count(self):
         self.assertEqual(self.ran([review(), architect("failed")]), (False, False))
         self.assertEqual(self.ran([review(), architect(answered=False)]), (False, False))
+        self.assertEqual(self.ran([review(), {"stage": "architect", "status": "ok"}]), (False, False))
 
     def test_counts_and_then_stages(self):
         events = [review(), architect(wrote_plan=False)]
@@ -86,11 +87,6 @@ class TestDesignFinalPass(unittest.TestCase):
                 self.assertEqual(found["state"], expected)
                 self.assertEqual(found["pending"], expected == "pending")
 
-    def test_plan_changed_says_how_the_pass_was_done(self):
-        self.assertIs(self.state(of_current_plan=False)["plan_changed"], True)
-        self.assertIs(self.state(ran_since=True)["plan_changed"], False)
-        self.assertIsNone(self.state(of_current_plan=None)["plan_changed"])
-
     def test_approved_as_recorded(self):
         self.assertTrue(
             round_state.approved_as_recorded({"matches_current_plan": True, "reviewed_since_approval": False})
@@ -98,6 +94,11 @@ class TestDesignFinalPass(unittest.TestCase):
         for info in (
             {"matches_current_plan": True},
             {"matches_current_plan": False, "reviewed_since_approval": False},
+            {
+                "matches_current_plan": True,
+                "reviewed_since_approval": False,
+                "stale_reason": "decisions-changed",
+            },
         ):
             with self.subTest(info=info):
                 self.assertFalse(round_state.approved_as_recorded(info))
@@ -131,11 +132,11 @@ def code_review(invoked: bool = True):
 
 
 def run(stage: str, status: str = "ok"):
-    return {"stage": stage, "status": status}
+    return {"stage": stage, "status": status, "answered": True}
 
 
 class TestCodeFinalPass(unittest.TestCase):
-    """The code half (T2 PR 2): ``_code_final_pass`` and ``code_final_pass_from``, as 1.6.0 had them."""
+    """The code half: ``_code_final_pass`` and ``code_final_pass_from``."""
 
     def state(self, **overrides):
         kwargs: Dict[str, Any] = {
@@ -152,7 +153,10 @@ class TestCodeFinalPass(unittest.TestCase):
 
     def test_each_state(self):
         rows = (
-            ({"wanted": []}, None),
+            ({"wanted": [], "accepted": False}, None),
+            # Accepted findings that block nothing: no round is left to see their fix either.
+            ({"wanted": []}, "pending"),
+            ({"wanted": [], "budget_left": True}, None),
             ({"budget_left": True}, None),
             ({"fixed_since": True}, "retest"),
             ({"fixed_since": True, "retested_since": True}, "done"),
@@ -187,7 +191,7 @@ class TestCodeFinalPass(unittest.TestCase):
 
 
 class TestCodeLoop(IsolatedCase):
-    """``code_loop_decision``, ``code_round_cap`` and ``recheck_next`` read the configuration's loop."""
+    """``code_loop_decision`` and ``recheck_next`` read the configuration's loop."""
 
     def loaded(self, **review: Any):
         from orchestra import config as config_mod
@@ -196,26 +200,12 @@ class TestCodeLoop(IsolatedCase):
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
         return config_mod.load(self.project, validate_result=False)
 
-    def test_the_round_cap_is_the_configured_one(self):
-        loaded = self.loaded()
-        self.assertEqual(round_state.code_round_cap(loaded, {}), loaded.code_max_iterations())
-        self.assertEqual(round_state.code_round_cap(loaded, "not a dict"), loaded.code_max_iterations())
-
     def test_the_loop_decision_is_review_loops_on_the_configured_settings(self):
         loaded = self.loaded()
         data = {"findings": [{"id": "F1", "severity": "high", "triage": "accepted"}]}
-        for meta in ({}, {"scope": "full"}, "not a dict"):
-            with self.subTest(meta=meta):
-                expected = review_loop.decide(
-                    loaded.whole_change_recheck(),
-                    data,
-                    meta if isinstance(meta, dict) else {},
-                    loaded.blocking_severities(),
-                    1,
-                    3,
-                )
-                self.assertEqual(round_state.code_loop_decision(loaded, meta, data, 1, 3), expected)
-        clean = round_state.code_loop_decision(loaded, {}, {"findings": []}, 1, 3)
+        expected = review_loop.decide(loaded.whole_change_recheck(), data, loaded.blocking_severities(), 1, 3)
+        self.assertEqual(round_state.code_loop_decision(loaded, data, 1, 3), expected)
+        clean = round_state.code_loop_decision(loaded, {"findings": []}, 1, 3)
         self.assertEqual(list(clean.wanted), [])
 
     def test_recheck_next_needs_a_report_of_the_same_lineage(self):

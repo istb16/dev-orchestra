@@ -13,12 +13,10 @@ every word of the reminder and the reason come from the configured tag.
 
 Each acts only when ``language.reply`` is set, only in a session that used
 dev-orchestra 2.0 -- ran ``dev-orchestra2``, or has a workflow directory
-holding the marker only 2.0 writes (``workspace.WORKFLOW_MARKER``; 1.x makes
-the same directory) -- and never inside a run this tool delegated. The 1.x skill and CLI
-(``/dev-orchestra``, ``bin/dev-orchestra``) are 1.x's hook's to answer: with
-both installed, a 1.x session would otherwise be reminded twice. Standard library
-only, and nothing here imports the provider registry, so a user's adapters
-are never loaded by a hook. The caller turns any exception into silence.
+holding the marker 2.0 writes (``workspace.WORKFLOW_MARKER``) -- and never
+inside a run this tool delegated. Standard library only, and nothing here
+imports the provider registry, so a user's adapters are never loaded by a hook.
+The caller turns any exception into silence.
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from . import config as config_mod
-from . import workflow
+from . import config_trust, workflow
 from . import workspace as ws
 from .execution import DELEGATED_ENV
 
@@ -200,23 +198,6 @@ def _word_list_of(tag: str) -> Optional[str]:
     if language is None or language.script != LATIN or primary not in _FUNCTION_WORDS:
         return None
     return primary
-
-
-def check_kind(tag: Optional[str]) -> str:
-    """``script``, ``words``, ``latin`` or ``none``: what the Stop check can judge for ``tag``."""
-    if not tag:
-        return "none"
-    language = language_of(tag)
-    if language is None:
-        return "none"
-    if language.script != LATIN:
-        return "script"
-    return "words" if _word_list_of(tag) else "latin"
-
-
-def word_languages() -> List[str]:
-    """The Latin-script languages told apart by their common words, by name."""
-    return [_LANGUAGES[key].name for key in _FUNCTION_WORDS]
 
 
 def reminder(tag: str) -> str:
@@ -632,8 +613,7 @@ _SHELL_TOOLS = ("Bash", "PowerShell")
 _RE_CANDIDATE_LINE = re.compile(rb'"(?:%s)"' % b"|".join(name.encode("ascii") for name in _SHELL_TOOLS))
 #: The 2.0 command: ``bin/dev-orchestra2``, its ``.ps1``, ``dev-orchestra2``
 #: on PATH, or the entry ``scripts/dev_orchestra2.py`` run directly. Not
-#: ``dev_orchestra.py``, which is 1.x's entry, and not a path through a
-#: directory of that name (``../dev-orchestra2/x.py``).
+#: a path through a directory of that name (``../dev-orchestra2/x.py``).
 _CLI = r"(?<![\w.-])(?:dev-orchestra2(?:\.ps1)?|dev_orchestra2\.py)(?![\w.\\/-])"
 _INTERPRETER = r"(?:python[\d.]*|py|sh|bash|zsh|pwsh|powershell)(?:\.exe)?"
 #: The CLI as the command a shell runs: first in the line or after ``;``,
@@ -773,8 +753,8 @@ def transcript_marks_session(path: str) -> bool:
 def workflow_marker(cwd: str, session: str, data: Dict[str, Any]) -> str:
     """The file 2.0 leaves in this session's workflow directory, had it run a command.
 
-    The directory alone is not a mark: 1.x makes the same one, at the same
-    path, for the same session, and its sessions are its own hook's (N14).
+    The directory alone is not a mark: an old one, made by 1.x, may still be
+    at the same path for the same session.
     """
     container = config_mod.workspace_dir_of(data)
     if not os.path.isabs(container):
@@ -805,7 +785,7 @@ def file_settings(cwd: str) -> Dict[str, Any]:
     global_layer, project_layer = layers
     # In the repository, so a workspace a link takes out of it is dropped as the commands drop it.
     root = config_mod.repository_root(cwd) or os.path.abspath(cwd)
-    return config_mod.deep_merge(global_layer, config_mod.vetted_project_layer(project_layer, root))
+    return config_mod.deep_merge(global_layer, config_trust.without_ignored(project_layer, root))
 
 
 def layer_paths(cwd: str) -> List[Optional[str]]:

@@ -1,4 +1,4 @@
-"""A Project's definition, ``project.md``: read, checked, and digested task by task (T7).
+"""A Project's definition, ``project.md``: read, checked, and digested task by task.
 
 The front matter holds what the CLI reads, the body what a person (and later
 a role) reads::

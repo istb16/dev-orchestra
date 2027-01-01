@@ -64,7 +64,7 @@ class TestJobRecords(JobCase):
 
 
 class TestReadingAJobsOutput(JobCase):
-    """F10, F17, F18: a job's ``output_file`` is read only when it is its own, in its own jobs dir."""
+    """A job's ``output_file`` is read only when it is its own, in its own jobs dir."""
 
     def own(self, job_id: str = "stage-1", text: str = "the review\n") -> Dict[str, Any]:
         job = self.record(job_id, status="succeeded")
@@ -91,12 +91,12 @@ class TestReadingAJobsOutput(JobCase):
                 self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_a_nul_in_the_id_is_refused_by_the_id_check_itself(self):
-        """F12: the NUL is ``_plain_id``'s to refuse, not left to a path call further on."""
+        """The NUL is ``_plain_id``'s to refuse, not left to a path call further on."""
         self.assertFalse(jobs_mod._plain_id("a\0b"))
         self.assertTrue(jobs_mod._plain_id("stage-1"))
 
     def test_the_recorded_path_is_compared_once_normalised(self):
-        """F12: a ``..`` step that comes back to the jobs directory names the same file."""
+        """A ``..`` step that comes back to the jobs directory names the same file."""
         job = self.own()
         jobs = jobs_mod.jobs_dir(self.workspace)
         roundabout = os.path.join(jobs, "..", "jobs", "stage-1.out")
@@ -109,7 +109,7 @@ class TestReadingAJobsOutput(JobCase):
         self.assertIsNone(jobs_mod.read_output(self.workspace, dict(job, output_file=away)))
 
     def test_an_output_file_hard_linked_to_a_file_elsewhere_is_refused(self):
-        """F8: a hard link in the jobs directory passes every check of its path; the open refuses it."""
+        """A hard link in the jobs directory passes every check of its path; the open refuses it."""
         outside = os.path.join(self.tmp, "secret.txt")
         ws.write_text(outside, "TOKEN=hunter2\n")
         job = self.record("stage-1", status="succeeded")
@@ -121,7 +121,7 @@ class TestReadingAJobsOutput(JobCase):
         self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_an_output_file_swapped_after_the_check_is_refused(self):
-        """F8: the file the check looked at is replaced before the read; the read is of the handle."""
+        """The file the check looked at is replaced before the read; the read is of the handle."""
         outside = os.path.join(self.tmp, "secret.txt")
         ws.write_text(outside, "TOKEN=hunter2\n")
         job = self.own()
@@ -164,7 +164,7 @@ class TestReadingAJobsOutput(JobCase):
         self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_a_jobs_directory_linked_elsewhere_is_refused(self):
-        """F17: ``jobs`` replaced by a link to a directory holding a planted record and output."""
+        """``jobs`` replaced by a link to a directory holding a planted record and output."""
         elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(elsewhere)
         ws.write_text(os.path.join(elsewhere, "planted.out"), "TOKEN=hunter2\n")
@@ -278,7 +278,7 @@ class TestCancel(JobCase):
 
         child = subprocess.Popen(
             [sys.executable, "-c", "import time\nwhile True: time.sleep(0.05)"],
-            **execution_launch._spawn_kwargs(),
+            **execution_launch.spawn_kwargs(),
         )
         try:
             self.record(
@@ -295,7 +295,7 @@ class TestCancel(JobCase):
         """The kill is confirmed, not assumed: every signal is sent and lands
         nowhere, and the job says the worker may still be running. Its own
         start time vouches for it, so it may still write into the workflow:
-        the job is left unfinished, for `workflow remove` to see."""
+        the job is left unfinished, for whoever reads it to see."""
         import signal
 
         from orchestra import execution_tree
@@ -492,8 +492,8 @@ class TestReusedPid(JobCase):
         self.assertEqual(job["error"], "cancelled by request")
 
     def test_an_older_record_that_was_not_stopped_stays_unfinished(self):
-        """Marking it cancelled would let `workflow remove` delete the
-        workflow under a worker that may still be writing to it."""
+        """Marked cancelled, it would read as done under a worker that may
+        still be writing."""
         job, _ = self.cancel_an_unverified_worker(stopped=False)
         self.assertEqual(job["status"], "running")
         self.assertIn("pid 4242 was not stopped", job["not_stopped"])
@@ -596,7 +596,7 @@ class TestWriteBackUnderTheLock(JobCase):
         job_file = jobs_mod.job_path(self.workspace, "a-1")
 
         def stand_in(*args, **kwargs):
-            jobs_mod.finish(job_file, "succeeded", detail={"output_written": True}, workspace=self.workspace)
+            jobs_mod.finish(job_file, "succeeded", detail={"exit_code": 0}, workspace=self.workspace)
             return answer
 
         return stand_in
@@ -604,7 +604,7 @@ class TestWriteBackUnderTheLock(JobCase):
     def assert_succeeded_on_disk(self, job):
         raw = ws.read_json(jobs_mod.job_path(self.workspace, "a-1"))
         self.assertEqual(raw["status"], "succeeded")
-        self.assertTrue(raw["output_written"])
+        self.assertEqual(raw["exit_code"], 0)
         self.assertNotIn("error", raw)
         self.assertEqual(job["status"], "succeeded")
 
@@ -666,7 +666,7 @@ class TestWriteBackUnderTheLock(JobCase):
             return jobs_mod.cancel_reporting(self.workspace, "a-1")
 
     def test_cancel_reporting_says_whether_this_call_ended_the_job(self):
-        """F7: True for a live worker this call killed; False for every cancel that did not end the job."""
+        """True for a live worker this call killed; False for every cancel that did not end the job."""
         self.record("a-1", pid=4242)
         job, ended = self.cancel_reporting(lambda *args, **kwargs: True)
         self.assertEqual((job["status"], ended), ("cancelled", True))
@@ -685,7 +685,7 @@ class TestWriteBackUnderTheLock(JobCase):
             self.assertEqual((job["status"], ended), ("succeeded", False))
 
     def test_of_two_overlapping_cancels_one_reports_the_end(self):
-        """F2: both reach the write; the one whose token is written first reports it, the other does not."""
+        """Both reach the write; the one whose token is written first reports it, the other does not."""
         self.record("a-1", pid=4242)
         inner = []
 
@@ -922,7 +922,7 @@ class TestWorkerSide(JobCase):
         self.assertEqual(present(jobs_mod.read_job(self.workspace, "a-1"))["error"], "it broke")
 
     def test_finish_writes_only_to_the_jobs_own_output_as_the_record_is_at_the_end(self):
-        """F1: a role can rewrite the record while the job runs; ``output_file`` is judged at the end."""
+        """A role can rewrite the record while the job runs; ``output_file`` is judged at the end."""
         target = os.path.join(self.tmp, "victim.txt")
         ws.write_text(target, "kept\n")
         others = (
@@ -1029,7 +1029,7 @@ class TestStartAgainstAFastWorker(JobCase):
         self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, job["id"]))["pid_started"], "s4242")
 
     def test_a_given_job_id_that_already_exists_is_refused_before_its_prompt_is_written(self):
-        """F11: a pre-recorded id colliding with a job on disk overwrites neither its job nor its prompt."""
+        """A pre-recorded id colliding with a job on disk overwrites neither its job nor its prompt."""
         self.workspace.ensure()
         os.makedirs(jobs_mod.jobs_dir(self.workspace), exist_ok=True)
         existing = {"id": "x-1", "stage": "implementer", "status": "running"}
@@ -1060,34 +1060,6 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         with spawning(_Spawned):
             return jobs_mod.start(self.workspace, "architect", list(argv), prompt="F", **kwargs)
 
-    def test_force_is_recorded(self):
-        self.assertIs(self.start(force=True)["force"], True)
-        self.assertIs(self.start()["force"], False)
-        job = self.start(force=True)
-        claimed = jobs_mod.claim(jobs_mod.job_path(self.workspace, job["id"]))
-        self.assertIs(claimed["force"], True)
-
-    def test_the_resume_prompt_is_copied_like_the_fresh_one(self):
-        argv = [*WORKER_ARGV, "--resume-prompt-file", jobs_mod.RESUME_PROMPT_FILE]
-        job = self.start(argv, resume_prompt="R")
-        path = job["resume_prompt_file"]
-        self.assertEqual(ws.read_text(path), "R")
-        self.assertTrue(path.endswith("%s.resume-prompt" % job["id"]))
-        self.assertIn(path, job["command"])
-        self.assertNotIn(jobs_mod.RESUME_PROMPT_FILE, job["command"])
-
-    def test_no_resume_prompt_leaves_nothing_behind(self):
-        job = self.start()
-        self.assertNotIn("resume_prompt_file", job)
-        leftover = os.path.join(jobs_mod.jobs_dir(self.workspace), "%s.resume-prompt" % job["id"])
-        self.assertFalse(os.path.exists(leftover))
-
-    def test_the_placeholder_and_the_prompt_go_together(self):
-        with self.assertRaises(ValueError):
-            self.start(resume_prompt="R")
-        with self.assertRaises(ValueError):
-            self.start([*WORKER_ARGV, "--resume-prompt-file", jobs_mod.RESUME_PROMPT_FILE])
-
     def test_the_deadline_is_recorded_for_the_worker(self):
         """The worker reads its deadline from the record, not from a flag (#258)."""
         job = self.start(timeout=120)
@@ -1107,7 +1079,7 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         self.assertEqual(os.path.realpath(recorded), root)
 
     def test_a_cwd_the_worker_would_refuse_is_refused_before_the_spawn(self):
-        """The same rule the worker applies, raised here, where the caller still is (F12)."""
+        """The same rule the worker applies, raised here, where the caller still is."""
         jobs = jobs_mod.jobs_dir(self.workspace)
         before = sorted(os.listdir(jobs)) if os.path.isdir(jobs) else []
         os.makedirs(os.path.join(self.workspace.root, "pkg"), exist_ok=True)
@@ -1150,6 +1122,8 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
                 jobs_mod.job_path(elsewhere, job["id"]),
                 dict(job, container=elsewhere.container),
             ),
+            ("no container", job_file, {k: v for k, v in job.items() if k != "container"}),
+            ("no workflow", job_file, {k: v for k, v in job.items() if k != "workflow"}),
             ("workflow ..", job_file, dict(job, workflow="..")),
             ("workflow with a separator", job_file, dict(job, workflow="a/b")),
             ("file in another workflow's jobs directory", in_other_flow, dict(job)),
@@ -1158,30 +1132,6 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         for label, path, record in cases:
             with self.subTest(label):
                 self.assertIsNone(jobs_mod.workspace_of(path, record, root))
-
-    def test_workspace_of_reads_a_record_written_before_the_container_was_kept(self):
-        root = self.workspace.root
-        legacy = {"id": "architect-old", "stage": "architect"}
-        in_flow = ws.Workspace(root, workflow="old-flow")
-        found = jobs_mod.workspace_of(jobs_mod.job_path(in_flow, "architect-old"), dict(legacy), root)
-        assert found is not None
-        self.assertEqual((found.container, found.workflow), (in_flow.container, "old-flow"))
-        plain = ws.Workspace(root)
-        found = jobs_mod.workspace_of(jobs_mod.job_path(plain, "architect-old"), dict(legacy), root)
-        assert found is not None
-        self.assertEqual((found.container, found.workflow), (plain.container, ""))
-
-    def test_a_record_without_a_container_is_found_in_the_configured_one(self):
-        root = self.workspace.root
-        configured = os.path.join(root, "work")
-        legacy = {"id": "architect-old", "stage": "architect"}
-        in_configured = ws.Workspace(root, configured, "old-flow")
-        containers = [ws.Workspace(root).container, configured]
-        job_file = jobs_mod.job_path(in_configured, "architect-old")
-        with mock.patch.object(jobs_mod, "_containers_of", return_value=containers):
-            found = jobs_mod.workspace_of(job_file, dict(legacy), root)
-        assert found is not None
-        self.assertEqual((found.container, found.workflow), (configured, "old-flow"))
 
     def test_the_workflow_directory_a_job_makes_first_carries_the_marker(self):
         fresh = ws.Workspace(self.workspace.root, workflow="made-by-a-job")
@@ -1203,7 +1153,7 @@ class TestRendering(JobCase):
 
 
 def worker_argv(mode="plan", provider="mock"):
-    """What a caller hands :func:`jobs.start` for a read-only run of the T1 worker."""
+    """What a caller hands :func:`jobs.start` for a read-only run of the worker."""
     return [
         "__worker",
         "--mode",

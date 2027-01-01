@@ -1,22 +1,20 @@
 """``cast.json``: the seats every stage of a workflow runs, read from the configuration once, at ``start``.
 
-1.x read its reviewers and roles from the configuration at every command, so
-a configuration edited mid-workflow -- or a project file arriving with a
-branch -- changed who reviewed what between two rounds of one workflow. 2.0
-reads it once: ``start`` resolves the default cast from it here, writes it
-with its digest in the 2.0 home (``home_state``), and every stage reads its
-seats from it through :func:`load` and nowhere else. A test (T2-N8) fails if
-any other module reads the seat configuration.
+Read at every command, a configuration edited mid-workflow -- or a project file
+arriving with a branch -- would change who reviews what between two rounds of
+one workflow. So it is read once: ``start`` resolves the default cast from it
+here, writes it with its digest in the 2.0 home (``home_state``), and every
+stage reads its seats from it through :func:`load` and nowhere else. A test
+fails if any other module reads the seat configuration.
 
 A task's cast changes after ``start`` only through :func:`replace`, which
-re-pins it (T6): the casting points (``cast_points``) add seats from its
+re-pins it: the casting points (``cast_points``) add seats from its
 ``bench`` -- a seat for every perspective not seated, resolved at ``start``
 too (:func:`_bench`) -- and cut what the ceiling does not allow. A cast with
-no ``bench`` (a range's, a sweep's, or one started before T6) is never
-changed. :func:`load` refuses a seat whose source is not one the kind may
-hold (:func:`accepted_sources`).
+no ``bench`` (a range's or a sweep's) is never changed. :func:`load` refuses
+a seat whose source is not one the kind may hold (:func:`accepted_sources`).
 
-Resolution (T2 plan, "cast.json: shape and resolution"):
+Resolution:
 
 - questions, design, implement, fix: the role's configured seat;
 - design review ``correctness``: the first available ``general`` design
@@ -30,24 +28,23 @@ Resolution (T2 plan, "cast.json: shape and resolution"):
   a ``callers`` seat, and ``tests``: a ``test`` seat, each else the first
   untaken ``general`` one, else the correctness seat's (so one named-role entry fills every perspective, each
   as its own run), ``tests`` run only when the change is not docs-only;
-- fix check (T5): the first available ``fix_checker`` seat, else the review
-  correctness seat. A cast written before the stage existed has none and
-  still loads (``pipeline.OPTIONAL_STAGES``, ``fix_check.seat_of``).
+- fix check: the first available ``fix_checker`` seat, else the review
+  correctness seat (``pipeline.UNREFUSED_STAGES``).
 
 A seat is available when its CLI is installed with no detection error, and a
 reviewer only when its read-only enforcement is held. ``authenticated ==
 "missing"`` is a warning, not a refusal; ``start``'s :class:`PreflightProbe`
-(T4) makes a provider whose credential is refused unavailable; a seat that
+makes a provider whose credential is refused unavailable; a seat that
 then moves to a vendor :func:`fallback_allow` does not name refuses the
 cast, as a failed run may not be handed there either. When no seat of
 another vendor is available the correctness seat records ``diversity:
 lost`` with ``only <vendor> is available``, and ``start`` warns. Panel
 trimming (``optimization``) and seats chosen by rule or judge are left out on
 purpose; ``bench.judge`` holds the seat the casting judge itself runs on
-(:func:`_judge_seat`). A cast's ``kind`` (absent: ``task``) says which stages and review
+(:func:`_judge_seat`). A cast's ``kind`` says which stages and review
 perspectives it has (``pipeline.KIND_STAGES``).
 
-Each seat's ``fallback[]`` (T4) lists where a failed run of it may be handed
+Each seat's ``fallback[]`` lists where a failed run of it may be handed
 (``fallback.py``): per vendor of :func:`fallback_allow` other than its own,
 the first available seat of the same role, else of the same mode.
 """
@@ -234,7 +231,7 @@ class PreflightProbe(Probe):
 
     ``auth_probe()`` runs once per provider in ``providers`` that is
     installed with no detection error, all in parallel, each within
-    :data:`PREFLIGHT_TIMEOUT` (T4 plan, 2.5). A provider whose credential is
+    :data:`PREFLIGHT_TIMEOUT`. A provider whose credential is
     ``missing`` or ``rejected`` is then detected unavailable with the reason
     ``preflight: <status>``, so ``resolve`` skips its seats as it skips an
     uninstalled one; ``error`` keeps the provider, with a warning.
@@ -517,6 +514,155 @@ def _replacement(
     }
 
 
+class _Seating:
+    """The seats :func:`resolve` has given out so far, and what it has to say about them.
+
+    The ``seat_*`` methods run in the order they are written: the reviewers
+    differ from a seat that already sits, and the fix check may take one of
+    theirs. ``problems`` and ``warnings`` are shown in the order they are added.
+    """
+
+    def __init__(self, view: config_v2.SeatView, kind: str, probe: Probe) -> None:
+        self.view = view
+        self.kind = kind
+        self.probe = probe
+        self.table = pipeline.KIND_STAGES[kind]
+        used = {role for stage, role in self.table.stages.items() if stage not in pipeline.UNREFUSED_STAGES}
+        self.problems = view.problems(used)
+        self.warnings: List[str] = []
+        self.skipped: List[str] = []
+        self.why: Dict[SeatKey, str] = {}
+        self.stages: Dict[str, Any] = {}
+        #: By stage with one seat: the seat that sits, and the one asked for.
+        self.chosen: Dict[str, config_v2.Seat] = {}
+        self.asked: Dict[str, config_v2.Seat] = {}
+        #: (stage, seat name, the seat asked for, the seat that sits).
+        self.pairs: List[Tuple[str, str, config_v2.Seat, config_v2.Seat]] = []
+        #: The review stage's correctness seat: the one that sits, and the one asked for.
+        self.correctness: Optional[Tuple[config_v2.Seat, config_v2.Seat]] = None
+
+    def _picker(self, role: str) -> _Picker:
+        return _Picker(self.view.of(role), self.probe, self.skipped, self.why)
+
+    def seat_single(self) -> None:
+        """The stages of one seat."""
+        for stage, role in self.table.stages.items():
+            if stage in self.table.perspectives or stage in pipeline.UNREFUSED_STAGES:
+                continue
+            configured = self.view.of(role)
+            picker = self._picker(role)
+            if not picker.seats:
+                self.problems.append("%s: no available %s seat" % (stage, role))
+                continue
+            seat = picker.take(0)
+            self.chosen[stage] = seat
+            self.asked[stage] = configured[0]
+            self.pairs.append((stage, role, configured[0], seat))
+            self.stages[stage] = _stage(role, [_seat_entry(seat, None)])
+
+    def seat_reviewers(self) -> None:
+        """The reviewing stages."""
+        for stage, names in self.table.perspectives.items():
+            if self.kind in pipeline.TWO_VENDOR_KINDS:
+                self._seat_on_two_vendors(stage, names)
+            else:
+                self._seat_reviewing(stage, names)
+
+    def _seat_on_two_vendors(self, stage: str, names: Sequence[str]) -> None:
+        role = self.table.stages[stage]
+        seated = _on_two_vendors(names, self._picker(role).seats)
+        wanted = _on_two_vendors(names, self.view.of(role))
+        if seated is None or wanted is None:
+            self.problems.append(NEEDS_TWO_VENDORS)
+            return
+        self.stages[stage] = _reviewing_stage(stage, role, seated, None, self.warnings)
+        self._pair(stage, seated, wanted)
+        self.correctness = (seated.seats[0][1], wanted.seats[0][1])
+
+    def _seat_reviewing(self, stage: str, names: Sequence[str]) -> None:
+        role = self.table.stages[stage]
+        lends = BORROWS_FROM.get(stage)
+        writer = DIFFERS_FROM[stage] if DIFFERS_FROM[stage] in self.table.stages else None
+        against = self.chosen.get(writer) if writer else None
+        found = _choose_reviewers(
+            names,
+            self._picker(role),
+            against.provider if against is not None else None,
+            # Its own skips are the lending stage's to report.
+            _Picker(self.view.of(lends), self.probe, [], self.why) if lends else None,
+        )
+        if found is None:
+            self.problems.append("%s: no available %s seat" % (stage, role))
+            return
+        self.stages[stage] = _reviewing_stage(stage, role, found, writer, self.warnings)
+        wanted_against = self.asked.get(writer) if writer else None
+        wanted = _choose_reviewers(
+            names,
+            _Picker(self.view.of(role), None, []),
+            wanted_against.provider if wanted_against is not None else None,
+            _Picker(self.view.of(lends), None, []) if lends else None,
+        )
+        if wanted is not None:
+            self._pair(stage, found, wanted)
+            if stage == "review":
+                self.correctness = (found.seats[0][1], wanted.seats[0][1])
+
+    def _pair(self, stage: str, seated: _Reviewers, wanted: _Reviewers) -> None:
+        for (name, seat), (_, want) in zip(seated.seats, wanted.seats, strict=True):
+            self.pairs.append((stage, name, want, seat))
+
+    def seat_fix_check(self) -> None:
+        """The fix check, on the review correctness seat when no ``fix_checker`` seat can take it."""
+        if "fix_check" not in self.table.stages or self.correctness is None:
+            return
+        role = self.table.stages["fix_check"]
+        allowed = [seat for seat in self.view.of(role) if not self.view.is_refused(seat)]
+        if not allowed:
+            self.warnings.extend(
+                "fix_check: %s; the review correctness seat checks the fixes" % problem
+                for problem in self.view.problems((role,))
+            )
+        picker = _Picker(allowed, self.probe, self.skipped, self.why)
+        correctness, correctness_asked = self.correctness
+        checker = picker.take(0) if picker.seats else correctness
+        self.pairs.append(("fix_check", role, allowed[0] if allowed else correctness_asked, checker))
+        entry = _seat_entry(checker, None)
+        if not picker.seats:
+            entry["borrowed_from"] = "review"
+        self.stages["fix_check"] = _stage(role, [entry])
+
+    def configured_vendors(self) -> Set[str]:
+        """Every vendor the configured cast itself sends code to."""
+        return {want.provider for _, _, want, _ in self.pairs}
+
+    def replacements(self, allow: Sequence[str]) -> List[Dict[str, Any]]:
+        """``Resolution.replaced``; a move to a vendor nothing allows is a problem."""
+        configured = self.configured_vendors()
+        replaced: List[Dict[str, Any]] = []
+        for stage, name, want, seat in self.pairs:
+            entry = _replacement(stage, name, want, seat, self.why, self.probe)
+            if entry is None:
+                continue
+            replaced.append(entry)
+            if seat.provider not in allow and seat.provider not in configured:
+                self.problems.append(
+                    "%s %s: %s is unavailable (%s); the seat would move to %s, "
+                    "which providers.fallback_allow does not allow"
+                    % (stage, name, want.provider, entry["error"], seat.provider)
+                )
+        return replaced
+
+    def warn_of_missing_credentials(self) -> None:
+        for stage in self.table.stages:
+            for entry in (self.stages.get(stage) or {}).get("perspectives") or []:
+                detection = self.probe.detect(str(entry["provider"]))
+                if detection.authenticated == "missing":
+                    self.warnings.append(
+                        "%s: %s reports no credentials (%s); a run may fail to authenticate"
+                        % (stage, entry["provider"], detection.auth_detail or "authentication missing")
+                    )
+
+
 def resolve(
     loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None, kind: str = pipeline.TASK
 ) -> Resolution:
@@ -543,111 +689,17 @@ def resolve(
     """
     probe = probe or Probe()
     view = config_v2.seats(loaded)
-    table = pipeline.KIND_STAGES[kind]
-    used = {role for stage, role in table.stages.items() if stage not in pipeline.OPTIONAL_STAGES}
-    problems = [p for p in view.problems if p.split(" (", 1)[0] in used]
-    warnings: List[str] = []
-    skipped: List[str] = []
-    why: Dict[SeatKey, str] = {}
-    stages: Dict[str, Any] = {}
-    chosen: Dict[str, config_v2.Seat] = {}
-    asked: Dict[str, config_v2.Seat] = {}
-    #: (stage, seat name, the seat asked for, the seat that sits).
-    pairs: List[Tuple[str, str, config_v2.Seat, config_v2.Seat]] = []
-    for stage, role in table.stages.items():
-        if stage in table.perspectives or stage in pipeline.OPTIONAL_STAGES:
-            continue
-        configured = view.of(role)
-        picker = _Picker(configured, probe, skipped, why)
-        if not picker.seats:
-            problems.append("%s: no available %s seat" % (stage, role))
-            continue
-        seat = picker.take(0)
-        chosen[stage] = seat
-        asked[stage] = configured[0]
-        pairs.append((stage, role, configured[0], seat))
-        stages[stage] = _stage(role, [_seat_entry(seat, None)])
-    #: The review stage's correctness seat: the one that sits, and the one asked for.
-    correctness: Optional[Tuple[config_v2.Seat, config_v2.Seat]] = None
-    for stage, names in table.perspectives.items():
-        role = table.stages[stage]
-        lends = BORROWS_FROM.get(stage)
-        writer = DIFFERS_FROM[stage] if DIFFERS_FROM[stage] in table.stages else None
-        against = chosen.get(writer) if writer else None
-        if kind in pipeline.TWO_VENDOR_KINDS:
-            seated = _on_two_vendors(names, _Picker(view.of(role), probe, skipped, why).seats)
-            asked_for = _on_two_vendors(names, view.of(role))
-            if seated is None or asked_for is None:
-                problems.append(NEEDS_TWO_VENDORS)
-                continue
-            stages[stage] = _reviewing_stage(stage, role, seated, None, warnings)
-            for (name, seat), (_, want) in zip(seated.seats, asked_for.seats, strict=True):
-                pairs.append((stage, name, want, seat))
-            correctness = (seated.seats[0][1], asked_for.seats[0][1])
-            continue
-        found = _choose_reviewers(
-            names,
-            _Picker(view.of(role), probe, skipped, why),
-            against.provider if against is not None else None,
-            # Its own skips are the lending stage's to report.
-            _Picker(view.of(lends), probe, [], why) if lends else None,
-        )
-        if found is None:
-            problems.append("%s: no available %s seat" % (stage, role))
-            continue
-        stages[stage] = _reviewing_stage(stage, role, found, writer, warnings)
-        wanted_against = asked.get(writer) if writer else None
-        wanted = _choose_reviewers(
-            names,
-            _Picker(view.of(role), None, []),
-            wanted_against.provider if wanted_against is not None else None,
-            _Picker(view.of(lends), None, []) if lends else None,
-        )
-        if wanted is not None:
-            for (name, seat), (_, want) in zip(found.seats, wanted.seats, strict=True):
-                pairs.append((stage, name, want, seat))
-            if stage == "review":
-                correctness = (found.seats[0][1], wanted.seats[0][1])
-    if "fix_check" in table.stages and correctness is not None:
-        role = table.stages["fix_check"]
-        allowed = [seat for seat in view.of(role) if not view.is_refused(seat)]
-        warnings.extend(
-            "fix_check: %s; the review correctness seat checks the fixes" % problem
-            for problem in view.problems
-            if not allowed and problem.split(" (", 1)[0] == role
-        )
-        picker = _Picker(allowed, probe, skipped, why)
-        checker = picker.take(0) if picker.seats else correctness[0]
-        pairs.append(("fix_check", role, allowed[0] if allowed else correctness[1], checker))
-        entry = _seat_entry(checker, None)
-        if not picker.seats:
-            entry["borrowed_from"] = "review"
-        stages["fix_check"] = _stage(role, [entry])
     allow = fallback_allow(loaded, kind)
-    #: Every vendor the configured cast itself sends code to.
-    configured_vendors = {want.provider for _, _, want, _ in pairs}
-    replaced: List[Dict[str, Any]] = []
-    for stage, name, want, seat in pairs:
-        entry = _replacement(stage, name, want, seat, why, probe)
-        if entry is None:
-            continue
-        replaced.append(entry)
-        if seat.provider not in allow and seat.provider not in configured_vendors:
-            problems.append(
-                "%s %s: %s is unavailable (%s); the seat would move to %s, "
-                "which providers.fallback_allow does not allow"
-                % (stage, name, want.provider, entry["error"], seat.provider)
-            )
-    for stage in table.stages:
-        for entry in (stages.get(stage) or {}).get("perspectives") or []:
-            detection = probe.detect(str(entry["provider"]))
-            if detection.authenticated == "missing":
-                warnings.append(
-                    "%s: %s reports no credentials (%s); a run may fail to authenticate"
-                    % (stage, entry["provider"], detection.auth_detail or "authentication missing")
-                )
+    seating = _Seating(view, kind, probe)
+    seating.seat_single()
+    seating.seat_reviewers()
+    seating.seat_fix_check()
+    replaced = seating.replacements(allow)
+    seating.warn_of_missing_credentials()
+    table, stages = seating.table, seating.stages
+    problems, warnings = seating.problems, seating.warnings
     if problems:
-        problems.extend(skipped)
+        problems.extend(seating.skipped)
     for stage in stages:
         for entry in stages[stage]["perspectives"]:
             entry["fallback"] = _fallbacks(view, probe, table.stages[stage], str(entry["provider"]), allow)
@@ -657,7 +709,6 @@ def resolve(
         "workflow": workflow,
         "written_at": None,
         "written_by": "start",
-        "tier": "standard",
         "status": "ok",
         "judge_points": {"pre": None, "post": None},
         "ceiling": None,
@@ -667,13 +718,15 @@ def resolve(
     }
     if kind == pipeline.TASK:
         cast.update(mandatory_est=None, infeasible_ack=None, over_ceiling=None, gaps=[], host=[])
-        seated_vendors = {seat.provider for _, _, _, seat in pairs}
-        judge = _judge_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
-        approver = _approver_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
+        seated_vendors = {seat.provider for _, _, _, seat in seating.pairs}
+        architect = seating.chosen.get("design")
+        judge = _judge_seat(loaded, view, probe, architect, seated_vendors, warnings)
+        approver = _approver_seat(loaded, view, probe, architect, seated_vendors, warnings)
         bench: Dict[str, Any] = {"judge": judge, "approver": approver}
+        vendors = seating.configured_vendors()
         for stage in table.perspectives:
             if stage in stages:
-                bench[stage] = _bench(view, probe, why, stage, stages[stage], allow, configured_vendors)
+                bench[stage] = _bench(view, probe, seating.why, stage, stages[stage], allow, vendors)
         cast["bench"] = bench
     return Resolution(cast, warnings, problems, tuple(replaced))
 
@@ -689,7 +742,7 @@ def _bench(
 ) -> Dict[str, Any]:
     """A seat for every perspective of :data:`CASTABLE` that ``stage`` does not seat, by perspective.
 
-    The only seats a later point may add (T6): nothing is probed after
+    The only seats a later point may add: nothing is probed after
     ``start``. Chosen as ``_choose_reviewers`` chooses one, but from the whole
     panel -- the matching role, a general seat, the correctness seat -- and held
     to the allowlist as the cast's own seats are. One that would move to a
@@ -771,15 +824,13 @@ def _judge_seat(
         family = presets.light_family(architect.provider)
         seat = architect._replace(model={"family": family}) if family else architect
     if view.is_refused(seat):
-        label = "%s (%s): " % (seat.role, seat.source)
-        found = next((text[len(label) :] for text in view.problems if text.startswith(label)), "")
-        return {"refused": found or "the configuration refuses it"}
+        return {"refused": view.reason(seat)}
     why = unavailable_reason(seat._replace(role=JUDGE_ROLE), probe)
     return {"refused": why} if why else _seat_entry(seat, None)
 
 
 def judge_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
-    """The bench's judge: a seat, ``{"refused": why}``, or ``{}`` for a cast written before there was one."""
+    """The bench's judge: a seat, ``{"refused": why}``, or ``{}`` for a cast with no bench."""
     bench = cast.get("bench")
     found = bench.get("judge") if isinstance(bench, dict) else None
     return found if isinstance(found, dict) else {}
@@ -829,9 +880,7 @@ def _approver_seat(
 
     def seated(seat: config_v2.Seat) -> Dict[str, Any]:
         if alone.is_refused(seat):
-            label = "%s (%s): " % (seat.role, seat.source)
-            found = next((text[len(label) :] for text in alone.problems if text.startswith(label)), "")
-            return {"refused": found or "the configuration refuses it"}
+            return {"refused": alone.reason(seat)}
         why = unavailable_reason(seat._replace(role=APPROVER_ROLE), probe)
         return {"refused": why} if why else entry(seat)
 
@@ -878,14 +927,14 @@ def lost_design_reviewers(own: LoadedConfig, loaded: LoadedConfig) -> List[str]:
 
 
 def approver_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
-    """The bench's approver: a seat, ``{"refused": why}``, or ``{}`` for a cast older than it."""
+    """The bench's approver: a seat, ``{"refused": why}``, or ``{}`` for a cast with no bench."""
     bench = cast.get("bench")
     found = bench.get(APPROVER_ROLE) if isinstance(bench, dict) else None
     return found if isinstance(found, dict) else {}
 
 
 def has_bench(cast: Mapping[str, Any]) -> bool:
-    """Whether casting may change ``cast``: a task's, started since T6. Any other finishes as it is."""
+    """Whether casting may change ``cast``: a task's, with a bench. Any other finishes as it is."""
     return kind_of(cast) == pipeline.TASK and isinstance(cast.get("bench"), dict)
 
 
@@ -969,7 +1018,7 @@ def allowlist_text(allow: Sequence[str]) -> str:
 def _fallbacks(
     view: config_v2.SeatView, probe: Probe, role: str, provider: str, allow: Sequence[str]
 ) -> List[Dict[str, Any]]:
-    """A seat's ``fallback[]`` (T4 plan, 2.2): per allowed vendor other than its own, in allow order,
+    """A seat's ``fallback[]``: per allowed vendor other than its own, in allow order,
     the first available seat of the same role on it, else the first of the same mode.
 
     A writing role's candidate also passes ``writing_seat_problems`` with no
@@ -1117,7 +1166,7 @@ def replace(
 ) -> str:
     """Replace ``cast.json`` with ``cast`` and re-pin it in the home; the new sha.
 
-    The one way a cast changes after ``start`` (T6). Under the cast lock:
+    The one way a cast changes after ``start``. Under the cast lock:
     the file must still be ``expected_sha`` (:class:`CastMoved`); a replace
     that was cut short is finished; ``before(new_sha)`` may refuse by
     raising; the new sha is recorded as pending, the file replaced through
@@ -1205,7 +1254,8 @@ def _perspectives(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
 
 
 def kind_of(cast: Mapping[str, Any]) -> str:
-    """The cast's kind; ``task`` for one that names none (written before kinds existed)."""
+    """The cast's kind; ``task`` for the ``{}`` a workflow without one reads as:
+    :func:`load` refuses a cast that names none."""
     kind = cast.get("kind")
     return pipeline.TASK if kind is None else str(kind)
 
@@ -1238,9 +1288,9 @@ def role_of(cast: Mapping[str, Any], stage: str) -> str:
 def shape_problems(cast: Any) -> List[str]:
     """What is wrong with a cast read from disk, before anything runs from it.
 
-    Every stage of its kind must be there but ``pipeline.OPTIONAL_STAGES``. A
-    cast of any kind but ``task`` only reviews: a stage of it whose role runs
-    in another mode refuses it, whatever the stage is called.
+    Every stage of its kind must be there. A cast of any kind but ``task``
+    only reviews: a stage of it whose role runs in another mode refuses it,
+    whatever the stage is called.
     """
     if not isinstance(cast, dict):
         return ["cast.json is not a JSON object"]
@@ -1249,8 +1299,8 @@ def shape_problems(cast: Any) -> List[str]:
     stages = cast.get("stages")
     if not isinstance(stages, dict):
         return ["cast.json has no stages"]
-    kind = kind_of(cast)
-    if kind not in pipeline.KIND_STAGES:
+    kind = cast.get("kind")
+    if not isinstance(kind, str) or kind not in pipeline.KIND_STAGES:
         return ["cast.json has the unknown kind %r" % kind]
     problems: List[str] = []
     if kind != pipeline.TASK:
@@ -1263,8 +1313,6 @@ def shape_problems(cast: Any) -> List[str]:
                     % (kind, stage, named)
                 )
     for stage, role in pipeline.KIND_STAGES[kind].stages.items():
-        if stage in pipeline.OPTIONAL_STAGES and stage not in stages:
-            continue
         entry = stages.get(stage)
         if not isinstance(entry, dict):
             problems.append("cast.json: stage %s is missing" % stage)

@@ -1,5 +1,4 @@
-"""``push_guard.RefState`` and ``harden_cli_git_env`` with real git (N9, N9a,
-N9b, and the hardening half of N9c).
+"""``push_guard.RefState`` and ``harden_cli_git_env`` with real git.
 
 Every change is made with plain git, as an agent in the tree would make it,
 between two captures. Each repository lives in a temporary directory.
@@ -73,7 +72,7 @@ class RepoCase(unittest.TestCase):
 
 
 class TestLayerThreeDetects(RepoCase):
-    """N9: each change is reported, so the caller marks the run failed."""
+    """Each change is reported, so the caller marks the run failed."""
 
     def test_a_commit(self):
         changes = self.changes(self.commit)
@@ -221,7 +220,7 @@ class TestLayerThreeDetects(RepoCase):
         )
         self.assertEqual(state.files[label + "/post-checkout"], push_guard.entry_state(hook))
         self.assertNotIn(os.path.normpath(outside), [call.args[0] for call in walked.call_args_list])
-        # F5: a hook git would run from there, changed or planted, is reported...
+        # A hook git would run from there, changed or planted, is reported...
         changes = self.changes(lambda: self.write("post-checkout", "#!/bin/sh\nexit 1\n", root=outside))
         self.assertEqual(changes, ("%s/post-checkout changed" % label,))
         changes = self.changes(lambda: self.write("pre-push", "#!/bin/sh\n", root=outside))
@@ -245,7 +244,7 @@ class TestLayerThreeDetects(RepoCase):
         self.assertEqual(changes, ("%s/pre-commit changed" % label,))
 
     def test_a_hooks_path_inside_the_repository_is_walked(self):
-        """F9: ``_inside``'s positive branch, for the top and for the git dir."""
+        """``_inside``'s positive branch, for the top and for the git dir."""
         for relative in (".githooks", ".git/my-hooks"):
             with self.subTest(hooks_path=relative):
                 self.run_git("config", "core.hooksPath", relative)
@@ -264,6 +263,33 @@ class TestLayerThreeDetects(RepoCase):
         label = "core.hooksPath " + os.path.normpath(os.path.join(os.path.realpath(self.repo), ".githooks"))
         changes = self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n"))
         self.assertEqual(changes, ("%s/pre-push created" % label,))
+
+    def test_a_hooks_path_set_in_an_included_file(self):
+        config = self.write("shared/git.cfg", "[include]\n\tpath = more.cfg\n")
+        more = self.write("shared/more.cfg", "[core]\n\thooksPath = .githooks\n")
+        self.run_git("config", "include.path", "../shared/git.cfg")
+        label = "core.hooksPath " + os.path.normpath(os.path.join(os.path.realpath(self.repo), ".githooks"))
+        changes = self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n"))
+        self.assertEqual(changes, ("%s/pre-push created" % label,))
+        for path in (config, more):
+            with self.subTest(path=path):
+                relative = os.path.relpath(path, self.repo).replace(os.sep, "/")
+                text = helpers.read_file(path) + "[core]\n\tfsmonitor = planted\n"
+                changes = self.changes(lambda relative=relative, text=text: self.write(relative, text))
+                self.assertEqual(len(changes), 1, changes)
+                self.assertRegex(changes[0], r"^included config .*%s changed$" % os.path.basename(path))
+
+    def test_an_include_whose_condition_does_not_hold_is_not_read(self):
+        self.write("other.cfg", "[core]\n\thooksPath = .githooks\n")
+        self.run_git("config", "includeIf.onbranch:no-such-branch.path", "../other.cfg")
+        self.assertEqual(self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n")), ())
+
+    def test_the_exclude_and_attributes_files(self):
+        for name in ("exclude", "attributes"):
+            with self.subTest(name=name):
+                changes = self.changes(lambda name=name: self.write(".git/info/" + name, "secret.py x\n"))
+                self.assertEqual(len(changes), 1, changes)
+                self.assertRegex(changes[0], "^info/%s (created|changed)$" % name)
 
     def test_agent_config_in_the_worktree(self):
         for relative in push_guard.WORKTREE_AGENT_CONFIG:
@@ -301,9 +327,31 @@ def _can_symlink() -> bool:
 _SYMLINKS = _can_symlink()
 
 
+class TestTheHeadCaptured(RepoCase):
+    """``head`` is what ``rev-parse HEAD`` gives, whether it was read off the ref list or asked for."""
+
+    def head(self, cwd: str = "") -> Tuple[str, str]:
+        state = push_guard.RefState.capture(cwd or self.repo)
+        self.assertEqual(state.error, "")
+        return state.head, state.head_ref
+
+    def test_on_a_branch_detached_and_through_a_symbolic_branch(self):
+        sha = self.run_git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.head(), (sha, "refs/heads/" + self.branch))
+        self.run_git("symbolic-ref", "refs/heads/alias", "refs/heads/" + self.branch)
+        self.run_git("symbolic-ref", "HEAD", "refs/heads/alias")
+        self.assertEqual(self.head()[0], sha)
+        linked = self.worktree()
+        self.assertEqual(self.head(linked), (self.run_git("rev-parse", "HEAD", cwd=linked).strip(), ""))
+
+    def test_an_unborn_branch(self):
+        self.run_git("symbolic-ref", "HEAD", "refs/heads/none-yet")
+        self.assertEqual(self.head(), ("unborn", "refs/heads/none-yet"))
+
+
 @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
 class TestHookLinks(RepoCase):
-    """F8: a hook that is a link is reported when it is retargeted, broken,
+    """A hook that is a link is reported when it is retargeted, broken,
     or is a directory link."""
 
     def targets(self) -> Tuple[str, str]:
@@ -365,7 +413,7 @@ class TestHookLinks(RepoCase):
 
 
 class TestInside(unittest.TestCase):
-    """F9: ``_inside`` on its own."""
+    """``_inside`` on its own."""
 
     def setUp(self) -> None:
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="inside-"))
@@ -404,7 +452,7 @@ class TestInside(unittest.TestCase):
 
 
 class TestNoFalsePositive(RepoCase):
-    """N9a: what an implementer does to files is not a ref change."""
+    """What an implementer does to files is not a ref change."""
 
     def edit_add_status(self, root: str) -> None:
         self.write("README.md", "changed\n", root)
@@ -494,7 +542,7 @@ class TestNoFalsePositive(RepoCase):
 
 
 class TestLinkedGitFiles(RepoCase):
-    """F2: a link to an empty file is not the sandbox's empty file: its content
+    """A link to an empty file is not the sandbox's empty file: its content
     is whatever the target holds later, so it is reported."""
 
     def target(self) -> str:
@@ -561,7 +609,7 @@ class TestLinkedGitFiles(RepoCase):
 
 
 class TestIgnore(RepoCase):
-    """N9b: the caller's own refs can be passed over; the run's branch never."""
+    """The caller's own refs can be passed over; the run's branch never."""
 
     CLI_REF = "refs/heads/dev-orchestra/unit-1"
 
@@ -591,12 +639,12 @@ class TestIgnore(RepoCase):
 
 @unittest.skipUnless(helpers.has_git(), "git is not installed")
 class TestHardenedCliGit(RepoCase):
-    """N9c, the hardening half: the CLI's own ``ws.git`` runs nothing planted.
+    """The hardening half: the CLI's own ``ws.git`` runs nothing planted.
 
     Each case runs the planted thing once unhardened first, and sees its
     marker, so an absent marker is the hardening and not a planted thing that
     never runs. The stop half (no git call after a planted change) belongs to
-    the smoke harness, part C.
+    the smoke harness.
     """
 
     def setUp(self) -> None:
@@ -725,11 +773,11 @@ class TestDiffingArguments(unittest.TestCase):
         cases = [
             # No --no-ext-diff: blame runs no external diff.
             (["blame", "-L", "1,1", "a"], ["blame", "--no-textconv", "-L", "1,1", "a"]),
-            (["diff", "--stat"], ["diff", "--no-ext-diff", "--no-textconv", "--stat"]),
-            (["show", "HEAD:a"], ["show", "--no-ext-diff", "--no-textconv", "HEAD:a"]),
-            (["log", "-1"], ["log", "--no-ext-diff", "--no-textconv", "-1"]),
-            (["-C", "x", "diff"], ["-C", "x", "diff", "--no-ext-diff", "--no-textconv"]),
-            (["-c", "a=b", "--no-pager", "log"], ["-c", "a=b", "--no-pager", "log", *ws.NO_DIFF_DRIVERS]),
+            (["diff", "--stat"], ["diff", *ws._DIFFING["diff"], "--stat"]),
+            (["show", "HEAD:a"], ["show", *ws._DIFFING["show"], "HEAD:a"]),
+            (["log", "-1"], ["log", *ws._DIFFING["log"], "-1"]),
+            (["-C", "x", "diff"], ["-C", "x", "diff", *ws._DIFFING["diff"]]),
+            (["-c", "a=b", "--no-pager", "log"], ["-c", "a=b", "--no-pager", "log", *ws._DIFFING["log"]]),
             (["status", "diff"], ["status", "diff"]),
             (["diff-tree", "HEAD"], ["diff-tree", "HEAD"]),
             ([], []),

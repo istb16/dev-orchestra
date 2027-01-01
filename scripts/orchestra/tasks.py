@@ -1,4 +1,4 @@
-"""The workflows of a container, grouped by the task they are linked to (T3 plan, section 6).
+"""The workflows of a container, grouped by the task they are linked to.
 
 One place enumerates them, so ``start`` (is this workflow initial or post-
 acceptance?), ``report metrics`` and ``doctor`` agree on what a task's
@@ -32,8 +32,8 @@ class Member(NamedTuple):
 def members(root: str, container: str) -> List[Member]:
     """Every 2.0 workflow in ``container``, with its task.
 
-    Only directories with 2.0's marker: 1.x puts its workflows at the same
-    path, and they are no task's.
+    Only directories with the workflow marker: old ones, made by 1.x, may
+    still be at the same path, and they are no task's.
     """
     found: List[Member] = []
     for name in workflow_mod.names(container):

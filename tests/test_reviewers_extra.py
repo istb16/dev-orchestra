@@ -13,7 +13,7 @@ import unittest
 from helpers import IsolatedCase
 
 from orchestra import config as config_mod
-from orchestra import config_layers, config_validation, presets
+from orchestra import config_cmd, config_validation, presets
 from orchestra import config_policy as policy_mod
 
 FITTED = ["claude-general", "claude-general-2", "claude-security", "claude-test"]
@@ -42,10 +42,20 @@ class ExtrasCase(IsolatedCase):
         return os.path.join(self.project, ".dev-orchestra.yaml")
 
     def write_global(self, data):
-        config_mod.write_config_file(config_mod.global_config_path(), dict({"version": 1}, **data), "global")
+        config_mod.write_config_file(config_mod.global_config_path(), dict({"version": 2}, **data), "global")
 
     def write_project(self, data):
-        config_mod.write_config_file(self.project_file(), dict({"version": 1}, **data), "project")
+        config_mod.write_config_file(self.project_file(), dict({"version": 2}, **data), "project")
+
+    def problems(self):
+        loaded = config_mod.load(self.project, validate_result=False)
+        return config_mod.validate(
+            loaded.data,
+            project_layer=loaded.project_layer,
+            global_layer=loaded.global_layer,
+            origins=loaded.reviewer_origins,
+            design_origins=loaded.design_reviewer_origins,
+        )
 
     def global_layer(self):
         return config_mod.read_config_file(config_mod.global_config_path())
@@ -110,10 +120,10 @@ class TestCollisions(ExtrasCase):
         self.assertEqual(self.ids(loaded.reviewers()), [*FITTED, "mock-general"])
         self.assertIn(
             "reviewers_extra[0] in the global file: id claude-general is taken by the fitted panel; it runs "
-            "as mock-general (reviewer set mock-general --id <name> keeps a name)",
+            "as mock-general (change its id there to name it yourself)",
             loaded.preset_notes,
         )
-        # What `--only claude-general` selects: the fitted seat, and only it.
+        # The id names the fitted seat, and only it.
         named = [reviewer for reviewer in loaded.reviewers() if reviewer["id"] == "claude-general"]
         self.assertEqual([reviewer["provider"] for reviewer in named], ["claude"])
 
@@ -123,7 +133,7 @@ class TestCollisions(ExtrasCase):
         self.assertEqual(self.ids(), [*FITTED, "dup", "mock-security"])
         self.assertIn(
             "reviewers_extra[0] in the project file: id dup is taken by reviewers_extra[0] in the global "
-            "file; it runs as mock-security (reviewer set mock-security --id <name> keeps a name)",
+            "file; it runs as mock-security (change its id there to name it yourself)",
             self.loaded().preset_notes,
         )
 
@@ -173,16 +183,6 @@ class TestValidation(ExtrasCase):
         ("project extras", {"reviewers_extra": [mock("p1")]}),
         ("a project list", {"reviewers": [mock("own")]}),
     )
-
-    def problems(self):
-        loaded = config_mod.load(self.project, validate_result=False)
-        return config_mod.validate(
-            loaded.data,
-            project_layer=loaded.project_layer,
-            global_layer=loaded.global_layer,
-            origins=loaded.reviewer_origins,
-            design_origins=loaded.design_reviewer_origins,
-        )
 
     def test_an_invalid_global_extra_is_reported_once(self):
         for name, extras, expected in self.INVALID:
@@ -237,21 +237,22 @@ class TestEntryIdentity(unittest.TestCase):
         self.assertEqual(seen, {"a", "b"})
 
 
-class TestValidateDraft(ExtrasCase):
-    """``config_layers.validate_draft``: a layer validated beside the other file as it is on disk."""
+class TestProblemsAs(ExtrasCase):
+    """``config_cmd._problems_as``: a layer validated beside the other file as it is on disk."""
 
     def test_a_project_layer_is_joined_to_the_global_panel(self):
-        layer = {"version": 1, "reviewers_extra": [mock("p2")]}
         self.write_global({"reviewers": [mock("base")]})
-        draft = config_layers.validate_draft("project", layer)
-        self.assertEqual(draft.problems, [])
-        self.assertEqual(self.ids(draft.data["reviewers"]), ["base", "p2"])
+        joined = config_cmd._problems_as("project", {"version": 2, "reviewers_extra": [mock("base")]})
+        self.assertEqual(joined, [])
+        self.assertIn(
+            "duplicate reviewer id 'base'",
+            "".join(config_cmd._problems_as("project", {"reviewers": [mock("base")] * 2})),
+        )
 
     def test_each_file_is_named_as_itself(self):
         self.write_global({"reviewers_extra": ["oops"]})
-        draft = config_layers.validate_draft("project", {"version": 1, "reviewers_extra": [7]})
         self.assertEqual(
-            draft.problems,
+            config_cmd._problems_as("project", {"version": 2, "reviewers_extra": [7]}),
             [
                 "reviewers_extra[0] in the global file: must be a mapping",
                 "reviewers_extra[0] in the project file: must be a mapping",
@@ -259,8 +260,8 @@ class TestValidateDraft(ExtrasCase):
         )
 
     def test_an_invalid_global_layer(self):
-        draft = config_layers.validate_draft("global", {"version": 1, "reviewers_extra": ["oops"]})
-        self.assertEqual(draft.problems, ["reviewers_extra[0] in the global file: must be a mapping"])
+        problems = config_cmd._problems_as("global", {"version": 2, "reviewers_extra": ["oops"]})
+        self.assertEqual(problems, ["reviewers_extra[0] in the global file: must be a mapping"])
 
 
 class TestProjectRefusals(ExtrasCase):
@@ -278,7 +279,6 @@ class TestProjectRefusals(ExtrasCase):
         self.assertEqual(list(refusals), [position])
         self.assertIn("reviewers on agy are taken only from the global config", refusals[position])
         self.assertEqual(list(policy_mod.reviewer_raw_arg_refusals(loaded)), ["gem"])
-        self.assertEqual(list(policy_mod.reviewer_provider_refusals(loaded)), ["gem"])
 
     def test_a_project_extra_with_raw_arguments_is_refused(self):
         self.write_project({"reviewers_extra": [mock("p1", options={"args": ["--add-dir", "x"]})]})
@@ -286,12 +286,10 @@ class TestProjectRefusals(ExtrasCase):
         self.assertEqual(list(refusals), ["p1"])
         self.assertIn("options.args is set in the project config", refusals["p1"])
 
-    def test_a_global_extra_on_agy_is_warned_and_runs(self):
+    def test_a_global_extra_on_agy_is_not_refused(self):
         self.write_global({"reviewers_extra": [agy("gem")]})
         loaded = self.loaded()
         self.assertEqual(policy_mod.reviewer_raw_arg_refusals(loaded), {})
-        self.assertEqual(policy_mod.reviewer_provider_refusals(loaded), {})
-        self.assertEqual(list(policy_mod.reviewer_enforcement_warnings(loaded.data)), ["gem"])
 
 
 if __name__ == "__main__":

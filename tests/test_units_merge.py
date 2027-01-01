@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import unittest
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple, Union
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, make_dir_link, remove_link
+from helpers import IsolatedCase, has_git
 from test_units import plan
 
 from orchestra import approval as approval_mod
@@ -130,19 +131,11 @@ class MergeCase(IsolatedCase):
     def conflicts(self, results: List[units_merge.FileMerge]) -> List[units_merge.FileMerge]:
         return [result for result in results if result.action == units_merge.CONFLICT]
 
-    def link(self, link: str, target: str) -> None:
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        # tearDown, which runs first, may already have removed it with the tree.
-        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
-
     def vendor_made_a_link(self) -> str:
         """Move ``vendor`` out of the repository and link it back; where it went."""
         outside = os.path.join(self.tmp, "outside")
         os.rename(os.path.join(self.project, "vendor"), outside)
-        self.link(os.path.join(self.project, "vendor"), outside)
+        self.dir_link(os.path.join(self.project, "vendor"), outside)
         return outside
 
     def raced_on(self, name: str, before: Optional[Callable[[], Any]] = None) -> Any:
@@ -314,6 +307,19 @@ class TestMerge(MergeCase):
         self.assertEqual(self.read("a.py"), merged.replace("\n", "\r\n").encode())
         self.assertEqual(self.read("b.py"), b"b1\r\none\r\n")
 
+    def test_units_merge_deletes_a_file_committed_with_crlf(self):
+        self.write_bytes("crlf.txt", b"l1\r\nl2\r\n")
+        self.commit_all("crlf")
+        self.git("config", "core.autocrlf", "true")
+        self.unit("one", {"crlf.txt": None})
+        (result,) = self.merge("one")
+        self.assertEqual(result.action, units_merge.DELETE)
+        self.assertIsNone(self.read("crlf.txt"))
+        # Changed by the user, it is kept: the delete conflicts.
+        self.write_bytes("crlf.txt", b"l1\r\nmine\r\n")
+        (result,) = self.merge("one")
+        self.assertEqual(result.action, units_merge.CONFLICT)
+
     def test_units_merge_atomic_on_error(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1"), "b.py": "b1\nmore\n"})
         original = units_merge._blob
@@ -419,7 +425,7 @@ class TestFileKinds(MergeCase):
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
         os.makedirs(os.path.join(self.workspace.units_dir, "two"))
-        self.link(os.path.join(self.workspace.units_dir, "two", "theirs"), outside)
+        self.dir_link(os.path.join(self.workspace.units_dir, "two", "theirs"), outside)
         with self.assertRaisesRegex(OSError, "leads out of the workspace"):
             self.merge("two")
         self.assertEqual(os.listdir(outside), [])
@@ -539,6 +545,17 @@ class TestFileKinds(MergeCase):
         self.assertTrue(os.stat(script).st_mode & 0o100)
 
 
+class TestNames(MergeCase):
+    def test_a_name_that_names_no_file_here_stops_the_merge(self):
+        raw = b":100644 100644 " + b"a" * 40 + b" " + b"b" * 40 + b" M\0caf\xe9.py\0"
+        with (
+            mock.patch.object(ws, "git_bytes", return_value=(0, raw, "")),
+            mock.patch.object(ws, "misnamed", return_value=True),
+            self.assertRaisesRegex(units_merge.MergeError, "not UTF-8"),
+        ):
+            units_merge.raw_changes(self.project, "a" * 40, "b" * 40, ())
+
+
 class TestDirectories(MergeCase):
     """Directories ``apply`` makes or empties: none is left behind that git would not keep."""
 
@@ -571,6 +588,88 @@ class TestDirectories(MergeCase):
         self.assertIsNone(self.read("pkg/gone.py"))
         self.assertEqual(self.read("pkg/keep.py"), b"k\n")
         self.assertTrue(os.path.isfile(os.path.join(self.project, "a.py")))
+
+
+class TestFileAndDirectorySwap(MergeCase):
+    """A unit that puts a file where a directory was, or a directory where a file was."""
+
+    FILE: ClassVar[Dict[str, str]] = {"p": "a file\n"}
+    DIRECTORY: ClassVar[Dict[str, str]] = {"p/one.py": "1\n", "p/sub/two.py": "2\n"}
+
+    def place(self, files: Dict[str, str]) -> None:
+        """``files`` and nothing else at ``p``."""
+        full = os.path.join(self.project, "p")
+        if os.path.isdir(full):
+            shutil.rmtree(full)
+        elif os.path.lexists(full):
+            os.unlink(full)
+        for path, text in files.items():
+            self.write(path, text)
+
+    def placed(self) -> Dict[str, str]:
+        found = [p for p in (*self.FILE, *self.DIRECTORY) if os.path.isfile(os.path.join(self.project, p))]
+        return {path: (self.read(path) or b"").decode() for path in found}
+
+    def swap(self, before: Dict[str, str], after: Dict[str, str], **more: str) -> None:
+        """Record unit ``one`` as having changed ``before`` into ``after``, and leave ``before``."""
+        excludes = worktrees_mod.excludes(self.workspace)
+        trees = []
+        for files in (before, dict(after, **more)):
+            self.place(files)
+            trees.append(ws.write_tree(self.project, excludes))
+        self.place(before)
+        for path in more:
+            os.unlink(os.path.join(self.project, path))
+        base, result = trees
+        units_mod.update(
+            self.workspace,
+            "one",
+            {"status": units_mod.SUCCEEDED, "base_tree": base, "result_tree": result, "links": []},
+        )
+
+    def both_ways(self) -> Iterator[Tuple[Dict[str, str], Dict[str, str]]]:
+        for before, after in ((self.DIRECTORY, self.FILE), (self.FILE, self.DIRECTORY)):
+            with self.subTest(before=list(before)):
+                yield before, after
+
+    def test_units_merge_swaps_a_file_and_a_directory(self):
+        for before, after in self.both_ways():
+            self.swap(before, after)
+            self.assertEqual(self.conflicts(self.merge("one")), [])
+            self.assertEqual(self.placed(), after)
+
+    def test_units_merge_swap_failing_part_way_is_put_back(self):
+        for before, after in self.both_ways():
+            self.swap(before, after, zz="z\n")
+            with self.raced_on("zz"), self.assertRaises(units_merge.atomic_file.Raced):
+                self.merge("one")
+            self.assertEqual(self.placed(), before)
+
+    def test_units_merge_directory_with_anything_else_in_it_conflicts(self):
+        changed = dict(self.DIRECTORY, **{"p/one.py": "mine\n"})
+        for files, empty in (
+            (dict(self.DIRECTORY, **{"p/mine.txt": "m\n"}), ""),
+            (changed, ""),
+            (self.DIRECTORY, "p/e"),
+        ):
+            with self.subTest(files=list(files), empty=empty):
+                self.swap(self.DIRECTORY, self.FILE)
+                self.place(files)
+                if empty:
+                    os.mkdir(os.path.join(self.project, empty))
+                found = {r.path: r.reason for r in self.conflicts(self.merge("one"))}
+                self.assertEqual(found.get("p"), "not a regular file in the working tree")
+                self.assertTrue(os.path.isdir(os.path.join(self.project, "p")))
+
+    def test_units_merge_file_changed_where_the_unit_has_a_directory_conflicts(self):
+        self.swap(self.FILE, self.DIRECTORY)
+        self.write("p", "mine\n")
+        self.assertEqual({r.path for r in self.conflicts(self.merge("one"))}, {"p", *self.DIRECTORY})
+        self.assertEqual(self.read("p"), b"mine\n")
+
+    def test_a_path_below_a_file_holds_nothing(self):
+        with mock.patch("builtins.open", side_effect=NotADirectoryError("a.py")):
+            self.assertIsNone(units_merge.atomic_file.current_bytes("a.py/x"))
 
 
 class TestRoundContext(MergeCase):

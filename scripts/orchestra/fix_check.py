@@ -1,4 +1,4 @@
-"""The fix check: one reading seat looks at what a ``fix`` applied, before anyone relies on it (T5 plan, 1.6).
+"""The fix check: one reading seat looks at what a ``fix`` applied, before anyone relies on it.
 
 ``fix`` runs it on every fix it applied, whatever is left of the review
 rounds: it starts no round and spends no fixer attempt, only
@@ -98,13 +98,10 @@ PARTIAL_APPLY = fix_states.PARTIAL_APPLY
 #: The event status of a check that was not made, by its record's ``status``: never ``ok``.
 NOT_MADE: Mapping[str, str] = {CONFLICTS: "pending", PARTIAL_APPLY: "skipped"}
 
-#: ``reason`` of a ``failed`` check that had no seat to run on.
-NO_SEAT = "no seat"
 #: ``reason`` of a ``failed`` check whose trees git could not record or compare.
 NO_DIFF = "no diff"
 
-#: ``seat.source``: the cast's own checker, or the review correctness seat -- borrowed by the cast,
-#: or used for an older cast without the stage.
+#: ``seat.source``: the cast's own checker, or the review correctness seat the cast borrowed.
 FROM_CAST = "fix_check"
 FROM_REVIEW = "review-correctness"
 
@@ -235,27 +232,17 @@ class Record(NamedTuple):
 # --------------------------------------------------------------------------- the seat
 
 
-def seat_of(cast: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
-    """The checker's seat and its ``source``.
-
-    The cast marks a seat it borrowed (``borrowed_from``). A cast written
-    before the stage existed has none: its review correctness seat checks the
-    fixes.
-    """
-    found = cast_mod.seats(cast, STAGE)
-    if found:
-        return found[0], FROM_REVIEW if found[0].get("borrowed_from") else FROM_CAST
-    for seat in cast_mod.seats(cast, "review"):
-        if seat.get("name") == "correctness":
-            return seat, FROM_REVIEW
-    return None, ""
+def seat_of(cast: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    """The checker's seat and its ``source``: the cast marks a seat it borrowed (``borrowed_from``)."""
+    seat = cast_mod.seats(cast, STAGE)[0]
+    return seat, FROM_REVIEW if seat.get("borrowed_from") else FROM_CAST
 
 
 def chain_seconds(loaded: LoadedConfig, cast: Dict[str, Any]) -> float:
     """The longest a check may take: every run its seat and its allowed fallbacks may make."""
     seat, _ = seat_of(cast)
     one = pipeline.run_seconds(loaded, COMMAND)
-    if seat is None or one is None:
+    if one is None:
         return 0.0
     allow = cast_mod.fallback_allow(loaded, cast_mod.kind_of(cast))
     seats = 1 + len(fallback_mod.candidates(seat, allow))
@@ -270,9 +257,9 @@ def _events(workspace: ws.Workspace) -> List[Dict[str, Any]]:
     return [event for event in found if isinstance(event, dict)] if isinstance(found, list) else []
 
 
-def _last(events: Sequence[Dict[str, Any]], stage: str) -> int:
-    """The index of the last event of ``stage``, or -1."""
-    return max((index for index, event in enumerate(events) if event.get("stage") == stage), default=-1)
+def _last(events: Sequence[Dict[str, Any]]) -> int:
+    """The index of the last check's event, or -1."""
+    return max((index for index, event in enumerate(events) if event.get("stage") == STAGE), default=-1)
 
 
 def pending(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
@@ -332,12 +319,12 @@ def tree_matches(workspace: ws.Workspace) -> Optional[bool]:
     (``review_tests.same_tree``).
     """
     events = _events(workspace)
-    index = _last(events, STAGE)
+    index = _last(events)
     checked = str(events[index].get("checked_tree") or "") if index >= 0 else ""
     if not checked:
         return None
     for event in events[index + 1 :]:
-        if event.get("stage") in review_tests.TEST_STAGES:
+        if event.get("stage") in pipeline.TEST_STAGES:
             tested = str(event.get("tree") or "")
             return review_tests.same_tree(workspace, checked, tested) if tested else None
     return None
@@ -346,7 +333,7 @@ def tree_matches(workspace: ws.Workspace) -> Optional[bool]:
 def view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     """``status --json``'s ``fix_check``: the last check, or None before any."""
     events = _events(workspace)
-    index = _last(events, STAGE)
+    index = _last(events)
     if index < 0:
         return None
     event = events[index]
@@ -653,7 +640,7 @@ def _blank(ctx: Context, inputs: Inputs, status: str) -> Dict[str, Any]:
         "prompt_sha256": None,
         "seat": None,
         "attempts": [],
-        "budget": _budget(_book(ctx)),
+        "budget": _budget(ledger_mod.book_of(ctx.workspace, ctx.loaded)),
         "inputs": {
             "findings": [str(f.get("id")) for f in inputs.findings],
             "applied": list(inputs.applied),
@@ -669,10 +656,6 @@ def _blank(ctx: Context, inputs: Inputs, status: str) -> Dict[str, Any]:
         "stop": None,
         "report": None,
     }
-
-
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
 
 
 def _sha256(text: str) -> str:
@@ -823,8 +806,6 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
     checked = commit.tree if commit is not None else ws.write_tree(root, worktrees.excludes(workspace))
     data["checked_tree"] = checked or None
     seat, source = seat_of(cast)
-    if seat is None:
-        return _failed(ctx, data, NO_SEAT, commit)
     data["seat"] = {"provider": seat.get("provider"), "model": seat.get("model"), "source": source}
     applied = _applied(ctx, inputs.base_tree, checked, inputs.applied)
     if applied is None:
@@ -834,7 +815,7 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
         diff_sha256=_sha256(applied.diff),
         protected_diffstat_only=[*(path for path, _ in applied.withheld), *left_out.diffstat_only],
     )
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     try:
         book.consume(STAGE)
     except ledger_mod.BudgetExhausted as exc:

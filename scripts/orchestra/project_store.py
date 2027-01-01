@@ -1,4 +1,4 @@
-"""Where a Project is kept, and what its records say (T7).
+"""Where a Project is kept, and what its records say.
 
 A Project is one folder, ``<projects>/<id>/``, shared by every worktree of the
 repository: ``<projects>`` is ``projects/`` in the *main checkout's* workspace
@@ -26,11 +26,11 @@ its word where it matters:
 A task's state is derived from these each time (:func:`derive_state`) and
 never stored.
 
-A folder is a Project only when its ``project.json`` has :data:`SCHEMA`: 1.x
-keeps its own Projects at the same path, and those are never read or changed.
-Nor is anything reached through a link at ``projects/`` or below it, which
-could lead into another repository's Projects; the workspace container itself
-may be one.
+A folder is a Project only when its ``project.json`` has :data:`SCHEMA`: a
+repository may still hold the folders 1.x kept at the same path, and those are
+never read or changed. Nor is anything reached through a link at ``projects/``
+or below it, which could lead into another repository's Projects; the workspace
+container itself may be one.
 
 Every change is made under the Project's lock (:func:`locked`), under git's
 common directory so that every worktree shares it, and writes
@@ -47,7 +47,16 @@ import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
 from . import acceptance as acceptance_mod
-from . import approval, atomic_file, home_state, pipeline, project_file, protected
+from . import (
+    approval,
+    atomic_file,
+    config_convert,
+    git_pointers,
+    home_state,
+    pipeline,
+    project_file,
+    protected,
+)
 from . import config as config_mod
 from . import records as records_mod
 from . import workflow as workflow_mod
@@ -163,17 +172,20 @@ def locate(root: str) -> Place:
         common = home_state.common_dir(root)
     except home_state.HomeStateError as exc:
         raise ProjectError(str(exc)) from None
-    if os.path.basename(common) != ".git":
+    main = git_pointers.main_of(common)
+    if main is None:
         raise ProjectError(
             "a Project is kept in the main checkout, and the git directory here (%s) is in none" % common
         )
-    main = os.path.dirname(common)
     try:
         loaded = config_mod.load(main, validate_result=False)
         loaded._root = main  # known already, so `root` asks git nothing
         container = loaded.workspace_dir(main)
     except config_mod.ConfigError as exc:
-        raise ProjectError("the main checkout's configuration: %s" % exc) from None
+        hint = ""
+        if config_convert.pending_project(main):
+            hint = "\nIt is a 1.x file: any command run in %s converts it, such as `config show`" % main
+        raise ProjectError("the main checkout's configuration: %s%s" % (exc, hint)) from None
     return Place(main, os.path.join(os.path.abspath(container), PROJECTS), common, loaded)
 
 
@@ -256,7 +268,7 @@ def live_run(place: Place, store: home_state.Store) -> str:
 
     A guarded run watches its checkout and its workspace container
     (``stage_runner.protected_baseline``), and its live marker names both. A
-    marker that lacks either, as an older version wrote it, may be such a run.
+    marker that lacks either, as one that cannot be read does, may be such a run.
     """
     main, ours = os.path.realpath(place.root), os.path.realpath(place.container)
     for marker in home_state.live_markers(store):
@@ -713,6 +725,55 @@ def run_workspace(place: Place, run: Dict[str, Any]) -> Optional[ws.Workspace]:
     return found
 
 
+def run_workspaces(place: Place) -> List[ws.Workspace]:
+    """The workspace of every run the Projects of ``place`` have on record, while its worktree is there."""
+    found: Dict[str, ws.Workspace] = {}
+    for name in names(place):
+        record = _read_record(place, name) or {"tasks": {}}
+        for task in record["tasks"]:
+            for run in items(record, task, "runs"):
+                workspace = run_workspace(place, run)
+                if workspace is not None:
+                    found.setdefault(os.path.normcase(os.path.realpath(workspace.dir)), workspace)
+    return list(found.values())
+
+
+def unreadable(place: Place) -> List[str]:
+    """The ``project.json`` files here that cannot be read, whose runs nobody can list."""
+    try:
+        found = sorted(os.listdir(place.directory))
+    except OSError:
+        return []
+    paths = [place.record_path(name) for name in found if not project_file.id_problem(name, "project")]
+    return [p for p in paths if os.path.lexists(p) and not isinstance(ws.read_json(p, None), dict)]
+
+
+def note_commits(place: Place, run: Dict[str, Any]) -> None:
+    """Keep in ``run``, which ended, whether it committed anything: ``committed``, absent when unknown.
+
+    False only while its worktree is there to say so. A branch ref alone can
+    say True and not False: the commits may be on another one. True stays, and
+    a False from before does while the worktree, or else the branch, is as it was.
+    """
+    started, branch = run.get("base_sha"), run.get("branch")
+    if not ws.is_tree_id(started) or run.get("committed") is True:
+        return
+    workspace = run_workspace(place, run)
+    asked = [(workspace.root, "HEAD")] if workspace is not None else []
+    if isinstance(branch, str) and branch:
+        asked.append((place.root, "refs/heads/%s" % branch))
+    heads = []
+    for root, ref in asked:
+        code, out, _ = ws.git(["rev-parse", "--verify", "--quiet", "%s^{commit}" % ref], root)
+        heads.append(out.strip() if code == 0 else None)
+    if any(head is not None and head != started for head in heads):
+        run["committed"] = True
+    elif workspace is not None and heads[0] == started:
+        run["committed"] = False
+    elif workspace is not None or started not in heads:
+        run.pop("committed", None)  # nothing left bears out a False from before
+
+
 def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Optional[Tuple[str, str]]:
     """The Project and the task ``workspace``'s workflow is the own one of; None for any other workflow.
 
@@ -755,7 +816,7 @@ def costs_of(state: Any) -> Dict[str, Any]:
     events = state.get("events")
     kept = []
     for event in events if isinstance(events, list) else []:
-        if not isinstance(event, dict) or event.get("stage") not in pipeline.CAST_EVENTS.values():
+        if not isinstance(event, dict) or event.get("stage") not in pipeline.RUN_EVENTS:
             continue
         found = {**{name: event.get(name) for name in _EVENT_FIELDS}, "usage": _priced(event)["usage"]}
         reviewers = event.get("reviewers")

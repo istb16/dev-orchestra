@@ -1,17 +1,8 @@
 """The user's acceptance of a workflow's result, recorded by git tree.
 
-Ported from 1.6.0 with ``acceptance`` (T2 PR 2): the module's own classes --
-the tree it takes, the note, how the accepted tree compares with the
-reviewed and the tested ones, and that a malformed or forged value is never
-an acceptance. Then 1.x's ``workflow accept`` classes, retargeted to 2.0's
-``accept`` (``CommandCase``); ``workflow check-accepted``, which 2.0 has
-not, stays out.
-
-Two of the classes changed with the module: the entry carries the 6.0
-fields of a human gate (``TestHistory``, ``TestTheGateFields``), and
-``approval.record`` takes the human's note (``TestSurvival``). A snapshot is
-taken through ``review_snapshot`` itself rather than 1.x's ``review
-snapshot`` command, with the same defaults.
+The module first: the tree it takes, the note, how the accepted tree compares
+with the reviewed and the tested ones, and that a malformed or forged value is
+never an acceptance. Then the ``accept`` command (``CommandCase``).
 """
 
 from __future__ import annotations
@@ -68,11 +59,11 @@ class AcceptanceCase(IsolatedCase):
         tree = self.tree()
         unknown = acceptance.relation(self.workspace, tree, "")
         return acceptance.record(
-            self.workspace, tree, acceptance.head_commit(self.root), note, unknown, unknown, **fields
+            self.workspace, tree, ws.head_commit(self.root), note, unknown, unknown, **fields
         )
 
     def snapshot(self, *extra):
-        """A review snapshot as 1.x's ``review snapshot [--full]`` took it by default."""
+        """A review snapshot, incremental unless ``--full`` is given here."""
         review_snapshot.create_snapshot(self.workspace, incremental="--full" not in extra)
         return self.workspace.read_snapshot_meta()
 
@@ -171,8 +162,7 @@ class TestReviewedRelation(AcceptanceCase):
         self.assertEqual(info, {"state": "unknown", "tree": None, "files": None, "orchestrator_files": None})
         text = acceptance.relation_text(info, acceptance.REVIEWED_SUBJECT, acceptance.REVIEWED_UNKNOWN)
         self.assertEqual(text, acceptance.REVIEWED_UNKNOWN)
-        self.assertIn("--full", text)
-        self.assertIn("review.incremental_rounds", text)
+        self.assertNotIn("incremental_rounds", text)
 
     def test_a_tree_that_is_not_a_hex_id_is_unknown_and_not_passed_to_git(self):
         meta = self.snapshot()
@@ -185,7 +175,7 @@ class TestReviewedRelation(AcceptanceCase):
 
     def test_only_the_project_config_changed_is_orchestrator_only(self):
         self.snapshot()
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         info = self.reviewed()
         self.assertEqual(info["state"], "orchestrator-only")
         self.assertEqual(info["files"], [])
@@ -195,7 +185,7 @@ class TestReviewedRelation(AcceptanceCase):
 
     def test_a_config_file_and_a_real_file_is_changed_with_them_apart(self):
         self.snapshot()
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         self.write("app.py", "def add(a, b):\n    return a * b\n")
         info = self.reviewed()
         self.assertEqual(info["state"], "changed")
@@ -240,7 +230,7 @@ class TestTestedRelation(AcceptanceCase):
 
     def test_only_a_config_file_is_orchestrator_only(self):
         self.record_test(self.tree())
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         info = self.relation_to_tested(self.tree())
         self.assertEqual(info["state"], "orchestrator-only")
         self.assertEqual((info["files"], info["orchestrator_files"]), ([], [CONFIG]))
@@ -312,7 +302,7 @@ class TestHistory(AcceptanceCase):
 
 
 class TestTheGateFields(AcceptanceCase):
-    """The 6.0 fields a human gate's record carries (T2 plan, 4c), as ``approval.record`` writes them."""
+    """The 6.0 fields a human gate's record carries, as ``approval.record`` writes them."""
 
     def test_the_record_is_attributed_to_the_human_with_its_session_and_basis(self):
         entry, _ = self.accept("Accepted after the second review.", session="session-1")
@@ -361,32 +351,7 @@ class TestSurvival(AcceptanceCase):
         self.assertIn(approval.STAGE, state)
 
 
-class TestCurrent(AcceptanceCase):
-    def test_matching_and_changed(self):
-        self.accept()
-        info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIs(info["matches_working_tree"], True)
-        self.assertEqual(info["changed_since"], [])
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], ["app.py"])
-
-    def test_git_failing_is_none(self):
-        self.accept()
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        with mock.patch.object(acceptance, "diff_paths", return_value=None):
-            info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIsNone(info["matches_working_tree"])
-        self.assertIsNone(info["changed_since"])
-        with mock.patch.object(acceptance, "working_tree", return_value=""):
-            info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIsNone(info["matches_working_tree"])
-
+class TestCheck(AcceptanceCase):
     def track_the_workspace(self):
         self.workspace.record_event("implementer", "ok")
         self.git("add", "-f", self.workspace.relative(self.workspace.dir))
@@ -396,9 +361,6 @@ class TestCurrent(AcceptanceCase):
         self.track_the_workspace()
         entry, _ = self.accept()
         self.assertNotEqual(self.tree(), entry["tree"])  # record() rewrote the tracked state.json
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], True)
-        self.assertEqual(info["changed_since"], [])
         # Committing the record makes the commit's tree differ too: still a match.
         self.commit_all("accepted")
         head = acceptance.resolve_tree(self.root, "HEAD")
@@ -409,9 +371,6 @@ class TestCurrent(AcceptanceCase):
         self.track_the_workspace()
         entry, _ = self.accept()
         self.write("app.py", "def add(a, b):\n    return a - b\n")
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], ["app.py"])
         self.commit_all("changed")
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(
@@ -421,10 +380,7 @@ class TestCurrent(AcceptanceCase):
     def test_a_project_config_change_is_not_a_match(self):
         self.track_the_workspace()
         entry, _ = self.accept()
-        self.write(CONFIG, "version: 1\n")
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], [CONFIG])
+        self.write(CONFIG, "version: 2\n")
         self.commit_all("config")
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(acceptance.check(self.workspace, entry, head), {"matches": False, "files": [CONFIG]})
@@ -442,10 +398,6 @@ class TestCurrent(AcceptanceCase):
             self.write(name, "{}\n")
             self.git("add", "-f", name)
         self.git("commit", "-qm", "shared workspace files")
-        # Once tracked they are in the working tree too, and status counts them.
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], sorted(shared))
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(
             acceptance.check(self.workspace, entry, head), {"matches": False, "files": sorted(shared)}
@@ -463,23 +415,13 @@ class TestCurrent(AcceptanceCase):
         inside = dir_name + "/state.json"
         self.assertEqual(acceptance.outside_workspace(self.workspace, [inside, "app.py"]), ["app.py"])
 
-    def test_no_acceptance_writes_no_tree(self):
-        with mock.patch.object(acceptance, "working_tree") as written:
-            self.assertIsNone(acceptance.current(self.workspace))
-        written.assert_not_called()
-
 
 class TestMalformedKey(AcceptanceCase):
     def assert_no_acceptance(self, value):
         state = self.state()
         state[acceptance.STAGE] = value
         self.workspace.write_state(state)
-        state = self.state()
-        self.assertIsNone(acceptance.entry_of(state))
-        with mock.patch.object(acceptance, "working_tree") as written:
-            self.assertIsNone(acceptance.current(self.workspace, state))
-            self.assertIsNone(acceptance.current(self.workspace))
-        written.assert_not_called()
+        self.assertIsNone(acceptance.entry_of(self.state()))
 
     def test_a_string_is_no_acceptance(self):
         self.assert_no_acceptance("x")
@@ -492,7 +434,6 @@ class TestMalformedKey(AcceptanceCase):
     def test_a_forged_event_is_no_acceptance(self):
         self.workspace.record_event(acceptance.STAGE, "accepted", {"tree": self.tree()})
         self.assertIsNone(acceptance.entry_of(self.state()))
-        self.assertIsNone(acceptance.current(self.workspace))
 
 
 class TestResolveTree(AcceptanceCase):
@@ -553,7 +494,7 @@ class TestDiffPaths(AcceptanceCase):
             other = acceptance.working_tree(self.root)
             self.assertTrue(other)
             self.assertTrue(acceptance.resolve_tree(self.root, "HEAD"))
-            self.assertTrue(acceptance.head_commit(self.root))
+            self.assertTrue(ws.head_commit(self.root))
             self.assertEqual(acceptance.diff_paths(self.root, accepted, other), ["app.py"])
         calls = git.call_args_list + git_bytes.call_args_list
         self.assertTrue(git_bytes.call_args_list)
@@ -647,40 +588,12 @@ class TestDirtySubmodule(AcceptanceCase):
         self.write("vendor/lib.py", "x = 2\n")
         self.assertEqual(acceptance.dirty_submodules(self.root), ["vendor"])
 
-    def test_current_does_not_say_the_tree_matches_over_submodule_edits(self):
-        self.make_submodule()
-        self.accept()
-        before = acceptance.current(self.workspace)
-        assert before is not None
-        self.assertIs(before["matches_working_tree"], True)
-        self.assertEqual(before["dirty_submodules"], [])
-        self.write("vendor/lib.py", "x = 2\n")
-        after = acceptance.current(self.workspace)
-        assert after is not None
-        self.assertIsNone(after["matches_working_tree"])
-        self.assertIsNone(after["changed_since"])
-        self.assertEqual(after["dirty_submodules"], ["vendor"])
-
-    def test_current_with_submodules_git_cannot_check_is_not_a_match(self):
-        self.accept()
-        with mock.patch.object(acceptance, "dirty_submodules", return_value=None):
-            info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIsNone(info["matches_working_tree"])
-        self.assertIsNone(info["changed_since"])
-        self.assertIsNone(info["dirty_submodules"])
-
 
 # --------------------------------------------------------------------------- the command
 
 
 class CommandCase(ReviewCase):
-    """1.x's command classes, retargeted to 2.0's ``accept``: a clean code round on the tested tree first.
-
-    2.0's ``accept`` is a human gate over a reviewed and tested tree, so each
-    case starts where it may run; what 1.x printed for any tree, and 2.0
-    refuses, stays out (``removed_from_main.txt``).
-    """
+    """``accept``, a human gate over a reviewed and tested tree: a clean code round on it first."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -705,7 +618,7 @@ class TestAcceptCommand(CommandCase):
         beside = {"workflow", "replaced", "casting", "delegated_approvals", "design_review"}
         self.assertEqual(set(payload), set(entry) | beside)
         self.assertEqual(payload["tree"], self.tree())
-        self.assertEqual(payload["head"], acceptance.head_commit(self.project))
+        self.assertEqual(payload["head"], ws.head_commit(self.project))
         self.assertEqual(payload["note"], "ok")
         self.assertEqual(payload["workflow"], self.workspace().workflow)
         self.assertIsNone(payload["replaced"])
@@ -725,7 +638,7 @@ class TestAcceptCommand(CommandCase):
             entry["tested"], acceptance.TESTED_SUBJECT, acceptance.TESTED_UNKNOWN
         )
         self.assertEqual(lines[1:3], ["Reviewed: %s" % reviewed, "Tested: %s" % tested])
-        # Then what the cast is estimated at (T6): no cut under the budget these tests run with.
+        # Then what the cast is estimated at: no cut under the budget these tests run with.
         self.assertEqual(len(lines), 4)
         self.assertRegex(lines[3], r"^estimate: \$\d+\.\d\d of the \$700\.00 limit ")
 
@@ -759,7 +672,6 @@ class TestAcceptCommand(CommandCase):
 class TestForgedEvent(CommandCase):
     def test_an_event_appended_by_hand_is_no_acceptance(self):
         self.workspace().record_event(acceptance.STAGE, "accepted", {"tree": self.tree()})
-        self.assertIsNone(acceptance.current(self.workspace()))
         code, out, err = run_cli("status", "--json")
         self.assertEqual(code, 0, err)
         self.assertIsNone(json.loads(out)["acceptance"])
@@ -767,7 +679,7 @@ class TestForgedEvent(CommandCase):
 
 class TestAcceptCliEdges(CommandCase):
     def test_a_credential_note_is_redacted_in_the_output_and_the_state(self):
-        """2.0 (T3) refuses such a note instead, so nothing of it is stored."""
+        """2.0 refuses such a note instead, so nothing of it is stored."""
         secret = "sk-" + "a1b2c3d4e5f6a7b8c9d0e1f2"
         code, _out, _err = run_cli("accept", "--note", "yes " + secret)
         self.assertEqual(code, 2)

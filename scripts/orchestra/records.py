@@ -1,4 +1,4 @@
-"""The records of design 7 and the one journal every write to them goes through (T3 plan, sections 1-2).
+"""The records of design 7 and the one journal every write to them goes through.
 
 Why a journal. The Epic's measurements are read from files a role, or the
 host, can write: ``next.json``, ``interventions.jsonl``, ``approvals.jsonl``,
@@ -41,13 +41,12 @@ commit or one verify only, never across a handler or a run; it is not
 re-entrant, so nothing here that holds it calls a function that takes it.
 On a busy lock :class:`RecordsBusy` is raised.
 
-Interfaces for the commands (T3 PR 1, part B): :func:`install` (the hook
-on ``ws._atomic_write`` that journals every tracked write), :func:`locked`
-with :class:`Held` (``verify``, ``read_next``, ``commit``), :func:`verify`
-with ``dry_run`` for the read-only commands, :func:`chain_mark` and
-:func:`chain_check` for a guarded run, :func:`fallback`,
-:data:`RECORD_FILES` and :func:`digest_skip` for the guarded digest, and
-:func:`redaction_refusal` / :func:`redact_value`.
+Interfaces for the commands: :func:`install` (the hook on ``ws._atomic_write``
+that journals every tracked write), :func:`locked` with :class:`Held`
+(``verify``, ``read_next``, ``commit``), :func:`verify` with ``dry_run`` for
+the read-only commands, :func:`chain_mark` and :func:`chain_check` for a
+guarded run, :func:`fallback`, :data:`RECORD_FILES` and :func:`digest_skip` for
+the guarded digest, and :func:`redaction_refusal` / :func:`redact_value`.
 """
 
 from __future__ import annotations
@@ -84,7 +83,7 @@ JSONL_RECORDS: Tuple[str, ...] = (
 #: A rotated segment, kept as evidence of a break.
 _BROKEN = re.compile(r"^chain\.broken-(\d+)\.jsonl$")
 
-#: The lock's wait per holder, and in all (T3 plan, F1-F3).
+#: The lock's wait per holder, and in all.
 LOCK_TIMEOUT = 30.0
 LOCK_MAX_WAIT = 120.0
 
@@ -172,8 +171,7 @@ def tracked(relative: str) -> bool:
     """Whether a CLI write of ``relative`` (to the workflow directory) is journaled as a tracked file.
 
     Every file written through ``ws.write_json`` or ``ws.write_text`` except
-    the record files, ``jobs/**``, ``*.activity`` and ``execution/test.log``
-    (T3 plan, section 2).
+    the record files, ``jobs/**``, ``*.activity`` and ``execution/test.log``.
     """
     rel = relative.replace("\\", "/")
     if not rel or rel.startswith("../") or os.path.isabs(rel):
@@ -206,20 +204,19 @@ def digest_skip(workspace: ws.Workspace) -> List[str]:
 _BOUND: Dict[str, str] = {}
 
 
-def _key(directory: str) -> str:
+def path_key(directory: str) -> str:
     return os.path.normcase(os.path.abspath(directory))
 
 
 def bind(workspace: ws.Workspace) -> None:
     """Remember ``workspace``'s root for its directory, so the write hook finds the same head."""
     if workspace.workflow:
-        _BOUND[_key(workspace.dir)] = workspace.root
+        _BOUND[path_key(workspace.dir)] = workspace.root
 
 
 def dirkey(directory: str) -> str:
     """``sha256(normcase(realpath(directory)))[:12]``: the workflow directory, in the head's name."""
-    key = os.path.normcase(os.path.realpath(directory))
-    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
+    return ws.short_hash(ws.real_key(directory), 12)
 
 
 def common_dir(workspace: ws.Workspace) -> str:
@@ -247,7 +244,7 @@ def head_path(workspace: ws.Workspace) -> str:
         workflow = workflow_mod.normalise(workspace.workflow)
     except workflow_mod.WorkflowError as exc:
         raise RecordsError(str(exc)) from None
-    if not workflow_mod._VALID.match(workflow):  # checked again before it names a file
+    if not workflow_mod.VALID_ID.match(workflow):  # checked again before it names a file
         raise RecordsError("invalid workflow id %r" % workflow)
     common = common_dir(workspace)
     bind(workspace)
@@ -371,7 +368,7 @@ _parsed: Dict[str, _Journal] = {}
 def _read_journal(path: str) -> _Journal:
     """The journal at ``path``, parsed; only its new lines when this process parsed the rest before."""
     raw = _read_bytes(path)
-    key = _key(path)
+    key = path_key(path)
     prior = _parsed.get(key)
     usable = prior is not None and raw is not None and prior.raw is not None and raw.startswith(prior.raw)
     journal = _parse_journal(raw, prior if usable else None)
@@ -382,8 +379,8 @@ def _read_journal(path: str) -> _Journal:
     return journal
 
 
-def _loose_nodes(raw: Optional[bytes]) -> List[Dict[str, Any]]:
-    """Every line of ``raw`` that parses as a node, links or not: what a broken journal still says."""
+def _objects_in(raw: Optional[bytes]) -> List[Dict[str, Any]]:
+    """Every line of ``raw`` that is a JSON object: of a broken journal, what it still says."""
     found: List[Dict[str, Any]] = []
     for line in (raw or b"").split(b"\n"):
         with contextlib.suppress(UnicodeDecodeError, ValueError):
@@ -567,7 +564,7 @@ class Verification(NamedTuple):
         return self.broken is None and not self.edits
 
 
-#: Fault injection for the tests (P9c): called with each step's name; a raise is a kill there.
+#: Fault injection for the tests: called with each step's name; a raise is a kill there.
 _fault: Optional[Callable[[str], None]] = None
 
 
@@ -628,13 +625,11 @@ class Held:
         """(whether the head file is there, its content when it is a head)."""
         if not os.path.lexists(self.head):
             return False, None
-        data = ws.read_json(self.head, None)
-        return True, data if isinstance(data, dict) else None
+        return True, ws.read_object(self.head)
 
     def read_next(self) -> Optional[Dict[str, Any]]:
         """``next.json``, or None when there is none (or it is not a JSON object)."""
-        data = ws.read_json(self.workspace.next_path, None)
-        return data if isinstance(data, dict) else None
+        return ws.read_object(self.workspace.next_path)
 
     def next_seq(self) -> Optional[int]:
         """The ``seq`` ``next.json`` carries, or None."""
@@ -643,13 +638,7 @@ class Held:
 
     def record_lines(self, name: str) -> List[Dict[str, Any]]:
         """Every record of the JSONL file ``name`` that parses."""
-        found: List[Dict[str, Any]] = []
-        for line in (_read_bytes(self._path(name)) or b"").split(b"\n"):
-            with contextlib.suppress(UnicodeDecodeError, ValueError):
-                value = json.loads(line.decode("utf-8"))
-                if isinstance(value, dict):
-                    found.append(value)
-        return found
+        return _objects_in(_read_bytes(self._path(name)))
 
     def mark(self) -> Optional[Mark]:
         return _mark_of(self._journal())
@@ -688,7 +677,7 @@ class Held:
         """
         path = self.workspace.artifacts_path
         value: Optional[Dict[str, Any]] = None
-        memo = _artifacts_memo.get(_key(path))
+        memo = _artifacts_memo.get(path_key(path))
         if added and memo is not None and all(n.get("op") in _INCREMENTAL for n in added):
             sha, previous = memo
             if previous.get("seq") == added[0]["seq"] - 1 and _file_sha(path) == sha:
@@ -697,7 +686,7 @@ class Held:
             value = derived_artifacts(self.workspace.workflow, journal.nodes)
         text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
         ws.write_text(path, text)
-        _artifacts_memo[_key(path)] = (sha256_text(text), value)
+        _artifacts_memo[path_key(path)] = (sha256_text(text), value)
 
     def _pins(self, known: Sequence[str]) -> Dict[str, Any]:
         jsonl = {}
@@ -778,7 +767,7 @@ class Held:
             data = "".join(line + "\n" for line in lines).encode("utf-8")
             hashes = [sha256_text(line) for line in lines]
             self._cached = _Journal(prior.raw + data, [*prior.nodes, *nodes], [*prior.hashes, *hashes], "")
-            _parsed[_key(self.workspace.chain_path)] = self._cached
+            _parsed[path_key(self.workspace.chain_path)] = self._cached
         _step("journal")
         self._write_head(segment, last_seq, last_hash, commit)
         _step("head-open")
@@ -800,7 +789,7 @@ class Held:
     def _check(
         self, mode: str, dry_run: bool, record_break: bool = True, mark: Optional[Mark] = None
     ) -> Verification:
-        """The verification of section 2, as far as ``mode`` goes.
+        """The verification, as far as ``mode`` goes.
 
         ``prepare`` (before every commit): the structure, the head, and an
         interrupted commit; its ``reanchors`` are left empty. ``verify``:
@@ -816,14 +805,16 @@ class Held:
         result = _Findings()
         journal = self._journal()
         present, head = self._read_head()
+
+        def broken(files: List[str], reason: str) -> Verification:
+            return self._break(journal, head, files, reason, result, dry_run, record_break)
+
         if journal.raw is None and not present:
             return result.done(dry_run)
         if journal.raw is None or (not journal.nodes and present):
-            return self._break(
-                journal, head, ["chain.jsonl"], "the journal is missing", result, dry_run, record_break
-            )
+            return broken(["chain.jsonl"], "the journal is missing")
         if journal.problem:
-            return self._break(journal, head, ["chain.jsonl"], journal.problem, result, dry_run, record_break)
+            return broken(["chain.jsonl"], journal.problem)
         if not journal.nodes:  # an empty file and no head: as if there were none
             return result.done(dry_run)
         segment = int(journal.nodes[0].get("segment") or 0)
@@ -833,21 +824,13 @@ class Held:
             problem, index = _head_problem(head, journal, segment, self.workspace)
             if problem:
                 files = ["chain.jsonl"] if "journal" in problem else ["head"]
-                return self._break(journal, head, files, problem, result, dry_run, record_break)
+                return broken(files, problem)
         elif guarded:
-            return self._break(journal, None, ["head"], "the head is missing", result, dry_run, record_break)
+            return broken(["head"], "the head is missing")
         if mode in ("verify", "chain"):
             altered = self._preserved_problem(journal.nodes[0])
             if altered:
-                return self._break(
-                    journal,
-                    head,
-                    [altered],
-                    "%s differs from the hash its segment pinned" % altered,
-                    result,
-                    dry_run,
-                    record_break,
-                )
+                return broken([altered], "%s differs from the hash its segment pinned" % altered)
         nodes = list(journal.nodes)
         ops: List[_Op] = []
         if not present:
@@ -856,15 +839,7 @@ class Held:
             index = len(nodes) - 1
         assert index is not None
         if guarded and mark is not None and any(n["seq"] > mark.seq for n in nodes[index + 1 :]):
-            return self._break(
-                journal,
-                head,
-                ["chain.jsonl"],
-                "nodes no holder of the lock wrote",
-                result,
-                dry_run,
-                record_break,
-            )
+            return broken(["chain.jsonl"], "nodes no holder of the lock wrote")
         # With no head, the last commit may have been cut short before its
         # head was written (the first commit of a workflow, say): it is
         # settled as an open one, so a write it did not make is no break.
@@ -875,66 +850,17 @@ class Held:
         beyond = nodes[index + 1 :]
         restore: Dict[str, bytes] = {}
         if pending or beyond:
-            settle, broken = self._settle(nodes, pending, beyond, result, dry_run, restore)
-            if broken:
-                return self._break(
-                    journal, head, broken, "a write beyond the head", result, dry_run, record_break
-                )
+            settle, written = self._settle(nodes, pending, beyond, result, dry_run, restore)
+            if written:
+                return broken(written, "a write beyond the head")
             if settle is not None:
                 ops.append(settle)
                 result.settled = True
                 nodes.append({**(settle.extra or {}), "seq": nodes[-1]["seq"] + 1, "op": "settle"})
         if mode in ("verify", "chain"):
-            replay = _replay(nodes)
-            for name in JSONL_RECORDS:
-                # In a dry run the lines a settle would put back are not there yet.
-                data = (_read_bytes(self._path(name)) or b"") + restore.get(name, b"")
-                pin, rest = _jsonl_expected(replay, name)
-                if not _jsonl_matches(data, pin, rest):
-                    return self._break(
-                        journal,
-                        head,
-                        [name],
-                        "%s differs from its journal" % name,
-                        result,
-                        dry_run,
-                        record_break,
-                    )
-            settled_edits = {edit["path"] for edit in result.edits}
-            for name in _known_files(replay):
-                if (mode == "chain" and name != ws.NEXT_FILE) or name in settled_edits:
-                    continue
-                expected = _expected_sha(replay, name)
-                found = _file_sha(self._path(name))
-                if expected == found:
-                    continue
-                if mode == "chain":
-                    return self._break(
-                        journal,
-                        head,
-                        [name],
-                        "%s differs from its journal" % name,
-                        result,
-                        dry_run,
-                        record_break,
-                    )
-                result.edits.append({"path": name, "expected": expected, "found": found})
-            artifacts = self._artifacts_state(nodes)
-            if artifacts == "lag":
-                result.rebuilt = True
-            elif artifacts == "edit":
-                if mode == "chain":
-                    return self._break(
-                        journal,
-                        head,
-                        [ws.ARTIFACTS_FILE],
-                        "artifacts.json differs from its journal",
-                        result,
-                        dry_run,
-                        record_break,
-                    )
-                found_sha = _file_sha(self.workspace.artifacts_path)
-                result.edits.append({"path": ws.ARTIFACTS_FILE, "expected": "derived", "found": found_sha})
+            differs = self._check_files(mode, nodes, restore, result)
+            if differs:
+                return broken([differs], "%s differs from its journal" % differs)
         # ``prepare`` runs before every commit and its result is not read: the
         # reanchors would cost a replay of the whole segment per write.
         reporting = mode != "prepare"
@@ -954,6 +880,42 @@ class Held:
             elif result.rebuilt:
                 self._write_artifacts(self._journal())
         return result.done(dry_run)
+
+    def _check_files(
+        self, mode: str, nodes: Sequence[Dict[str, Any]], restore: Mapping[str, bytes], result: "_Findings"
+    ) -> str:
+        """Check the record and tracked files against ``nodes``: the file that breaks the segment, or "".
+
+        What breaks nothing goes to ``result``: a tracked file's edit, and an
+        ``artifacts.json`` to rebuild.
+        """
+        replay = _replay(nodes)
+        for name in JSONL_RECORDS:
+            # In a dry run the lines a settle would put back are not there yet.
+            data = (_read_bytes(self._path(name)) or b"") + restore.get(name, b"")
+            pin, rest = _jsonl_expected(replay, name)
+            if not _jsonl_matches(data, pin, rest):
+                return name
+        settled_edits = {edit["path"] for edit in result.edits}
+        for name in _known_files(replay):
+            if (mode == "chain" and name != ws.NEXT_FILE) or name in settled_edits:
+                continue
+            expected = _expected_sha(replay, name)
+            found = _file_sha(self._path(name))
+            if expected == found:
+                continue
+            if mode == "chain":
+                return name
+            result.edits.append({"path": name, "expected": expected, "found": found})
+        artifacts = self._artifacts_state(nodes)
+        if artifacts == "lag":
+            result.rebuilt = True
+        elif artifacts == "edit":
+            if mode == "chain":
+                return ws.ARTIFACTS_FILE
+            found_sha = _file_sha(self.workspace.artifacts_path)
+            result.edits.append({"path": ws.ARTIFACTS_FILE, "expected": "derived", "found": found_sha})
+        return ""
 
     def _artifacts_state(self, nodes: Sequence[Dict[str, Any]]) -> str:
         """``ok``, ``lag`` (older, or missing: rebuilt silently) or ``edit``."""
@@ -991,7 +953,30 @@ class Held:
         pending_seqs = {n["seq"] for n in pending}
         beyond_seqs = {n["seq"] for n in beyond}
         before = [n for n in nodes if n["seq"] not in pending_seqs | beyond_seqs]
-        not_written: List[int] = []
+        restored, unwritten, visible = self._settle_appends(before, pending, beyond, dry_run, restore)
+        not_written, undone, changed = self._settle_replaces(before, pending, beyond, result)
+        voided = [*unwritten, *undone]
+        visible += changed
+        if visible:
+            return None, sorted(set(visible))
+        extra: Dict[str, Any] = {}
+        if pending:
+            extra["settles"] = pending[0].get("commit")
+            extra["not_written"] = sorted(not_written)
+            extra["restored"] = sorted(restored)
+        if beyond:
+            extra["voided"] = sorted(voided)
+        return _Op("settle", extra=extra), []
+
+    def _settle_appends(
+        self,
+        before: Sequence[Dict[str, Any]],
+        pending: Sequence[Dict[str, Any]],
+        beyond: Sequence[Dict[str, Any]],
+        dry_run: bool,
+        restore: Dict[str, bytes],
+    ) -> Tuple[List[int], List[int], List[str]]:
+        """:meth:`_settle`'s ``append`` nodes: the ``seq`` restored, those voided, the files visible."""
         restored: List[int] = []
         voided: List[int] = []
         visible: List[str] = []
@@ -1026,6 +1011,19 @@ class Held:
                     visible.append(name)
                 else:
                     voided.extend(n["seq"] for n in appended)
+        return restored, voided, visible
+
+    def _settle_replaces(
+        self,
+        before: Sequence[Dict[str, Any]],
+        pending: Sequence[Dict[str, Any]],
+        beyond: Sequence[Dict[str, Any]],
+        result: "_Findings",
+    ) -> Tuple[List[int], List[int], List[str]]:
+        """:meth:`_settle`'s other nodes: the ``seq`` not written, those voided, the files visible."""
+        not_written: List[int] = []
+        voided: List[int] = []
+        visible: List[str] = []
         for group, is_open in ((pending, True), (beyond, False)):
             for node in group:
                 op = node.get("op")
@@ -1046,16 +1044,7 @@ class Held:
                         visible.append(name)
                 elif op not in ("append", "replace") and not is_open:
                     voided.append(node["seq"])
-        if visible:
-            return None, sorted(set(visible))
-        extra: Dict[str, Any] = {}
-        if pending:
-            extra["settles"] = pending[0].get("commit")
-            extra["not_written"] = sorted(not_written)
-            extra["restored"] = sorted(restored)
-        if beyond:
-            extra["voided"] = sorted(voided)
-        return _Op("settle", extra=extra), []
+        return not_written, voided, visible
 
     def _break(
         self,
@@ -1083,7 +1072,7 @@ class Held:
             result.records.append(line)
         if dry_run:
             return result.done(dry_run)
-        loose = _loose_nodes(journal.raw)
+        loose = _objects_in(journal.raw)
         known = _known_files(_replay([n for n in loose if ws.is_int(n.get("seq"))])) if loose else []
         known = sorted(set(known) | {str(n["file"]) for n in loose if isinstance(n.get("file"), str)})
         seqs = [n["seq"] for n in loose if ws.is_int(n.get("seq"))]
@@ -1153,7 +1142,7 @@ class Held:
     # -- the public sections ---------------------------------------------
 
     def verify(self, dry_run: bool = False) -> Verification:
-        """Section 2's verification; with ``dry_run`` nothing is written (``status``, ``doctor``)."""
+        """The whole verification; with ``dry_run`` nothing is written (``status``, ``doctor``)."""
         return self._check("verify", dry_run)
 
     def chain_check(self, mark: Optional[Mark]) -> Optional[Dict[str, Any]]:
@@ -1397,12 +1386,12 @@ def fallback(
     phase: str = "run",
     attempts: int = 1,
 ) -> Dict[str, Any]:
-    """Append one ``fallbacks.jsonl`` line (section 5): a seat handed from one provider to another.
+    """Append one ``fallbacks.jsonl`` line: a seat handed from one provider to another.
 
-    T4 calls it; ``error`` is stored redacted. Counted as no intervention.
-    ``phase`` (``run``, or ``preflight`` for a seat ``start`` replaced) and
-    ``attempts`` (the runs made on the from-seat; 0 at preflight) are T4's
-    additive keys under schema 1; ``to`` is always a mapping.
+    ``fallback`` and ``start`` call it; ``error`` is stored redacted. Counted
+    as no intervention. ``phase`` (``run``, or ``preflight`` for a seat
+    ``start`` replaced) and ``attempts`` (the runs made on the from-seat; 0 at
+    preflight) say when it was handed over; ``to`` is always a mapping.
     """
     record = {
         "schema": SCHEMA,
@@ -1441,7 +1430,7 @@ def _workflow_of(path: str) -> Optional[Tuple[ws.Workspace, str]]:
             os.path.join(directory, ws.WORKFLOW_MARKER)
         ):
             container = os.path.dirname(parent)
-            root = _BOUND.get(_key(directory)) or os.path.dirname(container)
+            root = _BOUND.get(path_key(directory)) or os.path.dirname(container)
             workspace = ws.Workspace(root, container, os.path.basename(directory))
             relative = os.path.relpath(path, directory).replace(os.sep, "/")
             return workspace, relative
@@ -1504,7 +1493,7 @@ def take_late(workspace: ws.Workspace) -> List[Tuple[str, Optional[str]]]:
     mine: List[Tuple[str, Optional[str]]] = []
     for entry in list(_late):
         _root, container, workflow, relative = entry
-        if _key(container) == _key(workspace.container) and workflow == workspace.workflow:
+        if path_key(container) == path_key(workspace.container) and workflow == workspace.workflow:
             _late.remove(entry)
             mine.append((relative, _file_sha(os.path.join(workspace.dir, *relative.split("/")))))
     return mine

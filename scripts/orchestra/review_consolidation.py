@@ -7,7 +7,6 @@ import hashlib
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 
-from . import context as context_mod
 from . import workspace as ws
 from .review_common import (
     OUTSIDE_RANGE,
@@ -16,20 +15,23 @@ from .review_common import (
     SEVERITIES,
     SEVERITY_RANK,
     TRIAGE_STATUSES,
-    accepted_findings,
 )
-from .review_coverage import coverage_headline
 from .review_fanout import ReviewerRun
-from .review_parsing import _HEADER_MARKER, parse_findings
-from .review_snapshot import ReviewError, snapshot_stamp
+from .review_parsing import HEADER_MARKER, parse_findings
+from .review_render import render_consolidation
+from .review_snapshot import ReviewError, nothing_shown, snapshot_stamp
 
 # --------------------------------------------------------------------------- consolidation
 
-#: A code finding's triage fields beside ``triage`` and ``triage_note`` (T4,
-#: ``triage --scope/--not``): carried and dropped with them.
-TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not")
+#: A code finding's triage fields beside ``triage`` and ``triage_note``
+#: (``triage --scope/--not``): carried and dropped with them.
+TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not", "duplicate_of")
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+#: On a ``duplicate`` carried over from an earlier round: the key of the finding it is one of.
+DUPLICATE_OF = "duplicate_of"
+
+#: A word in any language: a finding written in Japanese has no ASCII letter to tell it by.
+_WORD_RE = re.compile(r"[^\W_]+")
 
 
 def _fingerprint(text: str) -> str:
@@ -37,8 +39,14 @@ def _fingerprint(text: str) -> str:
 
 
 def finding_key(finding: Dict[str, Any]) -> str:
-    """A stable identity for one finding, independent of its position."""
-    return "%s|%s" % (finding.get("file", ""), _fingerprint(finding.get("problem", ""))[:200])
+    """A stable identity for one finding, independent of its position.
+
+    Never the file alone: a problem of no word at all is told by its text, or
+    one finding's triage would be carried over to another of the same file.
+    """
+    problem = str(finding.get("problem") or "")
+    words = _fingerprint(problem) or hashlib.sha256(problem.encode("utf-8", "replace")).hexdigest()
+    return "%s|%s" % (finding.get("file", ""), words[:200])
 
 
 def _line_number(value: str) -> Optional[int]:
@@ -50,18 +58,15 @@ def _same_locus(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
     """Same file, and line numbers within 10 of each other -- or neither has one.
 
     A finding without a line number is about the file as a whole, which is
-    not the same as being at every line in it: it used to match any finding
-    in its file, and so absorbed a finding 300 lines away. Two without one
-    are at the same place -- a design finding names a plan section as its
-    file and has no line -- but one with a line and one without are not, and
-    such a pair is left to ``duplicate_candidates`` to suggest.
+    not the same as being at every line in it: taken for that, it would absorb
+    a finding 300 lines away. Two without one are at the same place -- a
+    design finding names a plan section as its file and has no line -- but one
+    with a line and one without are not, and such a pair is left to
+    ``duplicate_candidates`` to suggest.
     """
-    if left.get("file") != right.get("file"):
-        return False
-    lnum, rnum = _line_number(left.get("line", "")), _line_number(right.get("line", ""))
-    if lnum is None or rnum is None:
-        return lnum is None and rnum is None
-    return abs(lnum - rnum) <= 10
+    if _line_number(left.get("line", "")) is None and _line_number(right.get("line", "")) is None:
+        return left.get("file") == right.get("file")
+    return _near(left, right)
 
 
 def _reporters(finding: Dict[str, Any]) -> set:
@@ -69,7 +74,11 @@ def _reporters(finding: Dict[str, Any]) -> set:
     return set(finding.get("reported_by") or [finding.get("reviewer", "unknown")])
 
 
-def are_duplicates(left: Dict[str, Any], right: Dict[str, Any], threshold: float = 0.72) -> bool:
+#: How alike two findings' wording at one place has to be for them to be one.
+_SAME_WORDING = 0.72
+
+
+def are_duplicates(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
     """Two findings are the same issue when they sit at the same place and say the same thing.
 
     Never two from one reviewer, for the reason ``duplicate_candidates`` never
@@ -86,7 +95,7 @@ def are_duplicates(left: Dict[str, Any], right: Dict[str, Any], threshold: float
         return False
     if left.get("category") == right.get("category") and left_text == right_text:
         return True
-    return difflib.SequenceMatcher(None, left_text, right_text).ratio() >= threshold
+    return difflib.SequenceMatcher(None, left_text, right_text).ratio() >= _SAME_WORDING
 
 
 _BACKTICK_RE = re.compile(r"`([^`]{2,120})`")
@@ -197,12 +206,12 @@ def apply_tests_rule(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
     return ruled
 
 
-def consolidate_findings(findings: Sequence[Dict[str, Any]], threshold: float = 0.72) -> List[Dict[str, Any]]:
+def consolidate_findings(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Merge duplicate findings across reviewers, keeping the strongest wording."""
     merged: List[Dict[str, Any]] = []
     for finding in sorted(findings, key=lambda f: SEVERITY_RANK.get(f.get("severity", "medium"), 2)):
         for existing in merged:
-            if are_duplicates(existing, finding, threshold):
+            if are_duplicates(existing, finding):
                 _absorb(existing, finding)
                 break
         else:
@@ -263,7 +272,7 @@ _REPORT_SNAPSHOT_RE = re.compile(r"^-\s*Snapshot:\s*(\S+)\s*$", re.MULTILINE | r
 
 def report_snapshot(text: str) -> str:
     """The snapshot stamp ``run_reviews`` wrote into a report header."""
-    match = _REPORT_SNAPSHOT_RE.search(text.partition(_HEADER_MARKER)[0])
+    match = _REPORT_SNAPSHOT_RE.search(text.partition(HEADER_MARKER)[0])
     return match.group(1) if match else ""
 
 
@@ -281,7 +290,7 @@ def read_reports(
     findings: List[Dict[str, Any]] = []
     stale: List[str] = []
     for reviewer_id in reviewer_ids:
-        # No isfile pre-check: it can miss a report mid-rename (#358), and an
+        # No isfile pre-check: it can miss a report mid-rename, and an
         # absent report reads as "", which yields no findings anyway.
         text = ws.read_text(workspace.reviewer_report_path(reviewer_id))
         if expected_snapshot:
@@ -293,30 +302,20 @@ def read_reports(
     return findings, stale
 
 
-def collect_reports(
-    workspace: ws.Workspace,
-    reviewer_ids: Sequence[str],
-    expected_snapshot: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    return read_reports(workspace, reviewer_ids, expected_snapshot)[0]
-
-
 def review_lineage(workspace: ws.Workspace, workflow: str = "") -> str:
     """What makes a round a continuation of the last one rather than a new one.
 
     The round counter lives in the consolidated report, which is per project
     and outlives any one change. On its own that made the counter count
     *snapshots ever taken here*: a second branch, with an unrelated change,
-    opened at round 3 and was refused -- and ``budget reset``, which says in
-    so many words that this is now a fresh workflow, did not help, because the
-    one counter that stopped the work was not in the ledger it resets.
+    would open at round 3 and be refused.
 
     Three things identify the review, and a change in any of them starts the
     count again:
 
-    * the workflow, so ``budget reset`` and the idle reset mean what they say
+    * the workflow, so the idle reset means what it says
     * the branch, because another branch is another change
-    * the base, because ``--base`` is the other way of saying which change
+    * the base, because another base is another way of saying which change
 
     The coverage mark is carried on the first two alone -- the same key is not
     right for both questions, and ``coverage_lineage`` says why.
@@ -330,9 +329,9 @@ def coverage_lineage(lineage: str) -> str:
 
     Everything but the base: the workflow and the branch. The base is "the
     other way of saying which change", which is exactly why it cannot gate the
-    mark. Narrowing the diff with ``--base`` makes the *round* smaller; it does
-    not make the change reviewed, so keying the carry on it would let the mark
-    be dropped by the first thing a reader reaches for when they see one.
+    mark. A narrower base makes the *round* smaller; it does not make the
+    change reviewed, so keying the carry on it would let the mark be dropped by
+    the first thing a reader reaches for when they see one.
 
     The round counter still keys on the base -- a review of a different base is
     a different review to count -- so this takes the full key apart rather than
@@ -341,8 +340,7 @@ def coverage_lineage(lineage: str) -> str:
 
     What that costs, and is accepted: a second, unrelated change on the same
     branch inherits the mark until a non-incremental snapshot is reviewed
-    inline. That is the cautious direction for this to fail in, and
-    ``review snapshot --full`` is the way out of it.
+    inline. That is the cautious direction for this to fail in.
     """
     return "|".join(lineage.split("|")[:2])
 
@@ -440,13 +438,12 @@ def consolidation_from(
     is not one still running either: ``design approve`` may go ahead over it,
     where a running round has to be waited for.
 
-    ``runs`` is the reviewer table, which by design holds entries that did not
-    run this round -- see ``_merge_runs``. Coverage, ``snapshot.over_budget``
-    and the ``snapshot_`` reviewer counts are all derived from the subset
-    stamped with this snapshot, so that one report describes one snapshot; see
-    ``_coverage`` for what the two coverage values mean, why one round's answer
-    is not the whole change's, and ``coverage_lineage`` for the key the whole
-    change's answer carries on.
+    ``runs`` is the reviewer table, which may hold entries that did not run
+    this round. Coverage, ``snapshot.budget_chars`` and the ``snapshot_``
+    reviewer counts are all derived from the subset stamped with this snapshot,
+    so that one report describes one snapshot; see ``_coverage`` for what the
+    two coverage values mean, why one round's answer is not the whole change's,
+    and ``coverage_lineage`` for the key the whole change's answer carries on.
 
     ``blocking`` is ``review.blocking_severities``: a pre-existing finding at
     one of them stays in triage (``_split_pre_existing``). A design round --
@@ -464,61 +461,12 @@ def consolidation_from(
         consolidated, pre_existing = _split_pre_existing(merged, previous, blocking)
     for index, entry in enumerate(consolidated, 1):
         entry["id"] = "F%d" % index
-    for entry in consolidated:
         entry["key"] = finding_key(entry)
-        old = _prior_triage(entry, previous)
-        if old:
-            entry["triage"] = old.get("triage", entry["triage"])
-            entry["triage_note"] = old.get("triage_note", "")
-            for key in TRIAGE_EXTRA:
-                if key in old:
-                    entry[key] = old[key]
-            # Carried with the decision it marks, and only where there is one:
-            # its absence is what tells a rebuilt default from a decision.
-            if old.get("triage_set_at"):
-                entry["triage_set_at"] = old.get("triage_set_at")
-    candidates = duplicate_candidates(consolidated)
-    by_id = {entry["id"]: entry for entry in consolidated}
-    for pair in candidates:
-        for finding_id in pair["ids"]:
-            other = [other_id for other_id in pair["ids"] if other_id != finding_id]
-            by_id[finding_id].setdefault("possible_duplicates", []).extend(other)
+    _carry_triage(consolidated, previous, last)
+    candidates = _link_duplicates(consolidated)
     current = _current_runs(runs, meta)
     counts = _counts(consolidated, runs, current)
     counts["duplicate_candidates"] = len(candidates)
-    snapshot = {
-        "sha256": meta.get("sha256"),
-        "files": meta.get("files", []),
-        # Read off this snapshot's reviewer entries rather than off the
-        # snapshot's own metadata: which limit was in force and whether
-        # --force was given are facts about the run. See ``BuiltPrompt``.
-        "over_budget": any(run.get("over_budget") for run in current),
-        "budget_chars": _budget_chars(current),
-    }
-    # Only from a snapshot that recorded them: a report without a scope is
-    # what tells ``review_loop.round_scope`` to look at the snapshot instead.
-    for key in ("scope", "recheck"):
-        if key in meta:
-            snapshot[key] = meta[key]
-    # What ``review_tests`` judges the round by, kept with its findings: the
-    # snapshot on disk moves on when the next round is taken, and a verdict
-    # read off it would be about that round instead.
-    if "tested_tree" in meta:
-        snapshot["tested_tree"] = meta["tested_tree"]
-        snapshot["taken_at"] = meta.get("generated_at")
-    # The round these findings belong to: the last one that got as far as a
-    # report, which is what a design approval is given over and what the
-    # archived copy of this report is filed under.
-    round_id = completed_round or (last.get("snapshot") or {}).get("round_id")
-    if round_id:
-        snapshot["round_id"] = round_id
-    # Kept across a re-consolidation of that same round, and only of it: the
-    # snapshot moves on the moment the next round starts.
-    ended = unreviewed_round
-    if ended is None and completed_round is None:
-        ended = (last.get("snapshot") or {}).get("unreviewed_round")
-    if ended and ended == meta.get("round_id"):
-        snapshot["unreviewed_round"] = ended
     data = {
         "generated_at": ws.utcnow(),
         "iteration": iteration,
@@ -526,7 +474,7 @@ def consolidation_from(
         #: tell a re-review from an unrelated change that happens to share a
         #: project directory.
         "lineage": lineage,
-        "snapshot": snapshot,
+        "snapshot": _snapshot_section(meta, last, current, completed_round, unreviewed_round),
         "coverage": _coverage(runs, meta, iteration, lineage, last),
     }
     surrounding = _surrounding(current)
@@ -542,6 +490,127 @@ def consolidation_from(
         }
     )
     return data
+
+
+def _carry_triage(
+    entries: Sequence[Dict[str, Any]], previous: Dict[str, Dict[str, Any]], last: Dict[str, Any]
+) -> None:
+    """Give each of ``entries`` the decision the last report holds on it (``_prior_triage``).
+
+    A ``duplicate`` stands only beside another entry that is its primary; see ``_standing``.
+    """
+    by_id = {str(f.get("id")): f for f in last.get("findings") or [] if isinstance(f, dict)}
+    duplicates = any(f.get("triage") == "duplicate" for f in previous.values())
+    for entry in entries:
+        known = previous
+        if duplicates:
+            others = {key for other in entries if other is not entry for key in _keys_of(other)}
+            known = {key: _standing(found, others, previous, by_id) for key, found in previous.items()}
+        old = _prior_triage(entry, known)
+        if not old:
+            continue
+        entry["triage"] = old.get("triage", entry["triage"])
+        entry["triage_note"] = old.get("triage_note", "")
+        for key in TRIAGE_EXTRA:
+            if key in old:
+                entry[key] = old[key]
+        # Carried with the decision it marks, and only where there is one:
+        # its absence is what tells a rebuilt default from a decision.
+        if old.get("triage_set_at"):
+            entry["triage_set_at"] = old.get("triage_set_at")
+
+
+def _keys_of(entry: Dict[str, Any]) -> List[str]:
+    """Every wording ``entry`` is known by."""
+    return [finding_key(entry), *report_keys(entry)]
+
+
+def _standing(
+    found: Dict[str, Any],
+    others: "set[str]",
+    previous: Dict[str, Dict[str, Any]],
+    by_id: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """The decision ``found`` of the last report gives a finding that is reported again beside ``others``.
+
+    A ``duplicate`` says only that another finding is the one decided on.
+    With that one not reported again, its own decision is the one that holds;
+    with none to be found, ``found`` is to be triaged anew.
+    """
+    primary, seen = found, [found]
+    while primary.get("triage") == "duplicate":
+        note = re.findall(r"\bF\d+\b", str(primary.get("triage_note") or ""))
+        paired = [str(other) for other in primary.get("possible_duplicates") or []]
+        # With no id in the note, one of several pairs would be a guess.
+        ids = note or (paired if len(paired) == 1 else [])
+        known = [by_id[other] for other in ids if other in by_id]
+        if DUPLICATE_OF in primary:
+            known = [previous[key] for key in [primary[DUPLICATE_OF]] if key in previous]
+        known = [other for other in known if not any(other is one for one in seen)]
+        if not known:
+            return {"triage": "needs-triage"}
+        primary = known[0]
+        seen.append(primary)
+    if primary is not found and not others.isdisjoint(_keys_of(primary)):
+        # By its words: the ids of the note are the last report's.
+        return dict(found, **{DUPLICATE_OF: finding_key(primary)})
+    return primary
+
+
+def _link_duplicates(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The ``duplicate_candidates`` of ``entries``, each finding naming the others of its pairs."""
+    candidates = duplicate_candidates(entries)
+    by_id = {entry["id"]: entry for entry in entries}
+    for pair in candidates:
+        left, right = pair["ids"]
+        for finding_id, other in ((left, right), (right, left)):
+            by_id[finding_id].setdefault("possible_duplicates", []).append(other)
+    return candidates
+
+
+def _snapshot_section(
+    meta: Dict[str, Any],
+    last: Dict[str, Any],
+    current: Sequence[Dict[str, Any]],
+    completed_round: Optional[str],
+    unreviewed_round: Optional[str],
+) -> Dict[str, Any]:
+    """What the report says of its snapshot, and the round its findings belong to.
+
+    ``completed_round`` and ``unreviewed_round`` are ``consolidation_from``'s.
+    """
+    snapshot = {
+        "sha256": meta.get("sha256"),
+        "files": meta.get("files", []),
+        # Read off this snapshot's reviewer entries rather than off the
+        # snapshot's own metadata: what the limit measured is a fact about
+        # the run. See ``BuiltPrompt``.
+        "budget_chars": _budget_chars(current),
+    }
+    # A plan's snapshot records neither.
+    for key in ("scope", "recheck"):
+        if key in meta:
+            snapshot[key] = meta[key]
+    # What ``review_tests`` judges the round by, kept with its findings: the
+    # snapshot on disk moves on when the next round is taken, and a verdict
+    # read off it would be about that round instead.
+    if "tested_tree" in meta:
+        snapshot["tested_tree"] = meta["tested_tree"]
+    previous = last.get("snapshot") or {}
+    # The round these findings belong to: the last one that got as far as a
+    # report, which is what a design approval is given over and what the
+    # archived copy of this report is filed under.
+    round_id = completed_round or previous.get("round_id")
+    if round_id:
+        snapshot["round_id"] = round_id
+    # Kept across a re-consolidation of that same round, and only of it: the
+    # snapshot moves on the moment the next round starts.
+    ended = unreviewed_round
+    if ended is None and completed_round is None:
+        ended = previous.get("unreviewed_round")
+    if ended and ended == meta.get("round_id"):
+        snapshot["unreviewed_round"] = ended
+    return snapshot
 
 
 def _split_pre_existing(
@@ -693,13 +762,13 @@ def _number_pre_existing(merged: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
 def _surrounding(current: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The context this snapshot's reviewers were shown, if any of them were.
 
-    ``shared`` only when every current entry carries the same record: after
-    ``--only`` with a different setting, "shown to every reviewer" would be a
-    claim about reviewers who were shown something else. A ``null`` under
-    ``by_reviewer`` is an entry that built its prompt with the setting off --
-    an entry that fell over before building one has no stamp, is not
-    current, and so is not here at all. None when no entry carries one: a
-    round with the setting off, a design round, a report from before it.
+    ``shared`` only when every current entry carries the same record: where
+    they differ, "shown to every reviewer" would be a claim about reviewers who
+    were shown something else. A ``null`` under ``by_reviewer`` is an entry
+    that built its prompt with the setting off -- an entry that fell over
+    before building one has no stamp, is not current, and so is not here at
+    all. None when no entry carries one: a round with the setting off, or a
+    design round.
     """
     records = {str(run.get("id")): run.get("surrounding") for run in current}
     if not any(isinstance(record, dict) for record in records.values()):
@@ -720,10 +789,6 @@ def _coverage(
 ) -> Dict[str, Any]:
     """What was actually put in front of a reviewer -- this round, and overall.
 
-    The definitions below are the ones in the Coverage section of
-    ``references/reviews.md``, in the same words, with the same keys and the
-    same values.
-
     ``coverage.round`` -- whether **this round's change body**
     (``review-target.diff``, or ``review-target.md`` for a design round; on an
     incremental round that diff is the fix alone) was inlined whole into every
@@ -732,8 +797,10 @@ def _coverage(
     * ``complete``: inlined for every reviewer. **Says nothing about the whole
       change.** On an incremental round it means "the fix was shown in full".
     * ``unverified``: handed to one or more reviewers as a file.
+    * ``withheld``: every file of the round was withheld (``review.exclude``,
+      or not read): the reviewers were given names and line counts only.
     * ``none``: no reviewer ran against this snapshot (none configured, none
-      run since it was taken, or every entry predates this version).
+      run since it was taken).
 
     ``coverage.change`` -- **the whole change under review**.
 
@@ -742,6 +809,7 @@ def _coverage(
       non-incremental snapshot (empty ``incremental_from``) has been reviewed
       with ``round: complete`` and at least one reviewer of *that* snapshot
       ``ok``.
+    * ``withheld``: this round took the whole change, and was ``withheld``.
     * ``complete``: that has happened, or no round was ever unverified.
     * ``none``: nothing on this workflow and branch has been reviewed yet.
 
@@ -765,20 +833,19 @@ def _coverage(
     whole change to somebody.
 
     Every value above is derived from the entries stamped with *this*
-    snapshot. The reviewer table is not that set: ``_merge_runs`` keeps a
-    reviewer that did not run this time so the table stays complete, and
-    ``review consolidate`` starts from the previous round's table -- so
-    deriving coverage from all of it would answer for a snapshot nobody has
+    snapshot. The reviewer table may hold a reviewer that did not run
+    this time, so deriving coverage from all of it would answer for a snapshot nobody has
     read. ``read_reports`` already discards a report by its stamp; this is the
     same check on the entry that report came with.
     """
     current = _current_runs(runs, meta)
     # Entries with no delivery are left out rather than guessed at: a run that
-    # fell over before its prompt was built, and every round recorded before
-    # this version, genuinely have no answer to give.
+    # fell over before its prompt was built has no answer to give.
     deliveries = [str(run.get("delivery") or "") for run in current if run.get("delivery")]
     if "file" in deliveries:
         this_round = "unverified"
+    elif deliveries and nothing_shown(meta):
+        this_round = "withheld"
     elif deliveries:
         this_round = "complete"
     else:
@@ -806,6 +873,8 @@ def _coverage(
         change = "unverified"
     elif this_round == "none" and not carried_mark:
         change = "none"
+    elif this_round == "withheld" and not meta.get("incremental_from"):
+        change = "withheld"
     else:
         change = "complete"
 
@@ -815,10 +884,8 @@ def _coverage(
         "change": change,
         "unverified_since": unverified_since,
         "change_chars": change_chars,
-        # The limit the size beside it was measured against. ``null`` where
-        # ``change_chars`` is, and for a round recorded before the limit was
-        # configurable -- the answer was 120,000 then, but nothing wrote it
-        # down and this will not invent it.
+        # The limit the size beside it was measured against, ``null`` where
+        # ``change_chars`` is.
         "inline_chars": inline_chars,
     }
 
@@ -857,14 +924,12 @@ def _measured_chars(current: Sequence[Dict[str, Any]]) -> Tuple[Optional[int], O
     """``(change_chars, inline_chars)`` of this snapshot's round, or ``(None, None)`` when no run measured it.
 
     Both numbers come off the entry that decided the mark -- the first one
-    handed a file when there is one, any measured entry otherwise. The limit
-    is no longer one number per round: ``--only`` re-runs a reviewer and
-    ``_merge_runs`` puts the fresh entry ahead of the retained ones, so one
-    snapshot's entries can carry limits from two configurations. Reading the
-    pair off one entry, and that the one whose delivery made the round
-    unverified, keeps it one round's two numbers and never one round's size
-    against another's limit -- a line naming a limit the size beside it does
-    not exceed contradicts itself.
+    handed a file when there is one, any measured entry otherwise. The limit is
+    not one number per round: one snapshot's entries can carry limits from two
+    configurations. Reading the pair off one entry, and that the one whose
+    delivery made the round unverified, keeps it one round's two numbers and
+    never one round's size against another's limit -- a line naming a limit the
+    size beside it does not exceed contradicts itself.
     """
     measured = [run for run in current if run.get("delivery")]
     decided = next(
@@ -881,8 +946,7 @@ def _budget_chars(current: Sequence[Dict[str, Any]]) -> Optional[int]:
 
     Not ``coverage.change_chars``, which is the body a reviewer was handed: on
     the design path the budget counted the plan and the request together and
-    the body handed over was the plan alone. A report that printed the second
-    number beside "over review.context.max_chars" would contradict itself.
+    the body handed over was the plan alone.
     ``None`` when no run recorded one -- the same answer coverage gives.
     """
     for run in current:
@@ -895,8 +959,7 @@ def _budget_chars(current: Sequence[Dict[str, Any]]) -> Optional[int]:
 def _current_runs(runs: Sequence[Dict[str, Any]], meta: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The entries stamped with this snapshot -- the only ones it is judged on.
 
-    The reviewer table is not that set: ``_merge_runs`` keeps a reviewer that
-    did not run this time so the table stays complete. Coverage and the
+    The reviewer table may hold a reviewer that did not run this time. Coverage and the
     ``snapshot_`` counts both read this subset, so that the coverage line and
     the tally printed beside it describe the same snapshot.
     """
@@ -910,13 +973,12 @@ def _counts(
 ) -> Dict[str, Any]:
     """Finding and reviewer tallies -- the reviewers counted twice, by design.
 
-    ``reviewers_*`` is the whole table, which deliberately outlives the round;
-    ``snapshot_reviewers_*`` is the subset stamped with the snapshot this
-    report is about, the set ``_coverage`` answers from. They differ after
-    ``--only``, and on a snapshot nobody has run against, and quoting one where
-    the other is meant makes one report describe two snapshots. Both are named
-    so neither can be read as the other; ``snapshot_reviewers`` reads the one
-    that goes with a coverage value.
+    ``reviewers_*`` is the whole table; ``snapshot_reviewers_*`` is the subset
+    stamped with the snapshot this report is about, the set ``_coverage``
+    answers from. They differ on a snapshot not every entry ran against, and
+    quoting one where the other is meant makes one report describe two
+    snapshots. Both are named so neither can be read as the other;
+    ``snapshot_reviewers`` reads the one that goes with a coverage value.
     """
     by_severity = dict.fromkeys(SEVERITIES, 0)
     for finding in findings:
@@ -939,419 +1001,6 @@ def _counts(
             1 for run in entries if run.get("status") not in ("ok", "partial")
         )
     return counts
-
-
-def _over_budget_line(snapshot: Dict[str, Any]) -> str:
-    """That this round only ran because a human said so.
-
-    It says who, because that is the part a reader of the report cannot see
-    anywhere else: the orchestrator is told not to reach for ``--force``, so a
-    round carrying this mark was a person's decision and the report has to
-    name it as one. The size is the one the budget measured, recorded beside
-    the flag it decided -- not ``coverage.change_chars``, which answers the
-    other question this line is not about. See ``_budget_chars``.
-    """
-    chars = snapshot.get("budget_chars")
-    return "- Change: %s chars, over review.context.max_chars -- reviewed only because --force was given" % (
-        ws.fmt_size(chars)
-    )
-
-
-def _reviewer_lines(counts: Dict[str, Any]) -> List[str]:
-    """The table's tally, and this snapshot's when the two differ.
-
-    A single unnamed "Reviewers: 2 ok / 2 total" beside a coverage line about
-    this snapshot is the report describing two snapshots at once -- the table
-    outlives the round on purpose (``_merge_runs``), so after ``--only``, or on
-    a snapshot nobody has run against, its tally is not this snapshot's. When
-    the totals match, so do the sets: the scoped entries are a subset of the
-    table, so one line says both. A report from before the scoped counts has
-    only the one tally, and gets the line it always had.
-    """
-    lines = ["- Reviewers: %s" % _tally(counts, "")]
-    scoped = counts.get("snapshot_reviewers_total")
-    if scoped is not None and scoped != counts.get("reviewers_total"):
-        lines.append("- Reviewers of this snapshot: %s" % _tally(counts, "snapshot_"))
-    return lines
-
-
-def _tally(counts: Dict[str, Any], prefix: str) -> str:
-    line = "%s ok / %s total" % (
-        counts.get(prefix + "reviewers_ok"),
-        counts.get(prefix + "reviewers_total"),
-    )
-    partial = int(counts.get(prefix + "reviewers_partial") or 0)
-    return line + (", %d partial" % partial if partial else "")
-
-
-def render_consolidation(data: Dict[str, Any]) -> str:
-    lines = _summary_lines(data)
-    lines += _reviewer_table(data.get("reviewers", []))
-    surrounding = data.get("surrounding")
-    if isinstance(surrounding, dict):
-        lines += _surrounding_section(surrounding)
-    lines += _duplicates_section(data.get("duplicate_candidates") or [])
-    lines += ["", "## Findings", ""]
-    if not data.get("findings"):
-        lines.append("No findings were reported.")
-    for finding in data.get("findings", []):
-        lines += _finding_block(finding)
-    lines += _pre_existing_section(data.get("pre_existing") or [])
-    return "\n".join(lines).rstrip() + "\n"
-
-
-#: The longest problem a brief line shows, ``...`` included.
-BRIEF_PROBLEM_CHARS = 140
-
-
-def _one_line(text: Any, limit: int = BRIEF_PROBLEM_CHARS) -> str:
-    """The first line of ``text``, cut to ``limit`` characters.
-
-    Ends in ``...`` (ASCII, so any console prints it) when anything was left
-    out, a later line included.
-    """
-    lines = str(text or "").strip().splitlines()
-    first = lines[0].strip() if lines else ""
-    if len(first) > limit or len(lines) > 1:
-        first = first[: limit - 3].rstrip() + "..."
-    return first
-
-
-def brief_findings(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """One short entry per finding: where it is, who saw it, and its problem in one line."""
-    return [
-        {
-            "id": finding.get("id"),
-            "severity": finding.get("severity"),
-            "category": finding.get("category", "general"),
-            "file": finding.get("file"),
-            "line": finding.get("line"),
-            "reported_by": list(finding.get("reported_by", [])),
-            "triage": finding.get("triage", "needs-triage"),
-            "problem": _one_line(finding.get("problem", "")),
-            "possible_duplicates": list(dict.fromkeys(finding.get("possible_duplicates", []))),
-        }
-        for finding in data.get("findings", [])
-    ]
-
-
-def shown_duplicate_candidates(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The duplicate pairs whose findings are all in ``data["findings"]``.
-
-    A view narrowed by ``--accepted`` or by ids would otherwise point triage
-    at a finding it does not show.
-    """
-    shown = {finding.get("id") for finding in data.get("findings", [])}
-    return [pair for pair in data.get("duplicate_candidates") or [] if set(pair.get("ids", [])) <= shown]
-
-
-def render_brief(data: Dict[str, Any], command: str = "review show") -> str:
-    """The report's head and one line per finding, for triage to pick from.
-
-    Evidence and fixes are left out: ``<command> <id>`` prints a finding in
-    full. ``consolidated.md`` is still the whole report.
-    """
-    lines = _summary_lines(data)
-    shown = len(data.get("findings", []))
-    total = (data.get("counts") or {}).get("findings_total")
-    if isinstance(total, int) and shown != total:
-        # The head counts the whole report; a narrowed view says how much of it is listed.
-        lines.append("- Shown: %d of %d finding(s)" % (shown, total))
-    candidates = shown_duplicate_candidates(data)
-    if candidates:
-        lines += ["", "## Possible duplicates (confirm during triage)", ""]
-        lines += ["- %s  (%s)" % (" ~ ".join(pair["ids"]), pair.get("file", "?")) for pair in candidates]
-    lines += ["", "## Findings", ""]
-    entries = brief_findings(data)
-    if not entries:
-        lines.append("No findings were reported.")
-    for entry in entries:
-        line = entry.get("line")
-        lines.append(
-            "%s  %s  %s:%s  [%s]  %s  %s"
-            % (
-                entry["id"],
-                str(entry.get("severity") or "medium").upper(),
-                entry.get("file") or "?",
-                "n/a" if line in (None, "") else line,
-                ", ".join(entry["reported_by"]),
-                entry["triage"],
-                entry["problem"],
-            )
-        )
-    if entries:
-        lines += ["", "Full finding: %s <id> [<id> ...]" % command]
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def render_findings(data: Dict[str, Any], ids: Sequence[str]) -> str:
-    """The full block of each finding in ``ids``, in report order."""
-    wanted = set(ids)
-    lines: List[str] = []
-    for finding in data.get("findings", []):
-        if finding.get("id") in wanted:
-            lines += _finding_block(finding)
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _pre_existing_section(findings: Sequence[Dict[str, Any]]) -> List[str]:
-    """Problems that were there before the change, or nothing when there are none."""
-    if not findings:
-        return []
-    lines = [
-        "",
-        "## Pre-existing, not triaged",
-        "",
-        "Reported as there before this change and not made worse by it. Not part of",
-        "triage or the fix brief: file a follow-up for any worth fixing.",
-        "",
-    ]
-    for finding in findings:
-        lines += [
-            "### %s [%s]" % (finding.get("id", "?"), str(finding.get("severity") or "medium").upper()),
-            "",
-            "- Location: `%s`:%s" % (finding.get("file", "?"), finding.get("line", "n/a")),
-            "- Reported by: %s" % ", ".join(finding.get("reported_by", [])),
-            "- Problem: %s" % finding.get("problem", ""),
-            "- Impact: %s" % finding.get("impact", ""),
-            *_labelled("- ", "Recommended fix", finding.get("recommended_fix", "")),
-            "",
-        ]
-    return lines
-
-
-def _summary_lines(data: Dict[str, Any]) -> List[str]:
-    """The report's head: the round, its tallies, and what was measured about it."""
-    counts = data.get("counts", {})
-    lines = [
-        "# Consolidated review",
-        "",
-        "- Generated: %s" % data.get("generated_at"),
-        "- Iteration: %s" % data.get("iteration"),
-        "- Snapshot: %s" % str(data.get("snapshot", {}).get("sha256", ""))[:12],
-    ]
-    lines += _reviewer_lines(counts)
-    # Left out rather than reported as "none": a report written before this
-    # version recorded no coverage at all, and a line saying so would claim it
-    # had been measured and found empty.
-    coverage = data.get("coverage")
-    if isinstance(coverage, dict):
-        lines.append(coverage_headline(coverage, counts))
-    # Only when recorded, for the reason coverage is: a report from before the
-    # setting, or with it off, measured nothing about context.
-    surrounding = data.get("surrounding")
-    if isinstance(surrounding, dict):
-        lines.append(_surrounding_line(surrounding))
-    # Only when it happened. A line on every report saying a round was *not*
-    # over budget would bury the one round that was, and every report written
-    # before this existed would be claiming something nobody measured.
-    snapshot = data.get("snapshot") or {}
-    if snapshot.get("over_budget"):
-        lines.append(_over_budget_line(snapshot))
-    lines.append(
-        "- Findings: %s (%s duplicate report(s) merged)"
-        % (counts.get("findings_total"), counts.get("duplicates_merged"))
-    )
-    # Only when there are some: a report from before the category, or a round
-    # without one, has nothing to say about it.
-    pre_existing = data.get("pre_existing") or []
-    if pre_existing:
-        lines.append("- Pre-existing (not triaged): %d" % len(pre_existing))
-    return lines
-
-
-def _reviewer_table(runs: Sequence[Dict[str, Any]]) -> List[str]:
-    """The Reviewers section: one line per entry in the reviewer table."""
-    lines = ["", "## Reviewers", ""]
-    for run in runs:
-        status = run.get("status")
-        mark = "ok" if status == "ok" else ("PARTIAL" if status == "partial" else "FAILED")
-        lines.append(
-            "- %s [%s] %s / %s / %s -- %s"
-            % (
-                mark,
-                run.get("role"),
-                run.get("id"),
-                run.get("provider"),
-                run.get("model") or "unknown model",
-                (run.get("error") or "%s finding(s)" % run.get("findings", 0)),
-            )
-        )
-    return lines
-
-
-def _duplicates_section(candidates: Sequence[Dict[str, Any]]) -> List[str]:
-    """The possible duplicates for triage to confirm, or nothing when there are none."""
-    if not candidates:
-        return []
-    lines = [
-        "",
-        "## Possible duplicates (confirm during triage)",
-        "",
-        "Different reviewers quoting the same code. Auto-merge stays conservative on",
-        "purpose -- collapsing two distinct bugs hides one -- so these are suggestions.",
-        "Mark a confirmed one with `review triage <id> --status duplicate`.",
-        "",
-    ]
-    for pair in candidates:
-        lines.append(
-            "- %s  (`%s`, shared: %s)"
-            % (
-                " ~ ".join(pair["ids"]),
-                pair.get("file", "?"),
-                ", ".join("`%s`" % c for c in pair["shared_code"]),
-            )
-        )
-    return lines
-
-
-def _finding_block(finding: Dict[str, Any]) -> List[str]:
-    """One finding, as its own subsection."""
-    forced = []
-    if finding.get("forced"):
-        forced = ["- Severity forced from %s (%s)" % (finding.get("severity_reported"), finding["forced"])]
-    concrete = [
-        "- %s: %s" % (label, finding[key])
-        for label, key in (("Failing input", "failing_input"), ("Wrong result", "wrong_result"))
-        if finding.get(key)
-    ]
-    return [
-        "### %s [%s] %s" % (finding["id"], finding["severity"].upper(), finding.get("category", "general")),
-        "",
-        "- Location: `%s`:%s" % (finding.get("file", "?"), finding.get("line", "n/a")),
-        "- Reported by: %s" % ", ".join(finding.get("reported_by", [])),
-        "- Possible duplicate of: %s"
-        % (", ".join(dict.fromkeys(finding.get("possible_duplicates", []))) or "none"),
-        "- Triage: %s%s"
-        % (finding.get("triage", "needs-triage"), _note_suffix(finding.get("triage_note", ""))),
-        *forced,
-        *concrete,
-        "- Problem: %s" % finding.get("problem", ""),
-        "- Impact: %s" % finding.get("impact", ""),
-        *_labelled("- ", "Evidence", finding.get("evidence", "")),
-        *_labelled("- ", "Recommended fix", finding.get("recommended_fix", "")),
-        *_merged_report_lines(finding),
-        "",
-    ]
-
-
-def _merged_report_lines(finding: Dict[str, Any]) -> List[str]:
-    """Each report a merged finding came from, in its own words. Nothing for one report."""
-    reports = [entry for entry in finding.get("merged_reports") or [] if isinstance(entry, dict)]
-    if not reports:
-        return []
-    lines = ["- Merged from:"]
-    for entry in reports:
-        lines.append(
-            "  - %s (%s, line %s): %s"
-            % (entry.get("reviewer"), entry.get("severity"), entry.get("line") or "n/a", entry.get("problem"))
-        )
-        fix = str(entry.get("recommended_fix") or "").strip()
-        if fix:
-            lines += _labelled("    ", "Fix", fix)
-    return lines
-
-
-def _labelled(prefix: str, label: str, value: Any) -> List[str]:
-    """``<prefix><label>: <value>`` as markdown lines.
-
-    A value of several lines -- code in a fence, as Evidence and a fix may
-    hold -- goes on the lines below the label, indented as far as the text
-    after ``prefix``. That keeps it inside the list item: at column 0 the
-    code ends the list, and its closing fence opens a new block that swallows
-    the rest of the document.
-    """
-    text = str(value or "")
-    if "\n" not in text:
-        return ["%s%s: %s" % (prefix, label, text)]
-    indent = " " * len(prefix)
-    return ["%s%s:" % (prefix, label)] + [indent + line if line.strip() else "" for line in text.splitlines()]
-
-
-def surrounding_records(block: Dict[str, Any]) -> List[Tuple[str, Any]]:
-    """``(reviewer id, record)`` for every record a surrounding block holds.
-
-    One ``("", block)`` when the block is shared. Otherwise one pair per
-    reviewer, whose record is None where that reviewer ran with the setting
-    off. ``consolidated.md`` and ``review status`` both walk a block this way.
-    """
-    if block.get("shared") is False:
-        return list((block.get("by_reviewer") or {}).items())
-    return [("", block)]
-
-
-def listed(record: Dict[str, Any], key: str) -> List[Dict[str, Any]]:
-    """The mappings under ``record[key]``, and nothing else that list holds."""
-    return [entry for entry in record.get(key) or [] if isinstance(entry, dict)]
-
-
-def _surrounding_line(block: Dict[str, Any]) -> str:
-    """The headline form of the context this snapshot's reviewers were shown."""
-    if block.get("shared") is False:
-        parts = []
-        for reviewer_id, record in surrounding_records(block):
-            if isinstance(record, dict):
-                parts.append("%s: %s" % (reviewer_id, context_mod.brief(record)))
-            else:
-                parts.append("%s: none" % reviewer_id)
-        return "- Surrounding context: differs by reviewer -- %s" % "; ".join(parts)
-    return "- Surrounding context: enclosing -- %s" % context_mod.summary(block)
-
-
-def _surrounding_section(block: Dict[str, Any]) -> List[str]:
-    """Every symbol shown, every one left out, and every file not extracted, by name.
-
-    Only when there is a name to give. A reviewer that fell over before its
-    prompt was built is not here: the Reviewers table already says it failed.
-    """
-    if block.get("shared") is False:
-        records = surrounding_records(block)
-        if not any(
-            isinstance(record, dict)
-            and (record.get("adopted") or record.get("trimmed") or record.get("skipped"))
-            for _, record in records
-        ):
-            return []
-        lines = ["", "## Surrounding context"]
-        for reviewer_id, record in records:
-            lines += ["", "### %s" % reviewer_id, ""]
-            if not isinstance(record, dict):
-                lines.append("None (ran with review.context.surrounding none).")
-            else:
-                lines += _surrounding_names(record, "Shown")
-        return lines
-    if not (block.get("adopted") or block.get("trimmed") or block.get("skipped")):
-        return []
-    return ["", "## Surrounding context", "", *_surrounding_names(block, "Shown to every reviewer")]
-
-
-def _surrounding_names(record: Dict[str, Any], shown: str) -> List[str]:
-    lines: List[str] = []
-    adopted = listed(record, "adopted")
-    trimmed = listed(record, "trimmed")
-    if adopted:
-        lines.append(
-            "%s (%d symbol(s), %s chars):"
-            % (shown, len(adopted), ws.fmt_int(int(record.get("adopted_chars") or 0)))
-        )
-        lines += ["- %s" % context_mod.describe(c) for c in adopted]
-    else:
-        lines.append("Nothing adopted (%s)." % (record.get("reason") or "no budget"))
-    groups: Dict[str, List[Dict[str, Any]]] = {}
-    for candidate in trimmed:
-        groups.setdefault(str(candidate.get("reason") or "budget"), []).append(candidate)
-    for reason, members in groups.items():
-        lines += ["", "Left out (%s):" % reason]
-        lines += ["- %s" % context_mod.describe(c) for c in members]
-    skipped = listed(record, "skipped")
-    if skipped:
-        lines += ["", "Not extracted (%d file(s)):" % len(skipped)]
-        lines += ["- `%s` -- %s" % (entry.get("path"), entry.get("reason") or "?") for entry in skipped]
-    return lines
-
-
-def _note_suffix(note: str) -> str:
-    return " (%s)" % note if note else ""
 
 
 #: ``findings_signature`` of a round that found nothing.
@@ -1386,7 +1035,7 @@ def set_triage(
     """Record a triage decision on ``finding_id``.
 
     With ``scope`` or ``not_`` given -- lists, possibly empty; the CLI gives
-    both for an ``accepted`` code finding and neither otherwise (T4) -- the
+    both for an ``accepted`` code finding and neither otherwise -- the
     finding also keeps ``triage_note_sha256`` (of the note's UTF-8 bytes),
     ``triage_scope`` and ``triage_not``. With both None it drops any it had.
     """
@@ -1418,12 +1067,11 @@ def round_key(data: Dict[str, Any]) -> Tuple[str, str]:
 
     The sha alone does not name a round. Freezing the same plan or the same
     tree again repeats it, and the round id is what tells the two rounds
-    apart. The surrounding-context side of a measured pair is deliberately
-    not part of it: the pair reads one freeze twice and is one round.
+    apart.
 
     Taken from the report's content, never its file name, so the archive and
     the live report of one round compare equal. ``("", "")`` for a report
-    written before anything was frozen.
+    that names no snapshot.
     """
     snapshot = data.get("snapshot")
     # A mangled entry is no round, rather than a crash in every reader of the archive.
@@ -1447,7 +1095,7 @@ def update_consolidation(
     report as it was.
 
     Two writers that each read the report, changed their copy and wrote it
-    back lost whichever decision was written first: two ``review triage``
+    back lost whichever decision was written first: two ``triage``
     calls side by side, or a triage made while a round was being built. The
     lock is not re-entrant, so ``change`` must not call this again.
     """
@@ -1471,9 +1119,8 @@ def save_consolidation(workspace: ws.Workspace, data: Dict[str, Any]) -> str:
     a re-consolidation, a triage. Only the json is archived: the markdown is
     a rendering of it.
 
-    A report with no snapshot sha gets no copy and ``""`` back. It was written
-    before anything was frozen, so there is no round it could belong to, and
-    no reviewer event will ever ask for it. Nor does one built for another
+    A report with no snapshot sha gets no copy and ``""`` back: there is no
+    round it could belong to. Nor does one built for another
     round than its own -- see ``_built_for_another_round``.
     """
     ws.write_json(workspace.consolidated_json_path, data)
@@ -1509,12 +1156,10 @@ def recorded_rounds(workspace: ws.Workspace) -> List[Dict[str, Any]]:
     """Every round's report this workspace still has, one per round.
 
     The archived copies and the live report, which wins where both name one
-    round: it is the same record, and the live one is what ``review status``
-    shows. A workflow from before the archive existed has only the live
-    report, and is read as one round. A live report built for another round
-    than its own is no round's, and is left out rather than standing in for
-    the round whose id it carries. Each entry is a copy of the report with
-    ``live`` added.
+    round: it is the same record, and the live one is what ``status``
+    shows. A live report built for another round than its own is no round's,
+    and is left out rather than standing in for the round whose id it
+    carries. Each entry is a copy of the report with ``live`` added.
     """
     rounds: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for path in ws.list_files(workspace.rounds_dir, ".json"):
@@ -1539,49 +1184,6 @@ def unresolved_blocking(
             continue
         blocking.append(finding)
     return blocking
-
-
-def render_fix_brief(data: Dict[str, Any], title: str = "Fix these accepted findings") -> str:
-    """The prompt payload handed to the Review Fixer: accepted findings only.
-
-    Every line here is billed twice: once as the reviewer's output and again
-    as the fixer's input. So a field that is empty is omitted rather than sent
-    as a label with nothing after it, and who reported a finding is dropped --
-    the fixer's job is the same whoever noticed.
-
-    ``title`` is the one thing a design brief needs to say differently: the
-    findings are about a plan, so what is being asked for is a revision rather
-    than a fix, and every item below the heading reads the same either way.
-    """
-    findings = accepted_findings(data)
-    if not findings:
-        return "No accepted findings. Nothing to fix.\n"
-    lines = ["# %s" % title, ""]
-    for finding in findings:
-        lines += [
-            "## %s [%s] %s:%s"
-            % (
-                finding["id"],
-                finding["severity"].upper(),
-                finding.get("file", "?"),
-                finding.get("line", "n/a"),
-            ),
-            "",
-        ]
-        for label, key in (
-            ("Category", "category"),
-            ("Failing input", "failing_input"),
-            ("Wrong result", "wrong_result"),
-            ("Problem", "problem"),
-            ("Impact", "impact"),
-            ("Evidence", "evidence"),
-            ("Fix", "recommended_fix"),
-        ):
-            value = str(finding.get(key) or "").strip()
-            if value:
-                lines += _labelled("- ", label, value)
-        lines.append("")
-    return "\n".join(lines)
 
 
 def summarise_runs(runs: Sequence[ReviewerRun]) -> Tuple[int, int, int]:

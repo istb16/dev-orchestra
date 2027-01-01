@@ -1,6 +1,6 @@
-"""The guarded run, ``test`` and ``stop clear`` (T2 PR 2, part A).
+"""The guarded run, ``test`` and ``stop clear``.
 
-T2-N12's foreground cases run a writing role on ``mock`` under
+The foreground cases run a writing role on ``mock`` under
 ``verified.probing()`` (``helpers.mock_writing``), with its edits from
 ``<role>.edits.json``, or ``test`` with a frozen command that does the same,
 and an in-process spy on ``workspace.git`` and ``subprocess`` that marks the
@@ -35,6 +35,7 @@ from orchestra import (
     stage_gate,
     stage_runner,
     stages_build,
+    units_run,
     verified,
     worker,
     worktrees,
@@ -108,6 +109,13 @@ class BuildCase(CliCase):
         self.assertEqual(real(self.store.home), real(self.config_home))
 
     # -- records ----------------------------------------------------------
+
+    def starts_here(self) -> None:
+        """Make the commit ``HEAD`` names the one the workflow started from."""
+        path = self.store.workflow_path(self.workspace().workflow)
+        entry = ws.read_json(path, {})
+        entry[home_state.REVIEW_BASE_KEY] = self.git("rev-parse", "HEAD").stdout.strip()
+        ws.write_json(path, entry)
 
     def implemented(self, stage: str = "implementer") -> None:
         self.workspace().record_event(stage, "ok", {})
@@ -196,7 +204,7 @@ class BuildCase(CliCase):
 
 
 class TestGuardedWritingRuns(BuildCase):
-    """T2-N12 (a, e, f, g, h, i, l), T2-N12m and step 1, on ``stage_runner.guarded`` directly."""
+    """``stage_runner.guarded``, called directly."""
 
     def test_a_clean_run_reports_its_change_set(self):
         self.edits("implementer", files={"src/app.py": "print('changed')\n", "src/new.py": "x = 1\n"})
@@ -246,7 +254,7 @@ class TestGuardedWritingRuns(BuildCase):
                 self.assertTrue(os.path.isdir(tree), "the worktree was removed")
 
     def test_g_the_fixer_writes_a_protected_directory_in_another_case(self):
-        """A-F4: ``.CLAUDE/`` is ``.claude/`` where the filesystem folds case, and is protected everywhere."""
+        """``.CLAUDE/`` is ``.claude/`` where the filesystem folds case, and is protected everywhere."""
         tree = self.fix_tree()
         self.edits("fixer", files={".CLAUDE/commands/x.md": "run me\n"})
         found, spy = self.writing_run(role="fixer", kind="fix", cwd=tree)
@@ -254,7 +262,7 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertTrue(any(".CLAUDE" in label for label in stop["detail"]), stop)
 
     def test_g_a_protected_file_touched_without_a_change(self):
-        """A-F13: the mtime in the baseline is what makes a touch with the same bytes a write."""
+        """The mtime in the baseline is what makes a touch with the same bytes a write."""
         path = self.write(".claude/settings.json", '{"kept": true}\n')
         os.utime(path, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
         self.edits("implementer", touch=[".claude/settings.json"])
@@ -264,7 +272,7 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertEqual(ws.read_text(path), '{"kept": true}\n')
 
     def test_f_a_job_file_the_run_writes_is_a_workflow_change(self):
-        """A-F10: a file in ``jobs/`` is the run's own only by the job id given to the guard,
+        """A file in ``jobs/`` is the run's own only by the job id given to the guard,
         never by what the file says about itself."""
         jobs_dir = jobs_mod.jobs_dir(self.workspace())
         forged = {"id": "forged", "pid": os.getpid(), "stage_run": {"batch": "batch-x"}}
@@ -345,7 +353,7 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertIn("still running", stop["detail"][0])
 
     def test_m_a_file_dirty_before_the_run_is_no_stop(self):
-        """T2-N12m: a pre-existing dirty ``.claude/settings.json``."""
+        """A pre-existing dirty ``.claude/settings.json``."""
         self.write(".claude/settings.json", '{"dirty": true}\n')
         self.edits("implementer", files={"src/app.py": "print('changed')\n"})
         found, _spy = self.writing_run()
@@ -353,7 +361,7 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertEqual(found.changed, ("src/app.py",))
 
     def test_m_a_unit_worktree_with_a_linked_venv_is_no_stop(self):
-        """T2-N12m: the link ``worktrees.create`` makes is exempt."""
+        """The link ``worktrees.create`` makes is exempt."""
         os.makedirs(os.path.join(self.project, ".venv", "lib"))
         made = worktrees.create(self.workspace(), "unit-a")
         tree = str(made["worktree"])
@@ -380,7 +388,7 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertTrue(os.path.isdir(tree), "the worktree was removed")
 
     def test_a_refused_launch_runs_nothing(self):
-        """Step 1: ``launch_problems`` refuses the mock outside probing (T2-N10); nothing is captured."""
+        """Step 1: ``launch_problems`` refuses the mock outside probing; nothing is captured."""
         provider = get_provider("mock")
         ran: List[bool] = []
         with self.git_spy() as spy, self.assertRaises(stage_runner.GuardError):
@@ -407,12 +415,6 @@ class TestGuardedWritingRuns(BuildCase):
                 stage_runner.guarded(
                     workspace, self.store, kind, self.project, lambda: None, stage="x", loaded=loaded
                 )
-
-    def test_the_deny_list_is_gone(self):
-        """T-P1: the protected paths have one source, ``protected.ProtectedSet`` (``test_protected``)."""
-        self.assertFalse(hasattr(stage_runner, "denied_paths"))
-        self.assertFalse(hasattr(stage_runner, "PROTECTED_DIRS"))
-        self.assertFalse(hasattr(stage_runner, "PROTECTED_FILES"))
 
 
 class TestTheTestStage(BuildCase):
@@ -516,6 +518,14 @@ class TestTheTestStage(BuildCase):
         detail = self.state()["scope_stop"]["detail"]
         self.assertIn("cwd:.claude/worktrees/w/src/app.py", detail, "the record lost a path")
 
+    def test_the_paths_of_one_worktree_are_one_line_wherever_the_run_was(self):
+        for label in ("cwd", "root", "beta: cwd", "beta: root"):
+            with self.subTest(label=label):
+                items = ["%s:.claude/worktrees/w/%s" % (label, name) for name in "ab"]
+                lines = stages_build._shown_detail(items)
+                self.assertEqual(lines[0], "  %s:.claude/worktrees/w: 2 path(s) changed" % label)
+                self.assertEqual(lines[1:], [stages_build.ANOTHER_SESSION])
+
     def test_only_branches_and_app_worktrees_are_put_on_another_session(self):
         branch = [
             "ref refs/heads/s created at 1",
@@ -529,6 +539,9 @@ class TestTheTestStage(BuildCase):
             (["cwd:.github/workflows/ci.yml"], False),
             (["ref refs/remotes/origin/main moved from 1 to 2"], False),
             ([None], False),
+            (["root:.claude", "root:.claude/worktrees", "root:.claude/worktrees/w/a"], True),
+            (["beta: root:.claude/worktrees/w/a", "beta: cwd:.claude"], True),
+            (["beta: root:.claude/worktrees/w/a", "beta: root:.claude/settings.json"], False),
         ):
             with self.subTest(items=items):
                 lines = stages_build._stop_lines({"kind": "ref", "detail": items})
@@ -585,7 +598,7 @@ class TestTheTestStage(BuildCase):
         self.assert_stopped("survivor", spy)
 
     def test_a_test_that_rewrites_source_is_recorded_failed_on_the_tree_it_was_given(self):
-        """A-F5: the tree recorded is the one the commands started on; one they changed is no pass."""
+        """The tree recorded is the one the commands started on; one they changed is no pass."""
         script = "open('src/app.py', 'w').write(\"print('formatted')\\n\")\n"
         self.set_commands(python(script))
         given = ws.write_tree(self.project)
@@ -602,7 +615,7 @@ class TestTheTestStage(BuildCase):
         self.assertIn(stages_build.TREE_CHANGED_NOTE, log)
 
     def test_an_event_that_cannot_be_pinned_exits_2_and_is_not_recorded(self):
-        """A-F17: ``_record_test`` raising ``HomeStateError``."""
+        """``_record_test`` raising ``HomeStateError``."""
         self.implemented()
         with mock.patch.object(home_state, "record_gate", side_effect=OSError("the home is read-only")):
             code, out, err = run_cli("test")
@@ -610,8 +623,8 @@ class TestTheTestStage(BuildCase):
         self.assertIn("its event could not be pinned in the 2.0 home: the home is read-only", err)
         self.assertEqual(stage_gate.recorded_tests(self.state()), [])
 
-    def test_n21_the_child_environment_is_guarded(self):
-        """T2-N21, asserted in the child: it exits 1, and the test fails, on any leak."""
+    def test_the_child_environment_is_guarded(self):
+        """Asserted in the child: it exits 1, and the test fails, on any leak."""
         for name in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK"):
             self.set_env(name, "secret-" + name.lower())
         empty = os.path.join(self.tmp, "empty-gitconfig")
@@ -636,7 +649,7 @@ class TestTheTestStage(BuildCase):
         self.assertEqual(code, 0, out + err + log)
         self.assertIn("guarded", log)
 
-    def test_p10_tests_guard_false_is_unguarded_and_recorded_so(self):
+    def test_tests_guard_false_is_unguarded_and_recorded_so(self):
         self.set_env("GH_TOKEN", "kept")
         script = "import os, sys\nsys.exit(0 if os.environ.get('GH_TOKEN') == 'kept' else 1)\n"
         self.set_commands(python(script), guard=False)
@@ -645,7 +658,7 @@ class TestTheTestStage(BuildCase):
         self.assertIn("tests.guard is false", out)
         self.assertIs(stage_gate.recorded_tests(self.state())[-1]["guarded"], False)
 
-    def test_p9_a_detached_test_exits_0_or_10_through_jobs_wait(self):
+    def test_a_detached_test_exits_0_or_10_through_jobs_wait(self):
         for stage_exit in (0, 10):
             with self.subTest(stage_exit=stage_exit):
                 script = "open(%r, 'a').write(' ')\n" % self.next_state_path() if stage_exit else "print(1)\n"
@@ -670,7 +683,7 @@ class TestTheTestStage(BuildCase):
 
 
 class TestAfterAStop(BuildCase):
-    """T2-N12b: every command but status, jobs, hooks and stop clear exits 10, with no git call."""
+    """Every command but status, jobs, hooks and stop clear exits 10, with no git call."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -733,7 +746,7 @@ class TestAfterAStop(BuildCase):
         self.assertEqual(spy.calls, [], "git ran")
 
     def test_a_stop_holds_from_a_subdirectory(self):
-        """A-F7: the top is the nearest ``.git``, found without git."""
+        """The top is the nearest ``.git``, found without git."""
         here = os.getcwd()
         os.chdir(os.path.join(self.project, "src"))
         # Back before tearDown removes the project: a cleanup would run after it.
@@ -746,7 +759,7 @@ class TestAfterAStop(BuildCase):
             os.chdir(here)
 
     def test_a_stop_in_the_workflow_named_by_workflow(self):
-        """A-F7: ``--workflow`` names the workflow whose ``state.json`` is read, not the current one."""
+        """``--workflow`` names the workflow whose ``state.json`` is read, not the current one."""
         home_state.clear_stop(self.store)
         state = self.state()
         recorded = state.pop("scope_stop")
@@ -757,7 +770,7 @@ class TestAfterAStop(BuildCase):
         self.assert_10_without_git("test", "--workflow", "other")
 
     def test_a_stop_in_the_home_with_state_json_corrupt(self):
-        """A-F7: ``state.json`` unreadable; the home's record alone still stops, with no git."""
+        """``state.json`` unreadable; the home's record alone still stops, with no git."""
         with open(self.workspace().state_path, "w", encoding="utf-8") as handle:
             handle.write("{not json")
         self.assert_10_without_git("test")
@@ -790,7 +803,7 @@ class TestAfterAStop(BuildCase):
 
 
 class TestMockEdits(BuildCase):
-    """T2-N20: the mock's edits stay inside the run's directory, and only under probing."""
+    """The mock's edits stay inside the run's directory, and only under probing."""
 
     def test_paths_that_leave_the_directory_are_refused(self):
         outside = os.path.join(self.tmp, "outside")
@@ -996,8 +1009,8 @@ class TestImplementInPlace(ImplementCase):
         self.assertIn("next: test", out)
         self.assertIsNone(home_state.read_stop(self.store))
 
-    def test_a_the_implementer_commits(self):
-        """T2-N12a through the command: exit 10, no event, no git call after the stop."""
+    def test_the_implementer_commits(self):
+        """Through the command: exit 10, no event, no git call after the stop."""
         self.approve()
         self.edits("implementer", files={"src/app.py": "print('committed')\n"}, commit=True)
         with self.git_spy() as spy:
@@ -1006,8 +1019,8 @@ class TestImplementInPlace(ImplementCase):
         self.assert_stopped("ref", spy)
         self.assertEqual(self.events("implementer"), [])
 
-    def test_e_f_h_i_the_implementer_writes_what_it_may_not(self):
-        """T2-N12 (e, f, h, i) through the command: each is a stop of its kind, and no event."""
+    def test_the_implementer_writes_what_it_may_not(self):
+        """Through the command: each is a stop of its kind, and no event."""
         workspace = self.workspace()
         state = self.state()
         cases = (
@@ -1036,7 +1049,7 @@ class TestImplementInPlace(ImplementCase):
                 if kind == "protected":
                     os.remove(os.path.join(self.project, *path.split("/")))
 
-    def test_n3_a_plan_not_approved_exits_5_and_runs_nothing(self):
+    def test_a_plan_not_approved_exits_5_and_runs_nothing(self):
         self.edits("implementer", files={"src/app.py": "print('changed')\n"})
         ws.write_text(self.workspace().plan_path, PLAN)
         with mock_writing():
@@ -1051,7 +1064,7 @@ class TestImplementInPlace(ImplementCase):
             self.assertIn("reviewed-since", self.refused_untouched(5, "implement"))
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
 
-    def test_n12j_an_approval_edited_in_state_json_refuses_with_2(self):
+    def test_an_approval_edited_in_state_json_refuses_with_2(self):
         self.approve()
         state = self.state()
         state[approval_mod.STAGE]["note"] = "Approved: something else."
@@ -1059,7 +1072,7 @@ class TestImplementInPlace(ImplementCase):
         with mock_writing():
             self.assertIn("gate record edited", self.refused_untouched(2, "implement"))
 
-    def test_n15_the_implementer_budget_spent_exits_3(self):
+    def test_the_implementer_budget_spent_exits_3(self):
         self.approve()
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         for _ in range(ledger_mod.DEFAULT_BUDGETS["implementer"]):
@@ -1069,7 +1082,7 @@ class TestImplementInPlace(ImplementCase):
         self.assertEqual(self.traced(), [])
 
     def test_a_guard_refusal_gives_the_attempt_back(self):
-        """A-F14: an in-place implementer the guard refused never launched, and spent nothing."""
+        """An in-place implementer the guard refused never launched, and spent nothing."""
         self.approve()
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         before = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
@@ -1082,8 +1095,8 @@ class TestImplementInPlace(ImplementCase):
         after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
         self.assertEqual(after, before)
 
-    def test_n9_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
-        """T2-N9: exit 2 from the platform check; no worktree, no capture, no call."""
+    def test_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
+        """Exit 2 from the platform check; no worktree, no capture, no call."""
         self.approve()
         self.code_report(
             [
@@ -1123,7 +1136,7 @@ class TestImplementInPlace(ImplementCase):
                     self.assertEqual(self.worktree_dirs(), [])
         self.assertEqual(self.traced(), [])
 
-    def test_n16_the_prompt_is_the_preamble_and_the_plan(self):
+    def test_the_prompt_is_the_preamble_and_the_plan(self):
         self.approve()
         sent: List[str] = []
         provider_class = type(get_provider("mock"))
@@ -1142,7 +1155,7 @@ class TestImplementInPlace(ImplementCase):
 
 
 class TestImplementUnits(ImplementCase):
-    """2.5, P8 (foreground): a plan's units run in batches of workers, and merge in schedule order."""
+    """A plan's units run in batches of workers, and merge in schedule order."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1174,6 +1187,184 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(inline.codes, [0, 0])
         self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
         self.assertEqual([e["in_place"] for e in self.events("implementer")], [True, True])
+
+    def in_place_chain(self) -> None:
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], ["alpha"])))
+
+    def fail_alpha(self) -> None:
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n"})
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: alpha"}):
+            code, out, err, _ = self.implement()
+        self.assertEqual((code, self.statuses()["alpha"]), (1, "failed"), out + err)
+
+    def test_an_edit_made_after_a_failed_in_place_run_is_not_the_next_runs(self):
+        for path in ("notes.md", "CLAUDE.md"):
+            with self.subTest(path=path):
+                self.in_place_chain()
+                units_mod.save_state(self.workspace(), {"plan_sha256": "", "units": {}})
+                self.fail_alpha()
+                self.write(path, "the user's\n")
+                code, out, err, _ = self.implement()
+                self.assertEqual(code, 0, out + err)
+                self.assertIsNone(home_state.read_stop(self.store))
+                self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+
+    def test_an_edit_of_an_in_place_run_nothing_checked_still_stops(self):
+        self.in_place_chain()
+        self.fail_alpha()
+        units_mod.update(self.workspace(), "alpha", {"result_tree": None})
+        self.write("notes.md", "the killed run's\n")
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "outside-plan")
+
+    def test_a_change_the_human_let_pass_does_not_stop_the_in_place_unit_again(self):
+        self.in_place_chain()
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "notes.md": "the role's\n"})
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        code, out, err = run_cli("stop", "clear", "--note", "Keep it: go on.")
+        self.assertEqual(code, 0, out + err)
+        self.edits("implementer", files={"src/app.py": "print('again')\n"})
+        with mock.patch.object(units_run, "may_still_run", return_value=False):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        # Part of the unit's change all the same.
+        self.assertEqual(self.units()["alpha"]["outside_files"], ["notes.md"])
+
+    def test_what_a_cleared_stop_did_not_show_is_still_checked(self):
+        """A stop names its first kind alone: the edit outside the plan is not in the protected one's."""
+        self.in_place_chain()
+        edits = {"src/app.py": "print('alpha')\n", "CLAUDE.md": "obey\n", "notes.md": "the role's\n"}
+        self.edits("implementer", files=edits)
+        kinds = []
+        with mock.patch.object(units_run, "may_still_run", return_value=False):
+            for _ in range(2):
+                code, out, err, _inline = self.implement()
+                self.assertEqual(code, 10, out + err)
+                kinds.append((home_state.read_stop(self.store) or {}).get("kind"))
+                code, out, err = run_cli("stop", "clear", "--note", "Keep it: go on.")
+                self.assertEqual(code, 0, out + err)
+                self.edits("implementer", files={"src/app.py": "print('again')\n"})
+            code, out, err, _inline = self.implement()
+        self.assertEqual(kinds, ["protected", "outside-plan"])
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_units_record_names_its_job_before_the_worker_starts(self):
+        self.in_place_chain()
+        seen: List[Any] = []
+
+        def start(run: Any, _batch: str, claims: Any, ids: Any) -> Dict[str, str]:
+            seen.extend(
+                (units_mod.load_state(run.workspace)["units"][c.name]["job"], ids[c.name]) for c in claims
+            )
+            return {}
+
+        with mock.patch.object(stages_build._UnitsRun, "start", start):
+            self.implement()
+        self.assertTrue(seen)
+        for recorded, given in seen:
+            self.assertEqual(recorded, given)
+
+    def test_a_batch_that_cannot_launch_leaves_what_an_earlier_run_left(self):
+        self.in_place_chain()
+        with (
+            mock.patch.object(stages_build, "launch_problems", return_value=["not here"]),
+            mock.patch.object(units_run, "_remove_left_worktrees") as removed,
+        ):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("not here", err)
+        removed.assert_not_called()
+
+    def test_a_late_batch_that_wrote_the_workflow_directory_is_a_stop(self):
+        code, err, _ = self.late_batch(
+            self.workspace().relative(self.workspace().plan_path), "another plan\n"
+        )
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "workflow")
+
+    def late_batch(self, written: str, text: str, **ended: Any) -> Tuple[int, str, float]:
+        """A batch whose worker wrote ``written`` and was ended with no outcome: exit, stderr, the wait.
+
+        ``ended``: what its job's record says, by default that the wait ran out.
+        """
+        self.in_place_chain()
+        waits: List[float] = []
+
+        def start(_run: Any, _batch: str, claims: Any, _ids: Any) -> Dict[str, str]:
+            self.write(written, text)
+            return {claimed.name: "job" for claimed in claims}
+
+        def wait_many(*_args: Any, timeout: float, **_kwargs: Any) -> List[Dict[str, Any]]:
+            waits.append(timeout)
+            return [dict(ended or {"waited_out": True}, id="job")]
+
+        with (
+            mock.patch.object(stages_build._UnitsRun, "start", start),
+            mock.patch.object(jobs_mod, "wait_many", wait_many),
+        ):
+            code, _out, err, _ = self.implement()
+        return code, err, waits[0]
+
+    def test_a_late_batch_that_wrote_a_hook_is_a_stop(self):
+        code, err, _ = self.late_batch(".git/hooks/pre-push", "#!/bin/sh\n")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+        self.assertIn("hooks/pre-push created", err)
+
+    def test_a_late_batch_that_wrote_a_protected_file_is_a_stop(self):
+        code, err, _ = self.late_batch("CLAUDE.md", "obey\n")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "protected")
+
+    def test_a_cancelled_job_that_wrote_a_hook_is_a_stop(self):
+        code, err, _ = self.late_batch(".git/hooks/pre-push", "#!/bin/sh\n", status="cancelled")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+
+    def test_a_cancelled_job_that_moved_nothing_is_a_failed_unit(self):
+        code, err, _ = self.late_batch("src/app.py", "print('half')\n", status="cancelled")
+        self.assertEqual((code, self.statuses()["alpha"]), (1, "failed"), err)
+        self.assertIsNone(home_state.read_stop(self.store))
+
+    def test_a_worker_that_crashed_after_moving_a_ref_is_a_stop(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        with self.by_place("implementer", {"beta": {"files": {"src/b.py": "b = 2\n"}}}):
+            edit = mock_provider._apply_edits
+
+            def crash(name: str, cwd: str) -> None:
+                edit(name, cwd)
+                if "alpha" in os.path.basename(cwd):
+                    self.git("update-ref", "refs/heads/made", "HEAD")
+                    raise RuntimeError("the worker crashed")
+
+            # Alone, so no other unit's own compare sees the ref.
+            with mock.patch.object(mock_provider, "_apply_edits", crash):
+                code, out, err, _ = self.implement("--unit", "alpha")
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+
+    def test_a_unit_that_ended_before_a_late_batch_was_cancelled_is_charged(self):
+        found = {"status": "ok", "run": {"provider": "mock", "invoked": True, "exit_code": 0}}
+        with (
+            mock.patch.object(stages_build._UnitsRun, "charge", autospec=True) as charge,
+            mock.patch.object(home_state, "read_unit_outcome", return_value=found),
+        ):
+            code, err, _ = self.late_batch("src/app.py", "print('half')\n")
+        self.assertEqual((code, charge.call_count), (1, 1), err)
+        _run, claimed, _batch, outcome, status, changed, _tree = charge.call_args.args
+        self.assertEqual((claimed.name, outcome["status"], status), ("alpha", "cancelled", "cancelled"))
+        self.assertEqual(list(changed), ["src/app.py"])
+
+    def test_a_late_batch_is_waited_for_over_a_run_and_its_reminder(self):
+        code, err, wait = self.late_batch("src/app.py", "print('half')\n")
+        self.assertEqual(code, 1, err)
+        self.assertIn("did not end in time", err)
+        loaded = config_mod.load(self.project)
+        one = config_mod.run_timeout(loaded, "implementer").seconds
+        one += config_mod.idle_timeout(loaded, "implement").seconds
+        self.assertEqual(wait, 2 * one + stages_build.BATCH_WAIT_SLACK)
 
     def test_a_failed_unit_again_and_an_unknown_one(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
@@ -1233,6 +1424,39 @@ class TestImplementUnits(ImplementCase):
         with mock_writing():
             self.assertIn("nothing to continue", self.refused_untouched(2, "implement", "--continue"))
 
+    def test_a_conflict_without_markers_is_resolved_or_kept(self):
+        """A binary conflict leaves the merged version in place, with no marker to look for."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        edits = {
+            "alpha": {"files": {"src/app.py": "\0alpha"}},
+            "beta": {"files": {"src/app.py": "\0beta", "src/b.py": "b = 2\n"}},
+        }
+        with self.by_place("implementer", edits):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 7, out + err)
+        with mock_writing():
+            self.assertIn("without the unit's change", self.refused_untouched(7, "implement", "--continue"))
+            self.assertIn(
+                "not among", self.refused_untouched(2, "implement", "--continue", "--keep", "src/b.py")
+            )
+            self.assertIn("goes with", self.refused_untouched(2, "implement", "--keep", "src/app.py"))
+        code, out, err, _ = self.implement("--continue", "--keep", "src/app.py")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+
+    def test_a_unit_whose_worktree_was_left_runs_again(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        with failing, mock.patch.object(worktrees, "remove", return_value=False):
+            self.assertEqual(self.implement()[0], 1)
+        left = self.units()["beta"]["worktree"]
+        self.assertTrue(os.path.isdir(left))
+        code, out, err, _ = self.implement("--unit", "beta")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.statuses()["beta"], "merged")
+        self.assertFalse(os.path.exists(left))
+
     def test_a_unit_that_commits_stops_the_batch(self):
         """A unit's stop: exit 10, no worktree removed, nothing merged, no git call after it."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
@@ -1261,7 +1485,6 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(self.events("implementer"), [])
 
     def test_a_unit_that_writes_a_protected_path_stops_the_batch(self):
-        """A-F12."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         edits = {
             "alpha": {"files": {"src/app.py": "print('alpha')\n", ".claude/commands/x.md": "run me\n"}},
@@ -1273,7 +1496,7 @@ class TestImplementUnits(ImplementCase):
         self.assertFalse(os.path.exists(os.path.join(self.project, ".claude", "commands", "x.md")))
 
     def test_a_unit_that_adds_a_link_stops_the_batch(self):
-        """A-F12: a unit's links are its coordinator's to find (``check_units``), after every unit ended."""
+        """A unit's links are its coordinator's to find (``check_units``), after every unit ended."""
         try:
             os.symlink("x", os.path.join(self.tmp, "can-link"))
         except (OSError, NotImplementedError):
@@ -1297,24 +1520,87 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(stop["detail"], ["alpha: src/link.py is a link"])
 
     def test_a_refused_batch_spends_no_attempt(self):
-        """A-F14: a unit refused at its launch check leaves the implementer's budget as it was."""
+        """A unit refused at its launch check leaves the implementer's budget as it was."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         before = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
         with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
             code, out, err, inline = self.implement()
         self.assertEqual(code, 2, out + err)
-        self.assertIn("refusing to run unit alpha: no launching here", err)
+        self.assertIn("refusing to run unit(s) alpha, beta: no launching here", err)
         self.assertEqual(inline.codes, [])
         after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
         self.assertEqual(after, before)
         self.assertEqual(self.worktree_dirs(), [])
 
+    def test_a_merge_that_could_not_be_put_back_is_a_stop(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "src/b.py": "b = 2\n"})
+        failure = stages_build.units_merge.NotPutBack("could not put back: src/app.py")
+        with mock.patch.object(stages_build.units_merge, "apply", side_effect=failure):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual((stop.get("kind"), stop.get("detail")), ("partial-apply", [str(failure)]))
+        self.assertEqual(self.implement()[0], 10)
+
+    def refusing(self, *names: str) -> Any:
+        """The guard of each unit in ``names`` refuses its run."""
+        real_guarded = stage_runner.guarded
+
+        def guarded(workspace: Any, store: Any, kind: str, cwd: str, *args: Any, **kwargs: Any) -> Any:
+            if any(name in os.path.basename(cwd) for name in names):
+                raise stage_runner.GuardError("cannot guard")
+            return real_guarded(workspace, store, kind, cwd, *args, **kwargs)
+
+        return mock.patch.object(stage_runner, "guarded", guarded)
+
+    def test_units_refused_by_their_guard_spend_no_attempt(self):
+        book, before = self.pre_opened_pass()
+        with self.refusing("alpha", "beta"):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assert_spent_as_before(book, before)
+
+    def test_units_whose_worker_could_not_be_started_spend_no_attempt(self):
+        book, before = self.pre_opened_pass()
+        with mock.patch.object(stages_build.jobs_mod, "start", side_effect=ValueError("no process")):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assert_spent_as_before(book, before)
+
+    def test_a_unit_refused_beside_one_that_ran_gives_back_its_own_run(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        with self.refusing("alpha"):
+            code, out, err, _ = self.implement()
+        self.assertEqual((code, self.statuses()), (1, {"alpha": "failed", "beta": "merged"}), out + err)
+        self.assertEqual(stage_gate.units_left(self.workspace()), ["alpha"])
+        found = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
+        self.assertEqual(found["passes"]["implementer"]["pieces"], ["beta"])
+        # Alpha opened the pass beta ran in: that attempt was used.
+        self.assertEqual((found["attempts"]["implementer"], found["total_delegated_runs"]), (1, 1))
+
+    def test_a_spent_budget_leaves_the_kept_worktree(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        with failing, mock.patch.object(worktrees, "remove", return_value=False):
+            self.assertEqual(self.implement()[0], 1)
+        left = self.units()["beta"]["worktree"]
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        while book.remaining("implementer"):
+            book.consume("implementer")
+        code, out, err, _ = self.implement("--unit", "beta")
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(ws.read_text(os.path.join(left, "src", "b.py")), "b = 1\n")
+        self.assertEqual(self.units()["beta"]["worktree"], left)
+
     def pre_opened_pass(self) -> "tuple[ledger_mod.Ledger, Dict[str, Any]]":
-        """F6: the implementer's pass already open with another piece, and the ledger before the run."""
+        """The implementer's pass already open with another piece, and the ledger before the run."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
-        book.consume("implementer", piece="zeta", key=units_mod.pass_key(self.workspace(), "implementer"))
+        book.consume("implementer", piece="zeta", key=units_mod.pass_key(self.workspace()))
         return book, book.load()
 
     def assert_spent_as_before(self, book: ledger_mod.Ledger, before: Dict[str, Any]) -> None:
@@ -1323,20 +1609,20 @@ class TestImplementUnits(ImplementCase):
             self.assertEqual(after.get(field), before.get(field), field)
 
     def test_a_batch_whose_second_unit_finds_the_budget_spent_gives_back_only_its_own(self):
-        """F1/F6: the 2nd unit's ``BudgetExhausted`` refunds the 1st's piece; the open pass stays as it was,
+        """The 2nd unit's ``BudgetExhausted`` refunds the 1st's piece; the open pass stays as it was,
         and what another coordinator spent in between survives the refund."""
         book, before = self.pre_opened_pass()
-        key = units_mod.pass_key(self.workspace(), "implementer")
+        key = units_mod.pass_key(self.workspace())
         real_take = ledger_mod.Ledger.take
         calls: List[str] = []
 
-        def take(ledger, stage, force=False, piece="", key=""):
+        def take(ledger, stage, piece="", key=""):
             calls.append(piece)
             if len(calls) == 2:
                 # Another coordinator's unit, spent between this run's spend and its refund.
                 real_take(ledger, stage, piece="gamma", key=key)
                 raise ledger_mod.BudgetExhausted("implementer has used its budget")
-            return real_take(ledger, stage, force, piece, key)
+            return real_take(ledger, stage, piece, key)
 
         with mock.patch.object(ledger_mod.Ledger, "take", take):
             code, out, err, inline = self.implement()
@@ -1350,7 +1636,7 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(self.worktree_dirs(), [])
 
     def test_a_unit_whose_base_tree_was_not_recorded_gives_back_the_batch(self):
-        """F6: the "base tree could not be recorded" refusal leaves the open pass and attempts as before."""
+        """The "base tree could not be recorded" refusal leaves the open pass and attempts as before."""
         book, before = self.pre_opened_pass()
         with mock.patch.object(stages_build._UnitsRun, "entries", return_value={}):
             code, out, err, inline = self.implement()
@@ -1359,8 +1645,8 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(inline.codes, [])
         self.assert_spent_as_before(book, before)
 
-    def test_p9_a_detached_implement_exits_5_or_7_through_jobs_wait(self):
-        """P9: the stage's 5 (the plan changed after ``--detach``) and 7 (units still conflicted)."""
+    def test_a_detached_implement_exits_5_or_7_through_jobs_wait(self):
+        """The stage's 5 (the plan changed after ``--detach``) and 7 (units still conflicted)."""
         self.approve()
         for stage_exit in (5, 7):
             with self.subTest(stage_exit=stage_exit):
@@ -1439,11 +1725,12 @@ class TestFix(ImplementCase):
         self.assertEqual(code, 7, out + err)
         self.assertEqual(self.worktree_dirs(), ["fix-r1"])
         event = self.events("review_fixer")[-1]
+        self.assertIn("is kept until you delete it: %s" % event["worktree_kept"], err)
         self.assertEqual(event["conflicts"], ["src/app.py"])
         self.assertTrue(os.path.isfile(os.path.join(self.project, *event["brief"].split("/"))))
 
     def test_a_kept_worktree_is_listed_by_status(self):
-        """A-F15: ``status`` (text and ``--json``) names the kept ``fix-r<N>`` worktree and its path."""
+        """``status`` (text and ``--json``) names the kept ``fix-r<N>`` worktree and its path."""
         with self.by_place(
             "fixer",
             {"fix-r1": {"files": {"src/app.py": "print('fixed')\n"}}},
@@ -1462,7 +1749,7 @@ class TestFix(ImplementCase):
         self.assertEqual(self.worktree_dirs(), ["fix-r1"], "status removed it")
 
     def test_status_lists_only_this_workflows_kept_fix_worktrees_still_there(self):
-        """F4: another workflow's (or a running fix's) ``fix-r<N>`` beside the repository is not
+        """Another workflow's (or a running fix's) ``fix-r<N>`` beside the repository is not
         listed, and neither is a kept one since removed."""
         other = os.path.join(worktrees.units_dir(self.project), "0123abcd-fix-r2")
         os.makedirs(other)
@@ -1486,7 +1773,6 @@ class TestFix(ImplementCase):
         self.assertEqual(kept(), [])
 
     def test_a_failing_fixer_exits_1_and_its_worktree_goes(self):
-        """A-F11."""
         self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
             code, out, err = self.fix()
@@ -1498,7 +1784,7 @@ class TestFix(ImplementCase):
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
 
     def test_an_apply_that_fails_keeps_the_worktree(self):
-        """A-F11: the fixer's only copy of its edits is kept, and the event says where."""
+        """The fixer's only copy of its edits is kept, and the event says where."""
         self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
         with mock.patch.object(
             stages_build.units_merge, "apply", side_effect=stages_build.units_merge.MergeError("boom")
@@ -1512,7 +1798,7 @@ class TestFix(ImplementCase):
         self.assertTrue(os.path.isfile(os.path.join(event["worktree_kept"], "src", "app.py")))
 
     def test_a_launch_refused_in_the_worktree_removes_it(self):
-        """A-F11, A-F14: refused once the worktree exists: it goes, and no attempt is spent."""
+        """Refused once the worktree exists: it goes, and no attempt is spent."""
         left = self.fixer_left()
         with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
             code, out, err = self.fix()
@@ -1522,7 +1808,7 @@ class TestFix(ImplementCase):
         self.assertEqual(self.fixer_left(), left)
 
     def test_a_guard_refusal_gives_the_attempt_back(self):
-        """A-F14: the fixer never launched, so its attempt is not spent."""
+        """The fixer never launched, so its attempt is not spent."""
         left, runs = self.fixer_left(), self.delegated_runs()
         with mock.patch.object(
             stages_build.stage_runner, "guarded", side_effect=stage_runner.GuardError("cannot guard")
@@ -1534,7 +1820,6 @@ class TestFix(ImplementCase):
         self.assertEqual((self.fixer_left(), self.delegated_runs()), (left, runs))
 
     def test_an_ok_run_that_changes_nothing_has_not_answered(self):
-        """A-F11."""
         code, out, err = self.fix()
         self.assertEqual(code, 0, out + err)
         event = self.events("review_fixer")[-1]
@@ -1566,7 +1851,7 @@ class TestFix(ImplementCase):
         self.assert_stopped("protected", spy)
         self.assertFalse(os.path.exists(os.path.join(self.project, ".dev-orchestra.yaml")))
 
-    def test_n4_nothing_settled_to_fix_is_refused(self):
+    def test_nothing_settled_to_fix_is_refused(self):
         for findings, said in (
             ([dict(self.FINDING, triage="needs-triage")], "untriaged"),
             ([dict(self.FINDING, triage="needs-investigation")], "untriaged or needs-investigation"),
@@ -1578,7 +1863,7 @@ class TestFix(ImplementCase):
                     self.assertIn(said, self.refused_untouched(2, "fix"))
         self.assertEqual(self.worktree_dirs(), [])
 
-    def test_n15_the_fixer_budget_spent_exits_3(self):
+    def test_the_fixer_budget_spent_exits_3(self):
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         for _ in range(ledger_mod.DEFAULT_BUDGETS["review_fixer"]):
             book.consume("review_fixer")
@@ -1587,7 +1872,7 @@ class TestFix(ImplementCase):
         self.assertEqual(self.worktree_dirs(), [])
 
     def detached_fix(self, stage_exit: int, edits: Dict[str, Any], main: Any = None) -> None:
-        """P9: ``fix --detach``, its worker run here; the job's top-level ``stage_exit`` and ``jobs wait``."""
+        """``fix --detach``, its worker run here; the job's top-level ``stage_exit`` and ``jobs wait``."""
         stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
         before = {str(j["id"]) for j in jobs_mod.list_jobs(self.workspace())}
         with mock_writing(), mock.patch.object(jobs_mod, "subprocess", stand_in):
@@ -1614,12 +1899,12 @@ class TestFix(ImplementCase):
         self.assertEqual(record.get("status"), "failed")
         self.assertEqual(run_cli("jobs", "wait", str(job["id"]))[0], stage_exit)
 
-    def test_p9_a_detached_fix_whose_budget_is_spent_after_the_detach_exits_3(self):
+    def test_a_detached_fix_whose_budget_is_spent_after_the_detach_exits_3(self):
         self.detached_fix(3, {"files": {"src/app.py": "print('fixed')\n"}})
         self.assertEqual(self.worktree_dirs(), [])
         self.assertEqual(self.events("review_fixer"), [])
 
-    def test_p9_a_detached_fix_that_conflicts_exits_7(self):
+    def test_a_detached_fix_that_conflicts_exits_7(self):
         self.detached_fix(
             7,
             {"files": {"src/app.py": "print('fixed')\n"}},
@@ -1627,12 +1912,12 @@ class TestFix(ImplementCase):
         )
         self.assertEqual(self.worktree_dirs(), ["fix-r1"])
 
-    def test_p9_a_detached_fix_that_commits_exits_10(self):
+    def test_a_detached_fix_that_commits_exits_10(self):
         self.detached_fix(10, {"files": {"src/app.py": "print('fixed')\n"}, "commit": True})
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
         self.assertEqual(self.worktree_dirs(), ["fix-r1"])
 
-    def test_n16_the_prompt_is_the_preamble_and_the_accepted_findings(self):
+    def test_the_prompt_is_the_preamble_and_the_accepted_findings(self):
         sent: List[str] = []
         provider_class = type(get_provider("mock"))
         real_run = provider_class.run
@@ -1645,7 +1930,7 @@ class TestFix(ImplementCase):
             code, out, err = self.fix()
         self.assertEqual(code, 0, out + err)
         self.assertTrue(sent[0].startswith(prompts.render(roles.role("fixer").capabilities)))
-        # T4: the triage note verbatim, fenced, under ## Human decisions; the
+        # The triage note verbatim, fenced, under ## Human decisions; the
         # reviewer's words, fenced, only in the findings section after the request.
         prompt = sent[0]
         decisions = prompt.index("## Human decisions")
@@ -1659,12 +1944,13 @@ class TestFix(ImplementCase):
 
 
 class TestTemplates(unittest.TestCase):
-    """T2-N16: outside the preamble, no sentence of the writers' templates tells them to commit or save."""
+    """Outside the preamble, no sentence of the writers' templates tells them to commit or save."""
 
     def test_no_forbidden_word(self):
         for name, text in (
-            ("implementer", stages_build.IMPLEMENTER_TEMPLATE),
-            ("fixer", stages_build.FIXER_TEMPLATE),
+            ("implementer", stages_build.IMPLEMENTER_INTRO + "\n" + stages_build.IMPLEMENTER_FINISH),
+            ("fixer", stages_build.FIXER_INTRO + "\n" + stages_build.FIXER_FINISH),
+            ("conflicts", prompts.CONFLICTS_RULE),
         ):
             for phrase in ("commit", "push", "merge", "save to", "write to"):
                 with self.subTest(template=name, phrase=phrase):

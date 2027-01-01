@@ -1,5 +1,5 @@
 """Roles through ``Provider.run``: the run guards, layer 2 per adapter, and
-the auth probe (T1 plan sections 5, 6 and 8; N7, N8, N8b, N16, N17).
+the auth probe.
 
 No CLI is started: ``execution.execute`` is replaced by a recorder, and
 ``--help``/``--version`` answer from constants. A writing role reaches the
@@ -131,12 +131,12 @@ class RoleCase(IsolatedCase):
         return tree
 
 
-# -- N7: claude, layer 2 -----------------------------------------------------
+# -- claude, layer 2 -----------------------------------------------------
 
 
 class TestClaudeWritingRole(RoleCase):
     def test_help_without_settings_or_restricted_refuses_the_writing_role(self):
-        """N7a: ``--settings`` is unconfirmed, so it must be listed."""
+        """``--settings`` is unconfirmed, so it must be listed."""
         executed = _Execute(self)
         for help_text, missing in (
             (CLAUDE_HELP, "--settings (unconfirmed)"),
@@ -150,7 +150,6 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(executed.calls, [])
 
     def test_options_and_raw_arguments_that_loosen_it_are_refused(self):
-        """N7b."""
         executed = _Execute(self)
         cases: List[Dict[str, Any]] = [
             {"options": {"permission_mode": "bypassPermissions"}},
@@ -174,7 +173,7 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(executed.calls, [])
 
     def test_a_reading_role_with_raw_settings_is_refused(self):
-        """N7c: the read-only gate takes only --add-dir."""
+        """The read-only gate takes only --add-dir."""
         executed = _Execute(self)
         result = claude().run(
             "prompt", base.MODE_REVIEW, self.project, role="code_reviewer", extra_args=["--settings", "x"]
@@ -183,7 +182,6 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(executed.calls, [])
 
     def test_the_command_has_one_settings_file_and_restricted(self):
-        """N7d."""
         executed = _Execute(self, stdout="done")
         result = self.probing_run(
             claude(), "implementer", base.MODE_IMPLEMENT, options={"permission_mode": "acceptEdits"}
@@ -201,7 +199,7 @@ class TestClaudeWritingRole(RoleCase):
         self.assertTrue({"Read", "Edit", "Write", "Bash"} <= set(tools))
 
     def test_the_settings_file_exists_only_during_its_launch(self):
-        """N7e, and the file holds the adapter's sandbox settings."""
+        """And the file holds the adapter's sandbox settings."""
         executed = _Execute(self, stdout="done")
 
         def during(command: List[str]) -> Dict[str, Any]:
@@ -234,7 +232,7 @@ class TestClaudeWritingRole(RoleCase):
         self.assertFalse(os.path.exists(os.path.dirname(seen["path"])))
 
     def test_two_parallel_launches_get_different_files(self):
-        """N7e: one adapter instance, two runs at once."""
+        """One adapter instance, two runs at once."""
         executed = _Execute(self, stdout="done")
         barrier = threading.Barrier(2, timeout=30)
 
@@ -291,7 +289,7 @@ class TestClaudeWritingRole(RoleCase):
                 self.addCleanup(os.environ.__setitem__, name, saved)
 
 
-# -- N8: codex, layer 2 ------------------------------------------------------
+# -- codex, layer 2 ------------------------------------------------------
 
 
 class TestCodexWritingRole(RoleCase):
@@ -378,7 +376,7 @@ class TestCodexWritingRole(RoleCase):
         self.assertNotEqual(empty.sha256(), planted.sha256())
 
 
-# -- N8b: agy and user adapters --------------------------------------------------
+# -- agy and user adapters --------------------------------------------------
 
 
 class _UserAdapter(base.Provider):
@@ -396,7 +394,7 @@ class _UserAdapter(base.Provider):
     def resolve_latest(self, family: str) -> base.ResolvedModel:
         return base.ResolvedModel(self.name, "x", "latest", None, "default", "cli-default")
 
-    def build_command(self, mode, resolved, cwd, extra_args=(), options=None):
+    def build_command(self, mode, resolved, cwd, extra_args=(), options=None, role=None):
         return ["mine", mode, *extra_args]
 
 
@@ -447,88 +445,55 @@ class TestAdaptersWithoutASandbox(RoleCase):
         self.assertTrue(result.invoked, result.stderr)
         self.assertEqual(executed.calls[0]["command"], ["mine", base.MODE_REVIEW])
 
-    def test_an_adapter_overriding_launch_with_a_command_line_from_before_roles(self):
-        """The role reaches only a ``command_line`` that takes it, on every path."""
-        for adapter in (_ForwardingLaunch, _OldLaunch):
-            with self.subTest(adapter=adapter.__name__):
-                result = adapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
-                self.assertTrue(result.ok, result.stderr)
-                self.assertEqual(result.command, ["mine", base.MODE_REVIEW])
-        self.assertFalse(base.Provider._passes_role(_ForwardingLaunch()))
-        self.assertFalse(base.Provider._passes_role(_OldLaunch()))
-        self.assertTrue(base.Provider._passes_role(MockProvider()))
-        self.assertTrue(base.Provider._passes_role(_UserAdapter()))
+    def test_an_adapter_that_cannot_take_the_role_starts_nothing(self):
+        """Fail closed, sandbox declared and clearance aside: no run goes on without its role."""
 
-    def test_a_writing_role_on_an_adapter_that_cannot_carry_it_is_refused(self):
-        """F4: fail closed. The gate passed the launch as the writing role, so
-        one that would drop it is refused; a reading role still falls back."""
-
-        class Sandboxed(_ForwardingLaunch):
+        class Command(_UserAdapter):
             push_guard_sandbox = True
 
-        class OldSandboxed(_OldLaunch):
+            def build_command(self, mode, resolved, cwd, extra_args=(), options=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+                return ["mine", mode]
+
+        class Line(_UserAdapter):
             push_guard_sandbox = True
 
-        for adapter in (Sandboxed, OldSandboxed):
-            with self.subTest(adapter=adapter.__name__):
-                self.assertFalse(base.Provider._passes_role(adapter()))
-                for role in ("implementer", None):
-                    result = self.probing_run(adapter(), role, base.MODE_IMPLEMENT)
-                    self.assert_refused(result, "role implementer", "cannot carry the writing role")
-                reading = adapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
-                self.assertTrue(reading.ok, reading.stderr)
-                self.assertEqual(reading.command, ["mine", base.MODE_REVIEW])
+            def command_line(self, mode, resolved, cwd, extra_args=(), options=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+                return ["mine", mode]
+
+        class Launches(_UserAdapter):
+            push_guard_sandbox = True
+
+            def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
+                self,
+                prompt,
+                mode,
+                cwd,
+                model_spec=None,
+                timeout=1800,
+                extra_args=(),
+                env=None,
+                options=None,
+                idle_timeout=None,
+            ):
+                return super()._launch(prompt, mode, cwd)
+
+        executed = _Execute(self)
+        for adapter in (Command, Line, Launches):
+            for role, mode in (
+                ("implementer", base.MODE_IMPLEMENT),
+                (None, base.MODE_IMPLEMENT),
+                ("code_reviewer", base.MODE_REVIEW),
+            ):
+                with self.subTest(adapter=adapter.__name__, role=role), self.assertRaises(TypeError):
+                    self.probing_run(adapter(), role, mode)
+        for adapter in (Command, Line):
+            with self.subTest(adapter=adapter.__name__), mock.patch.object(base.sys, "platform", "linux"):
+                problems = base.launch_problems(adapter(), "implementer", base.MODE_IMPLEMENT, self.project)
+                self.assertTrue(any("could not be described" in problem for problem in problems), problems)
+        self.assertEqual(executed.calls, [])
 
 
-_MODEL = base.ResolvedModel("mine", "x", "latest", None, "default", "cli-default")
-
-
-class _ForwardingLaunch(_UserAdapter):
-    """Overrides ``_launch`` and forwards ``command_kwargs`` to a
-    ``command_line`` written before roles existed."""
-
-    def command_line(self, mode, resolved, cwd, extra_args=(), options=None, resume_session=None):  # pyright: ignore[reportIncompatibleMethodOverride]
-        return ["mine", mode]
-
-    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self,
-        prompt,
-        mode,
-        cwd,
-        model_spec=None,
-        timeout=1800,
-        extra_args=(),
-        env=None,
-        options=None,
-        idle_timeout=None,
-        resume_session=None,
-        command_kwargs=None,
-    ):
-        command = self.command_line(
-            mode, _MODEL, cwd, extra_args, options, resume_session, **(command_kwargs or {})
-        )
-        return base.RunResult(True, 0, "ok", "", command, 0.0)
-
-
-class _OldLaunch(_ForwardingLaunch):
-    """Overrides ``_launch`` with the signature it had before ``command_kwargs``."""
-
-    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self,
-        prompt,
-        mode,
-        cwd,
-        model_spec=None,
-        timeout=1800,
-        extra_args=(),
-        env=None,
-        options=None,
-        idle_timeout=None,
-    ):
-        return base.RunResult(True, 0, "ok", "", self.command_line(mode, _MODEL, cwd), 0.0)
-
-
-# -- N16: the run guards -----------------------------------------------------
+# -- the run guards -----------------------------------------------------
 
 
 class TestThePlatform(IsolatedCase):
@@ -559,16 +524,6 @@ class TestThePlatform(IsolatedCase):
 
 
 class TestRunGuards(RoleCase):
-    def test_a_fresh_session_role_may_not_resume(self):
-        result = MockProvider().run(
-            "prompt", base.MODE_REVIEW, self.project, role="judge_cast", resume_session=SESSION
-        )
-        self.assert_refused(result, "fresh session")
-        resumed = MockProvider().run(
-            "prompt", base.MODE_REVIEW, self.project, role="code_reviewer", resume_session=SESSION
-        )
-        self.assertTrue(resumed.ok, resumed.stderr)
-
     def test_the_fixer_runs_only_in_a_linked_worktree(self):
         main = os.path.join(self.tmp, "main")
         os.makedirs(os.path.join(main, ".git"))
@@ -581,6 +536,17 @@ class TestRunGuards(RoleCase):
         self.assertTrue(base.linked_worktree(linked))
         result = self.probing_run(MockProvider(), "fixer", base.MODE_IMPLEMENT, cwd=linked)
         self.assertTrue(result.ok, result.stderr)
+
+    def test_a_git_dir_whose_path_is_not_utf8_is_still_read(self):
+        tree = os.path.join(self.tmp, "tree")
+        os.makedirs(tree)
+        with open(os.path.join(tree, ".git"), "wb") as handle:
+            handle.write(b"gitdir: /repo\xff/.git/worktrees/tree\n")
+        wanted = os.path.normpath(os.path.join(tree, "/repo\udcff/.git/worktrees/tree", "commondir"))
+        real = os.path.isfile
+        with mock.patch("os.path.isfile", side_effect=lambda path: path == wanted or real(path)):
+            self.assertTrue(base.linked_worktree(tree))
+        self.assertFalse(base.linked_worktree(tree))
 
     def test_a_submodule_is_not_a_linked_worktree(self):
         modules = os.path.join(self.tmp, "repo", ".git", "modules", "sub")
@@ -677,7 +643,7 @@ class TestRunGuards(RoleCase):
                 self.assertEqual(command[at : at + 2], passed)
 
 
-# -- N17: the auth probe -----------------------------------------------------
+# -- the auth probe -----------------------------------------------------
 
 
 class TestAuthProbe(RoleCase):
@@ -767,7 +733,7 @@ class TestClassifyAuth(unittest.TestCase):
         self.assertEqual(found.status, base.AUTH_REJECTED)
 
     def test_each_401_wording_on_its_own(self):
-        """F7/F15: every alternative of claude's 401 pattern, one at a time."""
+        """Every alternative of claude's 401 pattern, one at a time."""
         rejected = (
             "status: 401",
             "error 401",
@@ -798,7 +764,7 @@ class TestClassifyAuth(unittest.TestCase):
                 self.assertEqual(codex().classify_auth(self.result(stderr=line)).status, status)
 
     def test_a_key_across_the_clip_is_redacted_before_it_is_cut(self):
-        """F12: a key that straddles character 200 is not left half visible."""
+        """A key that straddles character 200 is not left half visible."""
         # The clip keeps 200 characters: the key's first 8 fall inside it.
         for result in (
             self.result(stderr="Error: " + "x" * 184 + " " + self.KEY),
@@ -810,7 +776,7 @@ class TestClassifyAuth(unittest.TestCase):
                 self.assertIn("[redact", detail)
 
     def test_an_exception_in_the_probe_is_redacted(self):
-        """F7: ``auth_probe``'s exception path redacts its detail."""
+        """``auth_probe``'s exception path redacts its detail."""
         provider = claude()
         setattr(provider, "auth_status", lambda: ("present", "store"))
 

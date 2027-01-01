@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import time
 import unittest
@@ -55,6 +56,20 @@ class AtomicFileCase(IsolatedCase):
 
 
 class TestWrite(AtomicFileCase):
+    def test_a_failed_write_over_a_read_only_file_leaves_no_temporary_file(self):
+        self.write_bytes(b"old")
+        os.chmod(self.path, stat.S_IREAD)
+
+        def refuse(_temporary: str, _target: str) -> None:
+            raise PermissionError("read-only")
+
+        try:
+            with self.assertRaises(PermissionError):
+                atomic_file.write(self.path, b"new", keep_mode=True, replace=refuse)
+            self.assertEqual((self.others(), self.read_bytes()), ([], b"old"))
+        finally:
+            os.chmod(self.path, stat.S_IREAD | stat.S_IWRITE)  # Windows removes no read-only file
+
     def test_writes_bytes_and_makes_the_directory(self):
         atomic_file.write(self.path, b"content")
         self.assertEqual(self.read_bytes(), b"content")
@@ -269,11 +284,11 @@ class TestReplaceWithRetry(AtomicFileCase):
         self.write_bytes(b"old")
         temporary = os.path.join(self.directory, "temporary")
         with open(temporary, "wb") as handle:
-            handle.write(b"new")
+            handle.write(b"new\r\nline\n")
         calls = self.recording_replace()
         atomic_file.replace_with_retry(temporary, self.path, attempts=0)
         self.assertEqual(calls, [])
-        self.assertEqual(self.read_bytes(), b"new")
+        self.assertEqual(self.read_bytes(), b"new\r\nline\n")
         self.assertEqual(self.others(), [])
 
     def test_no_attempts_and_a_failed_write_in_place_return_quietly(self):
@@ -421,7 +436,7 @@ class TestRenameByHandle(AtomicFileCase):
 
         kernel32 = mock.MagicMock()
         kernel32.CreateFileW.side_effect = missing
-        with mock.patch.object(atomic_file, "_kernel32", return_value=kernel32):
+        with mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32):
             with self.assertRaises(FileNotFoundError) as caught:
                 atomic_file._rename_by_handle("temporary", self.path)
         self.assertEqual(getattr(caught.exception, "winerror", None), 2)
@@ -442,7 +457,7 @@ class TestRenameByHandle(AtomicFileCase):
         GENERIC_READ = 0x80000000
         FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004  # read | write | delete
         OPEN_EXISTING = 3
-        handle = atomic_file._kernel32().CreateFileW(
+        handle = atomic_file.load_kernel32().CreateFileW(
             self.path, GENERIC_READ, FILE_SHARE_ALL, None, OPEN_EXISTING, 0x80, None
         )
         self.assertNotIn(handle, (None, ctypes.c_void_p(-1).value))
@@ -483,7 +498,7 @@ class TestRenameByHandle(AtomicFileCase):
                 kernel32 = mock.MagicMock()
                 kernel32.CreateFileW.return_value = 1234
                 kernel32.SetFileInformationByHandle.side_effect = refuse
-                with mock.patch.object(atomic_file, "_kernel32", return_value=kernel32):
+                with mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32):
                     self.assertIs(atomic_file._rename_by_handle("temporary", self.path), False)
                 kernel32.CloseHandle.assert_called_once_with(1234)
 
@@ -498,7 +513,7 @@ class TestRenameByHandle(AtomicFileCase):
         kernel32 = mock.MagicMock()
         kernel32.CreateFileW.return_value = 1234
         kernel32.SetFileInformationByHandle.side_effect = refuse
-        with mock.patch.object(atomic_file, "_kernel32", return_value=kernel32):
+        with mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32):
             with self.assertRaises(PermissionError) as caught:
                 atomic_file._rename_by_handle("temporary", self.path)
         self.assertEqual(getattr(caught.exception, "winerror", None), 32)

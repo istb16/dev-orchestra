@@ -1,4 +1,4 @@
-"""What a cast becomes: the rules that add seats, the estimate, and the cuts that fit the ceiling (T6).
+"""What a cast becomes: the rules that add seats, the estimate, and the cuts that fit the ceiling.
 
 Pure over the cast's dict and what it is handed: no file, no git, no run.
 ``cast_points`` decides when, reads what the rules match, and re-pins the
@@ -196,10 +196,8 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
     scan = review_plan.plan_tokens(text)
     files = opt_mod.plan_files(scan)
     # A doubtful section names what it could be read to name; doubt is no reason to leave the seat out.
-    evidence = opt_mod.Evidence(paths, files.code, files.shaped)
-    if files.doubt:
-        evidence = opt_mod.Evidence(paths, (), paths)
-    needed, why = opt_mod.rule_answer("architecture", "design", evidence, patterns)
+    code, named = ((), paths) if files.doubt else (files.code, files.shaped)
+    needed, why = opt_mod.architecture_needed(code, named, patterns)
     if needed:
         matched.append({"id": ARCHITECTURE, "match": why})
         adds.append(Add("review", "architecture", ARCHITECTURE, False))
@@ -280,8 +278,7 @@ def untold(cast: Mapping[str, Any]) -> Optional[str]:
 
 
 def recorded_skip(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """What ``start`` recorded of ``review.design.enabled: false``; None when the setting was on, or the
-    cast is older than the record."""
+    """What ``start`` recorded of ``review.design.enabled: false``; None when the setting was on."""
     found = cast.get(DESIGN_SKIP)
     return found if isinstance(found, dict) else None
 
@@ -957,7 +954,7 @@ def _host_lines(host: Sequence[Mapping[str, Any]]) -> List[str]:
 _CEILING_FROM: Mapping[str, str] = {"global": "budget.issue_usd", HOST: "set by the host"}
 
 
-def _usd(value: Any) -> str:
+def usd_text(value: Any) -> str:
     return "$%.2f" % float(value or 0.0)
 
 
@@ -968,10 +965,10 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
         return []
     ceiling = found["ceiling"]
     line = "estimate: %s of the %s limit (%d%% of %s, %s)" % (
-        _usd(found["est_total"]),
-        _usd(ceiling.get("limit_usd")),
+        usd_text(found["est_total"]),
+        usd_text(ceiling.get("limit_usd")),
         round(LIMIT_SHARE * 100),
-        _usd(ceiling.get("issue_usd")),
+        usd_text(ceiling.get("issue_usd")),
         _CEILING_FROM.get(str(ceiling.get("source")), "the default budget.issue_usd"),
     )
     lines = [line]
@@ -991,23 +988,23 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
             what = "%s left out" % seat.strip()
         else:
             what = "%s on the light model" % seat.strip()
-        lines.append("cut: %s (saves %s)" % (what, _usd(entry["saved_usd"])))
+        lines.append("cut: %s (saves %s)" % (what, usd_text(entry["saved_usd"])))
     if found["status"] == "infeasible":
         lines.append(
             "INFEASIBLE: the seats that may not be cut are estimated at %s, over the limit; they all stay"
-            % _usd(found["mandatory_est"])
+            % usd_text(found["mandatory_est"])
         )
         ack = found["infeasible_ack"]
         if isinstance(ack, dict):
-            lines.append("host: go on at %s: %s" % (_usd(ack.get("mandatory_est")), ack.get("reason")))
+            lines.append("host: go on at %s: %s" % (usd_text(ack.get("mandatory_est")), ack.get("reason")))
     over = found["over_ceiling"]
     if isinstance(over, dict):
         lines.append(
             "OVER THE CEILING: the task had spent %s of %s at %s (%d run(s) with no price, estimated); "
             "each later stage takes every cut allowed"
             % (
-                _usd(over.get("spent_usd")),
-                _usd(over.get("issue_usd")),
+                usd_text(over.get("spent_usd")),
+                usd_text(over.get("issue_usd")),
                 over.get("stage"),
                 int(over.get("spent_estimated_runs") or 0),
             )

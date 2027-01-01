@@ -1,10 +1,9 @@
 """The questions asked before the plan is written, as the questions module keeps them.
 
 With ``design.ask_questions`` on, the orchestrator and then the architect ask
-the user what the plan should not settle silently. The 1.x commands that
-record, answer and gate on them stay on 1.x; what is kept here is the module
-they delegate to: parsing a question block, recording a round, answering,
-leaving questions to the architect, and the state a plan run is gated on.
+the user what the plan should not settle silently. Here: parsing a question
+block, recording a round, answering, leaving questions to the architect, and
+the state a plan run is gated on.
 """
 
 from __future__ import annotations
@@ -45,25 +44,29 @@ ORCHESTRATOR_QUESTION = """## Question
 """
 
 
+def design_problems(design):
+    return config_validation._check(design, config_validation._DESIGN_RULES)
+
+
 class TestValidation(unittest.TestCase):
     def test_ask_questions(self):
         for value in (True, False, "auto", "AUTO", "grill", " Grill ", None):
             with self.subTest(value=value):
-                self.assertEqual(config_validation._validate_design({"ask_questions": value}), [])
+                self.assertEqual(design_problems({"ask_questions": value}), [])
         for value in ("maybe", 1):
             with self.subTest(value=value):
-                [problem] = config_validation._validate_design({"ask_questions": value})
+                [problem] = design_problems({"ask_questions": value})
                 self.assertIn("design.ask_questions", problem)
         self.assertEqual(
-            config_validation._validate_design({"ask_questions": "maybe"}),
+            design_problems({"ask_questions": "maybe"}),
             ["design.ask_questions: must be true, false, auto or grill, or null"],
         )
 
     def test_max_question_rounds(self):
-        self.assertEqual(config_validation._validate_design({"max_question_rounds": 1}), [])
+        self.assertEqual(design_problems({"max_question_rounds": 1}), [])
         for value in (0, "2", True):
             with self.subTest(value=value):
-                [problem] = config_validation._validate_design({"max_question_rounds": value})
+                [problem] = design_problems({"max_question_rounds": value})
                 self.assertIn("design.max_question_rounds", problem)
 
     def test_defaults(self):
@@ -262,11 +265,7 @@ class TestParsing(unittest.TestCase):
 
 
 class TestRecordingAndAnswering(IsolatedCase):
-    """``record``, ``answer`` and ``current``, on a workflow of their own.
-
-    What ``design questions record`` and ``answer`` checked through the 1.x
-    CLI (#461): the module is where the records are kept.
-    """
+    """``record``, ``answer`` and ``current``, on a workflow of their own."""
 
     def setUp(self):
         super().setUp()
@@ -344,16 +343,13 @@ class TestRecordingAndAnswering(IsolatedCase):
             questions_mod.record(self.workspace, [], "architect", max_rounds=1)
         self.assertEqual(raised.exception.rounds, 1)
         self.assertEqual(len(self.data()["rounds"]), 1)
-        questions_mod.record(self.workspace, [], "architect", max_rounds=1, force=True)
-        self.assertEqual(len(self.data()["rounds"]), 2)
 
-    def test_the_cap_refuses_a_round_unless_forced(self):
+    def test_the_cap_refuses_an_architect_round_only(self):
         self.record("architect", ARCHITECT_QUESTION, max_rounds=1)
         with self.assertRaises(questions_mod.RoundCapReached):
             self.record("architect", SECOND_QUESTION, max_rounds=1)
         # An orchestrator's questions are never a round, so never capped.
         self.record("orchestrator", ORCHESTRATOR_QUESTION, max_rounds=1)
-        self.assertEqual(self.record("architect", SECOND_QUESTION, max_rounds=1, force=True)["round"], 2)
 
     def test_decisions_md_is_rendered(self):
         self.record("orchestrator", ORCHESTRATOR_QUESTION)
@@ -456,7 +452,7 @@ class TestRecordingAndAnswering(IsolatedCase):
         )
 
     def test_the_records_show_reads(self):
-        """What `design questions show` listed, and `--open` kept."""
+        """What `questions show` lists, and `--open` keeps."""
         self.asked()
         questions_mod.answer(self.workspace, ["Q1"], "text", text="no")
         data = self.data()
@@ -471,42 +467,11 @@ class TestRecordingAndAnswering(IsolatedCase):
         self.record("architect", ARCHITECT_QUESTION)
         info = questions_mod.current(self.workspace, True, 2)
         self.assertEqual((info["state"], info["open"]), ("open", ["Q1"]))
-        self.assertTrue(questions_mod.refused(info, resume=False))
-        self.assertTrue(questions_mod.refused(info, resume=True))
-        self.assertTrue(any("Q1" in line for line in questions_mod.refusal_lines(info)))
         questions_mod.answer(self.workspace, ["Q1"], "delegated")
         info = questions_mod.current(self.workspace, True, 2)
         self.assertEqual(info["state"], "answered")
-        self.assertFalse(questions_mod.refused(info, resume=False))
         # Turning the setting off stops the gate at once.
         self.assertEqual(questions_mod.current(self.workspace, False, 2)["state"], "off")
-
-    def test_open_questions_left_to_the_architect_are_known_as_such(self):
-        self.record("architect", ARCHITECT_QUESTION + SECOND_QUESTION)
-        questions_mod.answer(self.workspace, ["Q1"], "option", option="A")
-        self.assertEqual(questions_mod.delegate_unattended(self.workspace), ["Q2"])
-        state = self.workspace.read_state()
-        self.assertEqual(questions_mod.unattended_ids(state), ["Q2"])
-        self.assertEqual(questions_mod.delegate_unattended(self.workspace), [])
-        self.assertTrue(os.path.isfile(self.workspace.decisions_path))
-
-
-class TestUnattendedIds(unittest.TestCase):
-    def state(self, answer):
-        return {questions_mod.STAGE: {"questions": [{"id": "Q1", "text": "Which?", "answer": answer}]}}
-
-    def test_known_by_the_marker_whatever_the_words(self):
-        answer = {"kind": "delegated", "text": "reworded", "answered_at": "x", "unattended": True}
-        self.assertEqual(questions_mod.unattended_ids(self.state(answer)), ["Q1"])
-
-    def test_an_answer_from_before_the_marker_is_known_by_its_words(self):
-        old = "left to the architect: nobody was there to answer (design.require_approval is false)"
-        answer = {"kind": "delegated", "text": old, "answered_at": "x"}
-        self.assertEqual(questions_mod.unattended_ids(self.state(answer)), ["Q1"])
-
-    def test_a_delegation_by_the_user_is_not_one(self):
-        answer = {"kind": "delegated", "text": questions_mod.DELEGATED, "answered_at": "x"}
-        self.assertEqual(questions_mod.unattended_ids(self.state(answer)), [])
 
 
 if __name__ == "__main__":

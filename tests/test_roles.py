@@ -19,25 +19,20 @@ import helpers
 from orchestra import roles
 from orchestra.providers import base
 
-#: Section 5 of the T1 plan: role -> (mode, writes, runs, sandbox, ref check, fresh session).
+#: Section 5 of the T1 plan: role -> (mode, writes, runs, sandbox, ref check).
 EXPECTED = {
+    **{name: ("plan", "none", frozenset(), "read_only", False) for name in ("architect", "questioner")},
     **{
-        name: ("plan", "none", frozenset(), "read_only", False, False) for name in ("architect", "questioner")
-    },
-    **{
-        name: ("review", "none", frozenset(), "read_only", False, False)
+        name: ("review", "none", frozenset(), "read_only", False)
         for name in ("design_reviewer", "code_reviewer", "sweep_reviewer", "fix_checker")
     },
-    **{
-        name: ("review", "none", frozenset(), "read_only", False, True) for name in ("judge_cast", "approver")
-    },
+    **{name: ("review", "none", frozenset(), "read_only", False) for name in ("judge_cast", "approver")},
     "implementer": (
         "implement",
         "worktree",
         frozenset({"tests", "lint", "build"}),
         "write_no_network",
         True,
-        False,
     ),
     "fixer": (
         "implement",
@@ -45,7 +40,6 @@ EXPECTED = {
         frozenset({"related_tests", "lint"}),
         "write_no_network",
         True,
-        False,
     ),
 }
 
@@ -94,7 +88,7 @@ class TestTheTable(unittest.TestCase):
     def test_the_table_is_section_5(self):
         launched = {name: row for name, row in roles.ROLES.items() if row.launched}
         self.assertEqual(set(launched), set(EXPECTED))
-        for name, (mode, writes, runs, sandbox, ref_check, fresh) in EXPECTED.items():
+        for name, (mode, writes, runs, sandbox, ref_check) in EXPECTED.items():
             row = roles.role(name)
             with self.subTest(role=name):
                 self.assertEqual(row.name, name)
@@ -103,7 +97,6 @@ class TestTheTable(unittest.TestCase):
                 self.assertEqual(row.capabilities.runs, runs)
                 self.assertEqual(row.sandbox, sandbox)
                 self.assertEqual(row.ref_check, ref_check)
-                self.assertEqual(row.capabilities.fresh_session, fresh)
         self.assertEqual(roles.LAUNCHED, tuple(launched))
 
     def test_the_judges_answer_in_json_and_the_writers_in_a_tree(self):

@@ -96,9 +96,7 @@ SPLIT_CLASSES: Tuple[str, ...] = ()
 #: covers the push guard, an acceptance or the user's files being kept; and a
 #: quick class gains nothing by being here.
 PORTABLE_CLASSES: Tuple[str, ...] = (
-    "test_baseline_scope.BaselineCallers",
     "test_cast_points.TestALockedCast",
-    "test_cast_points.TestAnOldCast",
     "test_cast_points.TestDesignPoints",
     "test_cast_points.TestOverTheCeiling",
     "test_cast_points.TestTheRealDiff",
@@ -144,8 +142,6 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_metrics.TestTheFigures",
     "test_metrics.TestTheWindowAndMain",
     "test_pipeline_stages.FixDeadline",
-    "test_port_accounting.TestAgainstTheRelease",
-    "test_port_accounting.TestTheCommittedFiles",
     "test_recheck.TestTheHold",
     "test_records_wiring.TestTheDesignHalf",
     "test_records_wiring.TestWhatIsCounted",
@@ -155,7 +151,6 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_release.Triage",
     "test_review.TestCoverageOfTheChangeBody",
     "test_review_decisions.ReviewRunWiringTest",
-    "test_review_instructions.SnapshotTest",
     "test_review_pinning.TestFanoutEntries",
     "test_review_pipeline2.TestCodeReviewerInstructions",
     "test_review_pipeline2.TestDesignFinalPassInStatus",
@@ -169,6 +164,7 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_review_pipeline2.TestWhatTheDesignSeatsAreRunWith",
     "test_review_rounds.TestStaleReports",
     "test_review_scope.ScopeInARound",
+    "test_scope_ranking.RankedCallers",
     "test_stages_review.TestCodeRefusalTable",
     "test_stages_review.TestDocsOnly",
     "test_stages_review.TestReview",

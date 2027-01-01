@@ -11,11 +11,11 @@ Design rules enforced here:
 * extracted when the snapshot is taken, from the git tree the diff was taken
   from, and frozen beside it -- never read from the working tree at run time,
   or a reviewer would be shown code the diff does not describe
-* a symbol that cannot be extracted exactly -- drift, a symlink, an ambiguous
+* a symbol that cannot be extracted exactly -- a symlink, an ambiguous
   path, a syntax error -- is left out and named with its reason, never guessed
-* what does not fit the budget is left out by name: in the prompt, in the
-  consolidated report and in ``review status``. A review shown part of its
-  context must say which part
+* what does not fit the budget is left out by name: in the prompt and in
+  the consolidated report. A review shown part of its context must say which
+  part
 * Python only, through ``ast``. Other languages are not extracted rather than
   cut into line windows: a window that stops half way through a function is
   not "the enclosing symbol", and misleading context is worse than none
@@ -45,7 +45,6 @@ MAX_FILE_BYTES = 512_000
 _REPLACEMENT = chr(0xFFFD)
 
 NEW_FILE = "new file (the diff already shows all of it)"
-DRIFTED = "changed while the snapshot was taken -- take it again"
 NOT_FROZEN = "not frozen: the snapshot was taken with review.context.surrounding none -- take it again"
 NO_CANDIDATES = "no python function, method or class encloses a hunk"
 FILE_DELIVERY = "the change body is handed over as a file"
@@ -57,7 +56,7 @@ NO_FIT = "no symbol fits within the budget"
 LEFT_OUT_SHOWN = 20
 
 #: Skip reasons a fresh snapshot can cure, named by path rather than counted.
-_NAMED = ("ambiguous path", "changed while the snapshot was taken")
+_NAMED = ("ambiguous path",)
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 #: The old side's first line, and what git puts after the second ``@@``.
@@ -89,9 +88,8 @@ def surrounding_mode(value: Any) -> str:
     """``review.context.surrounding`` as one of ``SURROUNDING_MODES``.
 
     ``off`` reaches here as ``False`` -- YAML reads it that way -- and means
-    none. So does anything unrecognised: ``review snapshot`` and ``review
-    status`` read the configuration without validating it, and a broken
-    value must not switch extraction on.
+    none. So does anything unrecognised: a broken value must not switch
+    extraction on.
     """
     if isinstance(value, str) and value.strip().lower() in SURROUNDING_MODES:
         return value.strip().lower()
@@ -611,21 +609,10 @@ def extract(
     tree: str,
     diff: str,
     files: Sequence[str],
-    working_tree_diff: bool,
     run: Runner = ws.git,
+    read: Callable[[str, List[str]], Dict[str, bytes]] = ws.read_blobs,
 ) -> Dict[str, Any]:
-    """The candidates of one snapshot, read from ``tree`` and never from disk.
-
-    ``working_tree_diff`` says the diff was taken against the working tree,
-    after ``tree`` was written. A file edited in between would make the
-    frozen symbol disagree with the frozen diff, so every such file is hashed
-    as it is now and compared with its blob in ``tree``. ``hash-object`` is
-    used rather than ``git diff <tree>`` because it does not go through the
-    index: a file only the throwaway index of ``_write_tree`` knows about --
-    an untracked file, one removed with ``rm --cached`` -- is not mistaken
-    for a deleted one. A tree-to-tree round has nothing to check: its new
-    side *is* ``tree``.
-    """
+    """The candidates of one snapshot, read from ``tree`` and never from disk."""
     pairs, skipped = changed_lines(diff, files)
     for path in list(pairs):
         if not path.endswith(".py"):
@@ -638,7 +625,6 @@ def extract(
         pairs = {}
     if pairs:
         listed, unlisted = _list_tree(root, tree, sorted(pairs), run)
-        by_path: Dict[str, List[Dict[str, Any]]] = {}
         for path in sorted(pairs):
             entry = listed.get(path)
             if entry is None:
@@ -655,10 +641,15 @@ def extract(
             if size.isdigit() and int(size) > MAX_FILE_BYTES:
                 skipped.append({"path": path, "reason": "file over {:,} bytes".format(MAX_FILE_BYTES)})
                 continue
-            shown, text, _ = run(["show", "%s:%s" % (tree, path)], root)
-            if shown != 0:
+            blobs[path] = blob
+        contents = read(root, [blobs[path] for path in sorted(blobs)]) if blobs else {}
+        for path, blob in sorted(blobs.items()):
+            content = contents.get(blob)
+            if content is None:
                 skipped.append({"path": path, "reason": "unreadable"})
                 continue
+            # A lone carriage return ends a line for ``ast``, as the other two forms do.
+            text = content.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
             if _REPLACEMENT in text:
                 skipped.append({"path": path, "reason": "not utf-8"})
                 continue
@@ -670,14 +661,7 @@ def extract(
             if not found:
                 skipped.append({"path": path, "reason": "no enclosing symbol beyond the diff"})
                 continue
-            by_path[path] = found
-            blobs[path] = blob
-        if working_tree_diff and by_path:
-            for path in _drifted(root, blobs, run):
-                del by_path[path]
-                skipped.append({"path": path, "reason": DRIFTED})
-        for path in sorted(by_path):
-            candidates += by_path[path]
+            candidates += found
     candidates.sort(key=lambda c: (c["path"], c["start"], c["end"]))
     unique: Dict[str, Dict[str, str]] = {}
     for entry in skipped:
@@ -726,26 +710,6 @@ def _list_tree(
         else:
             listed.update(found)
     return listed, unlisted
-
-
-def _drifted(root: str, blobs: Dict[str, str], run: Runner) -> List[str]:
-    """The paths whose working-tree content is no longer their blob in the tree.
-
-    One call for all of them; when it fails -- git stops at the first file it
-    cannot read -- one call per path, and a path that still fails counts as
-    changed, because it certainly is not what was frozen.
-    """
-    paths = sorted(blobs)
-    code, out, _ = run(["hash-object", "--", *paths], root)
-    hashes = out.split()
-    if code == 0 and len(hashes) == len(paths):
-        return [path for path, found in zip(paths, hashes, strict=True) if found != blobs[path]]
-    drifted = []
-    for path in paths:
-        code, out, _ = run(["hash-object", "--", path], root)
-        if code != 0 or out.strip() != blobs[path]:
-            drifted.append(path)
-    return drifted
 
 
 # --------------------------------------------------------------------------- adoption
@@ -1007,17 +971,6 @@ def brief(record: Dict[str, Any]) -> str:
     return line + (", %d left out" % len(trimmed) if trimmed else "")
 
 
-def status_line(record: Dict[str, Any]) -> str:
-    """``review status``'s form, which leads with the size."""
-    line = "enclosing, %s chars adopted" % ws.fmt_int(int(record.get("adopted_chars") or 0))
-    trimmed = record.get("trimmed") or []
-    if trimmed:
-        line += ", %d symbol(s) left out (%s)" % (len(trimmed), trim_reasons(record))
-    if not record.get("adopted") and record.get("reason"):
-        line += " -- %s" % record["reason"]
-    return line
-
-
 def left_out_heading(record: Dict[str, Any], reason: str) -> str:
     """Why a group of symbols was left out, naming the limit that did it."""
     if reason == "file delivery":
@@ -1092,7 +1045,7 @@ def render_surrounding(adoption: Optional[Adoption]) -> str:
         lines += ["- %s" % describe(candidate) for candidate in members]
     unnamed = len(adoption.trimmed) - LEFT_OUT_SHOWN
     if unnamed > 0:
-        lines.append("- and %d more, named in `review status` and consolidated.md" % unnamed)
+        lines.append("- and %d more, named in consolidated.md" % unnamed)
     note = not_extracted(adoption.skipped)
     if note:
         lines.append(note)

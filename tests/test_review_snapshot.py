@@ -1,4 +1,4 @@
-"""The code snapshot's own git calls run nothing the repository names (T5 PR 1)."""
+"""The code snapshot's own git calls run nothing the repository names."""
 
 from __future__ import annotations
 

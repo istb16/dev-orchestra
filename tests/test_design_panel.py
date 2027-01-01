@@ -60,7 +60,6 @@ class TestComposition(ExtrasCase):
     def test_no_design_keys_design_uses_the_fit_design_panel(self):
         loaded = config_mod.load(self.project)
         self.assertTrue(loaded.has_design_panel())
-        self.assertEqual(loaded.design_panel_source, "fit")
         self.assertEqual(ids(loaded.design_reviewers()), FIT_DESIGN)
         labels = [origin.label() for origin in loaded.design_reviewer_origins]
         self.assertEqual(labels, ["fit design"] * len(FIT_DESIGN))
@@ -70,7 +69,6 @@ class TestComposition(ExtrasCase):
         loaded = config_mod.load(self.project)
         self.assertFalse(loaded.has_design_panel())
         self.assertNotIn("reviewers", loaded.data["review"]["design"])
-        self.assertEqual(loaded.design_panel_source, "code")
         self.assertEqual(ids(loaded.design_reviewers()), ["m1", "m2"])
         self.assertEqual(loaded.design_reviewers(), loaded.reviewers())
         self.assertIsNot(loaded.design_reviewers()[-1], loaded.reviewers()[-1])
@@ -81,7 +79,6 @@ class TestComposition(ExtrasCase):
         loaded = config_mod.load(self.project)
         self.assertEqual(ids(loaded.design_reviewers()), ["d1", "d2"])
         self.assertEqual(ids(loaded.reviewers()), FITTED)
-        self.assertEqual(loaded.design_panel_source, "global")
         labels = [origin.label() for origin in loaded.design_reviewer_origins]
         self.assertEqual(labels, ["global design", "global design"])
 
@@ -90,7 +87,6 @@ class TestComposition(ExtrasCase):
         loaded = config_mod.load(self.project)
         self.assertEqual(ids(loaded.design_reviewers()), [*FIT_DESIGN, "x1"])
         self.assertEqual(ids(loaded.reviewers()), FITTED)
-        self.assertEqual(loaded.design_panel_source, "fit")
         labels = [origin.label() for origin in loaded.design_reviewer_origins]
         self.assertEqual(labels, [*(["fit design"] * len(FIT_DESIGN)), "global design extra"])
         self.assertNotIn("reviewers_extra", loaded.data["review"]["design"])
@@ -99,7 +95,6 @@ class TestComposition(ExtrasCase):
         self.write_global({**WRITTEN, **design(reviewers_extra=[mock("x1")])})
         loaded = config_mod.load(self.project)
         self.assertEqual(ids(loaded.design_reviewers()), ["m1", "m2", "x1"])
-        self.assertEqual(loaded.design_panel_source, "code")
         labels = [origin.label() for origin in loaded.design_reviewer_origins]
         # The copied seats keep the code panel's origins: the global file, here.
         self.assertEqual(labels, ["global", "global", "global design extra"])
@@ -132,7 +127,6 @@ class TestComposition(ExtrasCase):
         self.write_project(design(reviewers=[mock("p1")]))
         loaded = config_mod.load(self.project)
         self.assertEqual(ids(loaded.design_reviewers()), ["p1"])
-        self.assertEqual(loaded.design_panel_source, "project")
 
     def test_a_global_design_list_keeps_both_files_design_extras(self):
         self.write_global(design(reviewers=[mock("g1")], reviewers_extra=[mock("gx")]))
@@ -146,8 +140,8 @@ class TestComposition(ExtrasCase):
         self.assertEqual(ids(loaded.design_reviewers()), ["d1", "mock-security"])
         self.assertIn(
             "review.design.reviewers_extra[0] in the project file: id d1 is taken by the global "
-            "file's design reviewers; it runs as mock-security (reviewer set mock-security --id <name> "
-            "keeps a name)",
+            "file's design reviewers; it runs as mock-security (change its id there to "
+            "name it yourself)",
             loaded.preset_notes,
         )
 
@@ -163,16 +157,6 @@ class TestComposition(ExtrasCase):
 
 
 class TestValidation(ExtrasCase):
-    def problems(self):
-        loaded = config_mod.load(self.project, validate_result=False)
-        return config_mod.validate(
-            loaded.data,
-            project_layer=loaded.project_layer,
-            global_layer=loaded.global_layer,
-            origins=loaded.reviewer_origins,
-            design_origins=loaded.design_reviewer_origins,
-        )
-
     def test_a_design_block_that_is_not_a_mapping_is_reported(self):
         """Not replaced by an empty mapping, which would hide it and the global panel."""
         self.write_global(design(reviewers=[mock("d1")]))
@@ -198,11 +182,6 @@ class TestValidation(ExtrasCase):
             "review.design.reviewers: must be a list (use [] for none)",
             config_mod.validate(data),
         )
-
-    def test_referenced_providers_include_design(self):
-        data = config_mod.default_config()
-        data["review"]["design"]["reviewers"] = [mock("d1")]
-        self.assertIn("mock", config_mod.referenced_providers(data))
 
     def test_optimization_new_keys_validation(self):
         data = config_mod.default_config()
@@ -235,7 +214,6 @@ class TestRefusalsPerPanel(ExtrasCase):
         self.assertEqual(list(refusals), ["gem"])
         self.assertIn("reviewers on agy are taken only from the global config", refusals["gem"])
         self.assertEqual(policy_mod.reviewer_raw_arg_refusals(loaded, "code"), {})
-        self.assertEqual(policy_mod.reviewer_provider_refusals(loaded, "code"), {})
 
     def test_refusals_keyed_per_panel_same_id(self):
         self.write_global({"reviewers": [mock("r1")]})
@@ -266,20 +244,14 @@ class TestRefusalsPerPanel(ExtrasCase):
         self.assertEqual(list(refusals), ["r2"])
         self.assertIn("options.args is set in the project config", refusals["r2"])
 
-    def test_a_global_design_seat_copying_a_refused_project_agy_seat_is_warned(self):
-        """The project code seat is refused; the global design seat of the same run is not, so it warns."""
+    def test_a_global_design_seat_copying_a_refused_project_agy_seat_is_not_refused(self):
+        """The project code seat is refused; the global design seat of the same run is not."""
         self.write_global(design(reviewers=[mock("d1"), agy("r1")]))
         self.write_project({"reviewers": [mock("g1"), agy("r1")]})
         loaded = self.loaded()
         refused = list(policy_mod.project_raw_arg_refusals(loaded))
         self.assertEqual(refused, ["reviewers[1]"])
-        origins = loaded.design_reviewer_origins
-        warned = policy_mod.reviewer_enforcement_warnings(loaded.data, refused, "design", origins)
-        self.assertEqual(list(warned), ["r1"])
-        self.assertTrue(warned["r1"].startswith("design reviewer r1: "), warned)
-        self.assertEqual(policy_mod.reviewer_enforcement_warnings(loaded.data, refused, "code", origins), {})
-        lines = policy_mod.read_only_enforcement_warnings(loaded.data, refused, origins)
-        self.assertEqual([line for line in lines if "r1" in line], [warned["r1"]])
+        self.assertEqual(policy_mod.reviewer_raw_arg_refusals(loaded, "design"), {})
 
     def test_a_copied_code_seat_meets_its_code_seats_refusal_only(self):
         """Design extras alone: the copied seats are the code panel's runs, listed once."""
@@ -294,7 +266,7 @@ class TestRefusalsPerPanel(ExtrasCase):
 
 
 class TestDesignRisk(unittest.TestCase):
-    """What a plan's risk is read from; deciding the round itself stays on 1.x."""
+    """What a plan's risk is read from."""
 
     def test_the_risky_plan_hits_and_the_plain_one_does_not(self):
         settings = config_mod.default_config()["optimization"]

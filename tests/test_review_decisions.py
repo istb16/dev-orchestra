@@ -3,11 +3,6 @@
 It carries the user's answers, the plan's Risks and Decisions sections and
 the findings rejected in earlier rounds of the same review, in that order,
 fenced and capped. With none of them the prompt is the one it always was.
-
-Ported from 1.6.0 with ``review_decisions`` (T2 PR 2): the module's own
-classes. ``PlanSectionTest``, ``ParseStampTest`` and ``FanoutWiringTest``
-stay where they moved; the two wiring tests that drove 1.x's ``review run``
-come back retargeted to 2.0's ``review`` and ``design review``.
 """
 
 from __future__ import annotations
@@ -557,7 +552,7 @@ def _finding_reply(problem: str) -> str:
 
 
 class ReviewRunWiringTest(ReviewCase):
-    """``review`` builds the section once and every code seat's prompt ends with it (1.x ``review run``)."""
+    """``review`` builds the section once and every code seat's prompt ends with it."""
 
     def setUp(self) -> None:
         super().setUp()

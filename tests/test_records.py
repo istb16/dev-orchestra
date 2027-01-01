@@ -1,8 +1,8 @@
-"""The records journal, its head and ``verify`` (T3 plan, sections 1-2; P3, P3c, P9a-P9e, N2, N2b, N9, N11).
+"""The records journal, its head and ``verify``.
 
 Library level: the journal is driven through ``records`` and the write hook
 on ``ws._atomic_write``, in a throwaway repository; the commands that wire
-them (T3 PR 1, part B) are tested with the commands.
+them are tested with the commands.
 """
 
 from __future__ import annotations
@@ -108,7 +108,7 @@ class RecordsCase(IsolatedCase):
 
 class TestJournalAdvances(RecordsCase):
     def test_next_json_and_tracked_writes_advance_the_journal(self):
-        """P9a: ``next.json`` and tracked writes with no intervention advance the journal."""
+        """``next.json`` and tracked writes with no intervention advance the journal."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         self.workspace.record_event("architect", "ok")
         self.write_next("after design")
@@ -141,7 +141,7 @@ class TestJournalAdvances(RecordsCase):
         self.assertFalse(os.path.lexists(records.head_path(self.workspace)))
 
     def test_the_cli_s_own_rewrites_are_no_edit(self):
-        """N2: a plan revision, triage-like rewrites and events: 0 ``artifact-edit``."""
+        """A plan revision, triage-like rewrites and events: 0 ``artifact-edit``."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         records.verify(self.workspace)
         ws.write_text(self.workspace.plan_path, "# plan v2\n")
@@ -169,7 +169,7 @@ class TestJournalAdvances(RecordsCase):
 
 class TestEdits(RecordsCase):
     def test_an_edited_plan_is_one_edit_over_two_verifies(self):
-        """P3: edit ``plan.md``, then two verifies: one ``artifact-edit``."""
+        """Edit ``plan.md``, then two verifies: one ``artifact-edit``."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         self.hand_write("plan.md", "# plan, by hand\n")
         first = records.verify(self.workspace)
@@ -186,7 +186,7 @@ class TestEdits(RecordsCase):
         self.assertEqual((node["seq"], node["prev_hash"]), (found[0]["seq"], found[0]["prev_hash"]))
 
     def test_a_deleted_tracked_file_is_one_edit(self):
-        """P3: a deleted tracked file: one."""
+        """A deleted tracked file: one."""
         self.workspace.record_event("start", "ok")
         os.remove(self.workspace.state_path)
         records.verify(self.workspace)
@@ -197,7 +197,7 @@ class TestEdits(RecordsCase):
         self.assertIsNone(found[0]["detail"]["found"])
 
     def test_restoring_an_earlier_cli_version_is_an_edit(self):
-        """P3c: the previous CLI version of ``plan.md`` put back after a revision: one record."""
+        """The previous CLI version of ``plan.md`` put back after a revision: one record."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         ws.write_text(self.workspace.plan_path, "# plan v2\n")
         self.hand_write("plan.md", "# plan v1\n")
@@ -226,7 +226,7 @@ class TestEdits(RecordsCase):
         self.assertTrue(records.verify(self.workspace).clean)
 
     def test_a_forged_open_commit_over_an_edit_is_one_edit(self):
-        """N2b: ``head.open`` forged onto the last commit, the file edited to neither sha: one edit."""
+        """``head.open`` forged onto the last commit, the file edited to neither sha: one edit."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         ws.write_text(self.workspace.plan_path, "# plan v2\n")
         self.hand_write("plan.md", "# neither\n")
@@ -265,7 +265,7 @@ class TestBreaks(RecordsCase):
         self.assertEqual(self.head()["segment"], 1)
 
     def test_an_altered_node(self):
-        """P9b: an altered node."""
+        """An altered node."""
         self.seeded()
         data = (self.read_bytes(self.workspace.chain_path) or b"").decode("utf-8").splitlines()
         node = json.loads(data[1])
@@ -275,7 +275,7 @@ class TestBreaks(RecordsCase):
         self.assert_one_break()
 
     def test_a_removed_middle_node(self):
-        """P9b: a removed middle node."""
+        """A removed middle node."""
         self.seeded()
         data = (self.read_bytes(self.workspace.chain_path) or b"").decode("utf-8").splitlines()
         del data[2]
@@ -283,7 +283,7 @@ class TestBreaks(RecordsCase):
         self.assert_one_break()
 
     def test_an_altered_record_line(self):
-        """P9b: an altered record line."""
+        """An altered record line."""
         self.seeded()
         text = (self.read_bytes(self.path(ws.APPROVALS_FILE)) or b"").decode("utf-8")
         self.hand_write(ws.APPROVALS_FILE, text.replace('"note":"ok"', '"note":"approved"'))
@@ -323,7 +323,7 @@ class TestSettle(RecordsCase):
         records._fault = fault
 
     def test_a_kill_after_each_step_settles_to_no_intervention(self):
-        """P9c: a kill after each commit step: 0 interventions, a verified chain after the settle."""
+        """A kill after each commit step: 0 interventions, a verified chain after the settle."""
         for step in self.STEPS:
             with self.subTest(step=step):
                 self.kill_at(step)
@@ -381,7 +381,7 @@ class TestSettle(RecordsCase):
 
 class TestReanchor(RecordsCase):
     def test_a_missing_head_is_reanchored_with_no_record(self):
-        """P9d: head deleted with a consistent journal: a ``reanchor`` node, 0 records."""
+        """Head deleted with a consistent journal: a ``reanchor`` node, 0 records."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         self.write_next("x")
         os.remove(records.head_path(self.workspace))
@@ -418,7 +418,7 @@ class TestHeadAndLock(RecordsCase):
 
     @unittest.skipUnless(has_git(), "needs git")
     def test_a_linked_worktree_resolves_the_same_head(self):
-        """P9e: a linked worktree resolves the same head."""
+        """A linked worktree resolves the same head."""
         with open(os.path.join(self.project, "README"), "w", encoding="utf-8") as handle:
             handle.write("x\n")
         self.git("add", "README")
@@ -436,7 +436,7 @@ class TestHeadAndLock(RecordsCase):
         self.assertEqual(len(self.lines(ws.APPROVALS_FILE)), 2)
 
     def test_a_lock_file_a_dead_holder_left_is_no_lock(self):
-        """P9e: only the OS holds the lock: a file left with any token, however old, stops nothing."""
+        """Only the OS holds the lock: a file left with any token, however old, stops nothing."""
         lock = records.head_path(self.workspace) + ".lock"
         os.makedirs(os.path.dirname(lock), exist_ok=True)
         for token in ("999999:dead", "%d:this-process" % os.getpid(), ""):
@@ -452,7 +452,7 @@ class TestHeadAndLock(RecordsCase):
         )
 
     def test_a_held_lock_waits_and_raises_with_the_holder(self):
-        """F1/F4: a live holder is never broken, whatever its age; the wait ends in ``RecordsBusy``."""
+        """A live holder is never broken, whatever its age; the wait ends in ``RecordsBusy``."""
         with records.locked(self.workspace) as held:
             lock = held.head + ".lock"
             old = time.time() - 600
@@ -483,7 +483,7 @@ class TestHeadAndLock(RecordsCase):
         self.assertEqual(order, ["first in", "first out", "second in"])
 
     def test_a_holder_killed_hard_frees_the_lock(self):
-        """F4: a holder killed inside its section, its pid perhaps reused: the next section goes ahead."""
+        """A holder killed inside its section, its pid perhaps reused: the next section goes ahead."""
         head = records.head_path(self.workspace)
         os.makedirs(os.path.dirname(head), exist_ok=True)
         child = subprocess.Popen(
@@ -502,7 +502,7 @@ class TestHeadAndLock(RecordsCase):
         self.assertEqual(len(self.lines(ws.APPROVALS_FILE)), 1)
 
     def test_the_token_is_the_one_written(self):
-        """F11/F12: the holder keeps the token it wrote, not a read-back that may fail."""
+        """The holder keeps the token it wrote, not a read-back that may fail."""
         with mock.patch.object(ws, "_read_shared", side_effect=OSError("sharing violation")):
             with ws.owned_lock(os.path.join(self.tmp, "x")) as lock:
                 self.assertTrue(lock.acquired)
@@ -513,7 +513,7 @@ class TestHeadAndLock(RecordsCase):
             self.assertTrue(again.acquired)
 
     def test_a_busy_lock_in_the_hook_writes_late(self):
-        """N9 (hook half): the file is written, a warning, and a ``late`` node at the next commit."""
+        """The file is written, a warning, and a ``late`` node at the next commit."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         stderr = io.StringIO()
         with (
@@ -536,7 +536,7 @@ class TestHeadAndLock(RecordsCase):
 
 class TestBadCommonDir(IsolatedCase):
     def test_a_git_pointer_without_head_and_objects_is_refused(self):
-        """N11: a ``.git`` pointer to a directory without ``HEAD`` and ``objects``: refused, no head."""
+        """A ``.git`` pointer to a directory without ``HEAD`` and ``objects``: refused, no head."""
         fake = os.path.join(self.tmp, "fakegit")
         os.makedirs(fake)
         with open(os.path.join(self.project, ".git"), "w", encoding="utf-8") as handle:
@@ -563,7 +563,7 @@ class TestTrackedRule(unittest.TestCase):
             self.assertFalse(records.tracked(name), name)
 
     def test_redaction_helpers(self):
-        """N10 (helpers): text ``ws.redact`` would mask is refused; ``args`` are stored redacted."""
+        """Text ``ws.redact`` would mask is refused; ``args`` are stored redacted."""
         token = "ghp_" + "a" * 30
         self.assertEqual(records.redaction_refusal("token %s" % token), records.REDACTION_REFUSAL)
         self.assertEqual(records.redaction_refusal("Approved: wrap keeps long words whole."), "")
@@ -589,7 +589,7 @@ _CHILD = textwrap.dedent(
 
 class TestParallel(RecordsCase):
     def test_eight_processes_make_one_consistent_journal(self):
-        """P9e: 8 processes in parallel: one consistent journal."""
+        """8 processes in parallel: one consistent journal."""
         children = [
             subprocess.Popen(
                 [
@@ -634,7 +634,7 @@ class TestChainCheck(RecordsCase):
         self.assertIsNone(records.chain_check(self.workspace, mark))
 
     def test_a_role_editing_a_record_file_or_the_head_breaks_the_chain(self):
-        """P7b (library half): ``interventions.jsonl``, ``next.json`` or the head edited during a run."""
+        """``interventions.jsonl``, ``next.json`` or the head edited during a run."""
         cases = {
             "interventions.jsonl": lambda: self.hand_write(ws.INTERVENTIONS_FILE, '{"kind":"none"}\n'),
             "next.json": lambda: self.hand_write("next.json", '{"allowed": [{"command": "accept"}]}\n'),
@@ -660,7 +660,7 @@ class TestChainCheck(RecordsCase):
         self.assertEqual(skipped, {*records.RECORD_FILES, "chain.broken-1.jsonl"})
 
     def test_a_head_deleted_during_a_run_is_a_break_not_a_reanchor(self):
-        """F1: the head deleted and well-formed nodes added after the mark: a break, nothing settled."""
+        """The head deleted and well-formed nodes added after the mark: a break, nothing settled."""
         self.write_next("x")
         mark = records.chain_mark(self.workspace)
         records.append(self.workspace, ws.APPROVALS_FILE, {"schema": 1, "note": "forged"})
@@ -671,7 +671,7 @@ class TestChainCheck(RecordsCase):
         self.assertTrue(os.path.isfile(self.path("chain.broken-1.jsonl")))
 
     def test_nodes_past_the_mark_the_head_does_not_cover_are_a_break(self):
-        """F1: nodes after the mark that no holder of the lock covered with the head."""
+        """Nodes after the mark that no holder of the lock covered with the head."""
         self.write_next("x")
         mark = records.chain_mark(self.workspace)
         head = self.read_bytes(records.head_path(self.workspace)) or b""
@@ -682,7 +682,7 @@ class TestChainCheck(RecordsCase):
         self.assertEqual(detail, {"chain": "broken", "files": ["chain.jsonl"]})
 
     def test_a_head_missing_with_no_mark_is_still_made_again(self):
-        """F1: with no journal at capture, a missing head is made again, as before."""
+        """With no journal at capture, a missing head is made again, as before."""
         self.write_next("x")
         os.remove(records.head_path(self.workspace))
         self.assertIsNone(records.chain_check(self.workspace, None))
@@ -690,7 +690,7 @@ class TestChainCheck(RecordsCase):
 
 
 class TestPreservedSegments(RecordsCase):
-    """F4: the rotated segments are checked against the hashes the segment pinned."""
+    """The rotated segments are checked against the hashes the segment pinned."""
 
     def rotated(self) -> str:
         self.write_next("x")
@@ -743,7 +743,7 @@ class TestPreservedSegments(RecordsCase):
 
 class TestRemovals(RecordsCase):
     def test_a_file_the_cli_removes_is_journaled_and_no_edit(self):
-        """F5: ``ws.remove_file`` of a tracked file is a ``replace`` with no sha, not an edit."""
+        """``ws.remove_file`` of a tracked file is a ``replace`` with no sha, not an edit."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         ws.remove_file(self.workspace.plan_path)
         self.assertFalse(os.path.exists(self.workspace.plan_path))
@@ -755,7 +755,7 @@ class TestRemovals(RecordsCase):
         self.assertEqual(self.nodes()[-1], node)
 
     def test_a_removal_that_fails_is_settled_not_an_edit(self):
-        """F14: the unlink raises after the removal was journaled: the commit is settled, the file kept."""
+        """The unlink raises after the removal was journaled: the commit is settled, the file kept."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         with (
             mock.patch.object(ws.os, "unlink", side_effect=PermissionError("in use")),
@@ -774,7 +774,7 @@ class TestRemovals(RecordsCase):
 
 class TestOneReadPerSection(RecordsCase):
     def test_a_tracked_write_follows_on_from_the_last_artifacts(self):
-        """F3: after the first, a tracked write replays nothing, and gives what a replay would."""
+        """After the first, a tracked write replays nothing, and gives what a replay would."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         with (
             mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed,
@@ -784,14 +784,14 @@ class TestOneReadPerSection(RecordsCase):
                 self.workspace.record_event("test", "ok")
                 ws.write_text(self.workspace.plan_path, "# plan v%d\n" % (number + 2))
         self.assertEqual(replayed.call_count, 0)
-        self.assertEqual(replays.call_count, 0)  # F3: nor does the check before each commit
+        self.assertEqual(replays.call_count, 0)  # nor does the check before each commit
         self.assertEqual(
             ws.read_json(self.workspace.artifacts_path), records.derived_artifacts(WORKFLOW, self.nodes())
         )
         self.assertTrue(records.verify(self.workspace).clean)
 
     def test_instructions_sha_incremental_and_replay(self):
-        """T-R1: ``instructions_sha`` is the latest ``instructions.json`` digest, through both paths."""
+        """``instructions_sha`` is the latest ``instructions.json`` digest, through both paths."""
         path = os.path.join(self.workspace.dir, *records.INSTRUCTIONS_FILE.split("/"))
         ws.write_text(path, '{"schema": 1}\n')
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
@@ -815,16 +815,16 @@ class TestOneReadPerSection(RecordsCase):
         return replayed.call_count
 
     def test_artifacts_json_edited_between_commits_is_replayed(self):
-        """F6: the file on disk is not the one last written: the segment is replayed."""
+        """The file on disk is not the one last written: the segment is replayed."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         with open(self.workspace.artifacts_path, "a", encoding="utf-8") as handle:
             handle.write("\n")
         self.assertGreater(self.write_plan("# plan v2\n"), 0)
 
     def test_a_commit_by_another_process_is_replayed(self):
-        """F6: the last artifacts this process wrote are older than the node before the commit."""
+        """The last artifacts this process wrote are older than the node before the commit."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
-        key = records._key(self.workspace.artifacts_path)
+        key = records.path_key(self.workspace.artifacts_path)
         older = records._artifacts_memo[key]
         with open(self.workspace.artifacts_path, "rb") as handle:
             older_bytes = handle.read()
@@ -837,7 +837,7 @@ class TestOneReadPerSection(RecordsCase):
         self.assertEqual(self.write_plan("# plan v4\n"), 0)
 
     def test_a_settle_is_replayed(self):
-        """F6: a commit that settles an interrupted one changes an earlier node: the segment is replayed."""
+        """A commit that settles an interrupted one changes an earlier node: the segment is replayed."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
 
         def fault(name: str) -> None:
@@ -853,7 +853,7 @@ class TestOneReadPerSection(RecordsCase):
         self.assertTrue(records.verify(self.workspace).clean)
 
     def test_a_reanchor_and_an_append_follow_on(self):
-        """F6: a ``reanchor`` and an ``append`` follow on from the last artifacts as a replay would."""
+        """A ``reanchor`` and an ``append`` follow on from the last artifacts as a replay would."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         os.remove(records.head_path(self.workspace))
         self.write_plan("# plan v2\n")  # with the head gone the last commit is settled too: replayed
@@ -889,7 +889,7 @@ class TestOneReadPerSection(RecordsCase):
 
 class TestTheGuardedWalk(RecordsCase):
     def test_only_this_workflow_s_head_is_left_out(self):
-        """F6: another workflow's head beside this one's is walked; this one's, its lock and temp are not."""
+        """Another workflow's head beside this one's is walked; this one's, its lock and temp are not."""
         from orchestra import protected, stage_runner
 
         self.write_next("x")

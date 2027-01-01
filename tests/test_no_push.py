@@ -1,4 +1,4 @@
-"""No code of ours pushes or merges (T1 plan, N15).
+"""No code of ours pushes or merges.
 
 A static scan of every Python file under ``scripts/``: no string constant is
 the git subcommand ``push`` or ``merge``, and none starts with ``git push`` or
@@ -64,8 +64,8 @@ class TestNoPush(unittest.TestCase):
         for name in EXCEPTIONS:
             self.assertIn(name, relative)
 
-    def test_the_scan_covers_the_t2_modules(self):
-        """T2-N19: every module T2 adds or brings back, and its scripts, are among what is scanned."""
+    def test_the_scan_covers_the_stage_modules(self):
+        """The stage modules and the smoke scripts are among what is scanned."""
         relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
         added = (
             "home_state",
@@ -80,9 +80,13 @@ class TestNoPush(unittest.TestCase):
             "host",
             "commands",
             "stages_design",
+            "design_recheck",
+            "stage_detach",
             "stages_build",
             "stages_review",
+            "round_output",
             "status",
+            "jobs_cmd",
             "review_tests",
             "review_loop",
             "review_decisions",
@@ -96,7 +100,7 @@ class TestNoPush(unittest.TestCase):
         self.assertIn("smoke_pipeline_repo.py", relative)
 
     def test_the_scan_covers_the_project_modules(self):
-        """T7: no ``project`` or ``task`` command pushes or merges (``test_peers`` watches them run)."""
+        """No ``project`` or ``task`` command pushes or merges (``test_peers`` watches them run)."""
         relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
         for name in (
             "project_file",
@@ -115,9 +119,9 @@ class TestNoPush(unittest.TestCase):
                 self.assertNotIn("orchestra/%s.py" % name, EXCEPTIONS)
 
     def test_the_scan_covers_the_delegation_modules(self):
-        """T8: nothing of a delegated approval pushes or merges (``test_approver`` watches one run)."""
+        """Nothing of a delegated approval pushes or merges (``test_approver`` watches one run)."""
         relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
-        for name in ("approval", "approver", "delegation", "delegated_history"):
+        for name in ("approval", "approver", "delegation", "delegated_history", "stages_delegate"):
             with self.subTest(module=name):
                 self.assertIn("orchestra/%s.py" % name, relative)
                 self.assertNotIn("orchestra/%s.py" % name, EXCEPTIONS)
