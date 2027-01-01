@@ -356,7 +356,7 @@ class TestTheBatchStopCancelsTheOtherJobs(FakeWriterCase):
 
     def coordinator_stopped(self, batch: str) -> Optional[Dict[str, Any]]:
         """``_UnitsRun.stopped`` for ``batch``, as the coordinator calls it once the flag is up."""
-        run = mock.Mock(store=self.store, workspace=self.workspace())
+        run = mock.Mock(store=self.store, workspace=self.workspace(), _outcomes=lambda *_: {})
         return stages_build._UnitsRun.stopped(run, batch, [])
 
     def test_a_flag_alone_is_recorded_before_its_worker_is_signalled(self):

@@ -1245,7 +1245,7 @@ def check_refs(
 ) -> Optional[Dict[str, Any]]:
     """The stop recorded when the refs or git's files moved since ``before``, or None.
 
-    For a batch that was cancelled: a worker that was ended made no compare.
+    For a batch one of whose workers left no outcome: it was ended, and made no compare.
     The branches of ``beside`` (``peers.eligible``, asked before the batch) may
     move forward, as in :func:`_check_unit`.
     """

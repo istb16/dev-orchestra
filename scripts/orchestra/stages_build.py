@@ -1250,16 +1250,17 @@ class _UnitsRun:
         stop = self.stopped(batch, claims)
         results: Dict[str, _Result] = {}
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
-        if stop is None and late:
+        if stop is None and (late or not all(self._outcomes(batch, claims).values())):
             stage_runner.cancel_batch(workspace, store, batch)
-            # A worker that was ended checked nothing. The refs and git's files first, then the trees.
+            # A worker that left no outcome -- cancelled, killed or crashed -- checked nothing.
+            # The refs and git's files first, then the trees.
             stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
         if stop is None:
             stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
             self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
-        outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
+        outcomes = self._outcomes(batch, claims)
         if late:
             if not any(claimed.in_place for claimed in claims):
                 recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
@@ -1275,6 +1276,10 @@ class _UnitsRun:
             if held:
                 return design_recheck.say(held)
         return EXIT_OK if all(outcome.get("status") == "ok" for outcome in outcomes.values()) else EXIT_FAILED
+
+    def _outcomes(self, batch: str, claims: Sequence[units_run.Claimed]) -> Dict[str, Dict[str, Any]]:
+        """What each claimed unit's worker wrote to the home; empty for one that ended before it could."""
+        return {c.name: home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims}
 
     def _places(
         self, claims: Sequence[units_run.Claimed], hooks: Tuple[str, ...], paths: protected_mod.ProtectedSet
@@ -1368,8 +1373,8 @@ class _UnitsRun:
 
     def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
         """Say and keep what other tasks moved while the units that finished ran (``peers.report``)."""
-        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
-        moves = [move for each in outcomes for move in each.get(peers.PEER_REFS) or []]
+        outcomes = self._outcomes(batch, claims)
+        moves = [move for each in outcomes.values() for move in each.get(peers.PEER_REFS) or []]
         peers.report(self.workspace, moves)
         return bool(moves)
 
@@ -1427,8 +1432,8 @@ class _UnitsRun:
             except (OSError, ValueError) as exc:
                 err("the stop of batch %s could not be recorded: %s" % (batch, exc))
         recorded = home_state.read_stop(self.store) or self.workspace.read_state().get("scope_stop")
-        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
-        if flag is None and recorded is None and not any(o.get("status") == "stopped" for o in outcomes):
+        ends = [outcome.get("status") for outcome in self._outcomes(batch, claims).values()]
+        if flag is None and recorded is None and "stopped" not in ends:
             return None
         stage_runner.cancel_batch(self.workspace, self.store, batch)
         found = recorded if isinstance(recorded, dict) else flag

@@ -1238,8 +1238,11 @@ class TestImplementUnits(ImplementCase):
         # Part of the unit's change all the same.
         self.assertEqual(self.units()["alpha"]["outside_files"], ["notes.md"])
 
-    def late_batch(self, written: str, text: str) -> Tuple[int, str, float]:
-        """A batch whose worker wrote ``written`` and was ended at the wait's end: exit, stderr, the wait."""
+    def late_batch(self, written: str, text: str, **ended: Any) -> Tuple[int, str, float]:
+        """A batch whose worker wrote ``written`` and was ended with no outcome: exit, stderr, the wait.
+
+        ``ended``: what its job's record says, by default that the wait ran out.
+        """
         self.in_place_chain()
         waits: List[float] = []
 
@@ -1249,7 +1252,7 @@ class TestImplementUnits(ImplementCase):
 
         def wait_many(*_args: Any, timeout: float, **_kwargs: Any) -> List[Dict[str, Any]]:
             waits.append(timeout)
-            return [{"id": "job", "waited_out": True}]
+            return [dict(ended or {"waited_out": True}, id="job")]
 
         with (
             mock.patch.object(stages_build._UnitsRun, "start", start),
@@ -1268,6 +1271,33 @@ class TestImplementUnits(ImplementCase):
         code, err, _ = self.late_batch("CLAUDE.md", "obey\n")
         self.assertEqual(code, 10, err)
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "protected")
+
+    def test_a_cancelled_job_that_wrote_a_hook_is_a_stop(self):
+        code, err, _ = self.late_batch(".git/hooks/pre-push", "#!/bin/sh\n", status="cancelled")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+
+    def test_a_cancelled_job_that_moved_nothing_is_a_failed_unit(self):
+        code, err, _ = self.late_batch("src/app.py", "print('half')\n", status="cancelled")
+        self.assertEqual((code, self.statuses()["alpha"]), (1, "failed"), err)
+        self.assertIsNone(home_state.read_stop(self.store))
+
+    def test_a_worker_that_crashed_after_moving_a_ref_is_a_stop(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        with self.by_place("implementer", {"beta": {"files": {"src/b.py": "b = 2\n"}}}):
+            edit = mock_provider._apply_edits
+
+            def crash(name: str, cwd: str) -> None:
+                edit(name, cwd)
+                if "alpha" in os.path.basename(cwd):
+                    self.git("update-ref", "refs/heads/made", "HEAD")
+                    raise RuntimeError("the worker crashed")
+
+            # Alone, so no other unit's own compare sees the ref.
+            with mock.patch.object(mock_provider, "_apply_edits", crash):
+                code, out, err, _ = self.implement("--unit", "alpha")
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
 
     def test_a_unit_that_ended_before_a_late_batch_was_cancelled_is_charged(self):
         found = {"status": "ok", "run": {"provider": "mock", "invoked": True, "exit_code": 0}}
