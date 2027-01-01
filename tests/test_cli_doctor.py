@@ -53,7 +53,7 @@ class FlakyProvider(Provider):
             return "not a resolved model"
         return ResolvedModel(self.name, family, "latest", None, "default", "cli-default")
 
-    def build_command(self, mode, resolved, cwd, extra_args=(), options=None):
+    def build_command(self, mode, resolved, cwd, extra_args=(), options=None, role=None):
         return [self.executable]
 
 
@@ -79,64 +79,41 @@ class TestUserProviders(IsolatedCase):
             self.addCleanup(setattr, cls, "which", cls.which)
             setattr(cls, "which", lambda self: None)
 
-    def test_an_adapter_still_defining_the_old_resolve_latest_is_a_problem(self):
-        """0.24.0 renamed ``_resolve_latest`` with no alias: such an adapter
-        still loads, and the load report says what to rename."""
-        source = FLAKY_ADAPTER.replace("def resolve_latest(", "def _resolve_latest(") % "none"
-        path = self.write_user_provider("flaky", source)
-        report = self.load_user_providers()
-        self.assertEqual(report["errors"], [])
-        self.assertEqual([item["name"] for item in report["loaded"]], ["flaky"])
-        self.assertEqual([item["path"] for item in report["problems"]], [path])
-        self.assertIn("rename the method to resolve_latest", report["problems"][0]["problem"])
-
-        # Resolving a model on it says the same, as a message.
-        with self.assertRaises(providers.ModelResolutionError) as raised:
-            providers.get_provider("flaky").resolve_model({"family": "default"})
-        self.assertIsInstance(raised.exception, NotImplementedError)
-        self.assertEqual(
-            str(raised.exception),
-            "flaky: the adapter defines _resolve_latest, which 0.24.0 renamed to resolve_latest; "
-            "rename the method to resolve_latest",
-        )
-
-    def test_the_old_name_is_a_problem_below_a_built_in_adapter_too(self):
-        """A subclass of a built-in adapter inherits its ``resolve_latest``,
-        so its own ``_resolve_latest`` would go uncalled without a word."""
-        source = (
-            "from orchestra.providers.mock import MockProvider\n"
-            "\n"
-            "class Mine(MockProvider):\n"
-            "    name = 'mine'\n"
-            "\n"
-            "    def _resolve_latest(self, family):\n"
-            "        raise AssertionError('never called')\n"
-            "\n"
-            "def build_provider(executable=None):\n"
-            "    return Mine(executable)\n"
-        )
-        path = self.write_user_provider("mine", source)
-        report = self.load_user_providers()
-        self.assertEqual(report["errors"], [])
-        self.assertEqual([item["path"] for item in report["problems"]], [path])
-        self.assertIn("never called; rename the method to resolve_latest", report["problems"][0]["problem"])
-
-    def test_defining_both_names_is_not_a_problem(self):
-        source = (
-            FLAKY_ADAPTER.replace(
-                "def resolve_latest(",
-                "def _resolve_latest(self, family):\n        return None\n\n    def resolve_latest(",
-            )
-            % "none"
-        )
-        self.write_user_provider("flaky", source)
-        self.assertEqual(self.load_user_providers()["problems"], [])
+    def test_an_adapter_that_cannot_take_the_role_is_not_loaded(self):
+        for method, keyword, old in (
+            (
+                "build_command",
+                "role",
+                "def build_command(self, mode, resolved, cwd, extra_args=(), options=None):",
+            ),
+            (
+                "command_line",
+                "role",
+                "def command_line(self, mode, resolved, cwd, extra_args=(), options=None):",
+            ),
+            (
+                "_launch",
+                "command_kwargs",
+                "def _launch(self, prompt, mode, cwd, model_spec=None, timeout=1800):",
+            ),
+        ):
+            with self.subTest(method=method):
+                body = "class FlakyProvider(Provider):\n    %s\n        return []\n" % old
+                source = (FLAKY_ADAPTER % "none").replace("class FlakyProvider(Provider):\n", body)
+                if method == "build_command":
+                    source = source.replace("options=None, role=None", "options=None")
+                self.write_user_provider("flaky", source)
+                report = self.load_user_providers()
+                self.assertEqual(
+                    [item["error"] for item in report["errors"]],
+                    ["TypeError: %s() must take the keyword %r" % (method, keyword)],
+                )
+                self.assertNotIn("flaky", providers.available_providers())
 
     def test_an_adapter_without_resolve_latest_says_it_must_define_one(self):
         source = FLAKY_ADAPTER.replace("def resolve_latest(", "def resolve_other(") % "none"
         self.write_user_provider("flaky", source)
-        report = self.load_user_providers()
-        self.assertEqual(report["problems"], [])
+        self.assertEqual(self.load_user_providers()["errors"], [])
         with self.assertRaises(providers.ModelResolutionError) as raised:
             providers.get_provider("flaky").resolve_model({"family": "default"})
         self.assertEqual(str(raised.exception), "flaky: the adapter must define resolve_latest(family)")

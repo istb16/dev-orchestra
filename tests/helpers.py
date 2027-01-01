@@ -306,6 +306,7 @@ class MyCliProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,  # what the run is launched as; every adapter takes it
     ) -> List[str]:
         # The prompt arrives on stdin; plan and review must be read-only.
         command = [self.executable, "run", "--cwd", cwd]

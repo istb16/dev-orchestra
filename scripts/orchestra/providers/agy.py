@@ -312,6 +312,7 @@ class AgyProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
         prompt_file: Optional[str] = None,
     ) -> List[str]:
         """``-p`` last, naming ``prompt_file`` once ``around_launch`` has written
@@ -361,7 +362,7 @@ class AgyProvider(Provider):
         a writing role never gets here -- agy has no sandbox, declares no
         ``push_guard_sandbox``, and ``run`` refuses it (``skip_permissions``
         with it)."""
-        return self.build_command(mode, resolved, cwd, extra_args, options, prompt_file=prompt_file)
+        return self.build_command(mode, resolved, cwd, extra_args, options, role, prompt_file)
 
     def read_only_enforcement(self) -> Dict[str, Any]:
         """Static: measured, and nothing needs asking."""

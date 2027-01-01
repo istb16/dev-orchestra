@@ -336,37 +336,8 @@ class _BareAdapter(base.Provider):
     def resolve_latest(self, family):
         return base.ResolvedModel(self.name, family, "latest", None, "default", "cli-default")
 
-    def build_command(self, mode, resolved, cwd, extra_args=(), options=None):
+    def build_command(self, mode, resolved, cwd, extra_args=(), options=None, role=None):
         return ["bare", mode, *extra_args]
-
-
-class _TodaysLaunch(_BareAdapter):
-    """``_launch`` overridden with the signature it had before ``command_kwargs``."""
-
-    # The older signature is the point: a user adapter written before roles.
-    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self,
-        prompt,
-        mode,
-        cwd,
-        model_spec=None,
-        timeout=1800,
-        extra_args=(),
-        env=None,
-        options=None,
-        idle_timeout=None,
-    ):
-        return super()._launch(
-            prompt,
-            mode,
-            cwd,
-            model_spec=model_spec,
-            timeout=timeout,
-            extra_args=extra_args,
-            env=env,
-            options=options,
-            idle_timeout=idle_timeout,
-        )
 
 
 class _SessionAdapter(_BareAdapter):
@@ -403,13 +374,6 @@ class TestTheSessionThroughTheBase(IsolatedCase):
             return self.outcome
 
         execution.execute = execute
-
-    def test_a_launch_with_todays_signature_still_runs_fresh(self):
-        provider = _TodaysLaunch()
-        for mode in (base.MODE_PLAN, base.MODE_REVIEW):
-            with self.subTest(mode=mode):
-                result = provider.run("prompt", mode, self.project, **CALL)
-                self.assertTrue(result.ok)
 
     def test_a_build_command_only_adapter_still_runs_fresh(self):
         result = _BareAdapter().run("prompt", base.MODE_PLAN, self.project, **CALL)

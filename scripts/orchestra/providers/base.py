@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import functools
-import inspect
 import json
 import math
 import os
@@ -561,19 +560,6 @@ class AuthProbe(NamedTuple):
     detail: str
 
 
-def _accepts(method: Callable[..., Any], name: str) -> bool:
-    """Whether ``method`` takes the keyword ``name`` (or any keyword)."""
-    try:
-        parameters = inspect.signature(method).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        or (parameter.name == name and parameter.kind is not inspect.Parameter.POSITIONAL_ONLY)
-        for parameter in parameters
-    )
-
-
 def _git_marker(cwd: str) -> Optional[str]:
     """The directory holding the ``.git`` of the work tree ``cwd`` is in, or
     None. Read from the filesystem: a run is gated before any git call."""
@@ -862,12 +848,6 @@ class Provider:
         return resolved
 
     def resolve_latest(self, family: str) -> ResolvedModel:
-        if getattr(self, "_resolve_latest", None) is not None:
-            # Renamed without an alias in 0.24.0; doctor reports it too.
-            raise ResolveLatestMissing(
-                "%s: the adapter defines _resolve_latest, which 0.24.0 renamed to resolve_latest; "
-                "rename the method to resolve_latest" % self.name
-            )
         raise ResolveLatestMissing("%s: the adapter must define resolve_latest(family)" % self.name)
 
     # -- execution ---------------------------------------------------------
@@ -879,7 +859,11 @@ class Provider:
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
     ) -> List[str]:
+        """The command a run of ``role`` (``roles.ROLES``, or None) in ``mode`` starts.
+
+        Every adapter takes ``role``: a writing role's command is pinned by it."""
         raise NotImplementedError
 
     # -- role options ------------------------------------------------------
@@ -1097,16 +1081,8 @@ class Provider:
     ) -> List[str]:
         """The command a run starts. Adapters override :meth:`build_command`,
         not this -- unless a run passes a keyword of its own through
-        ``_launch(command_kwargs=)``.
-
-        ``role`` reaches ``build_command`` only when it is set and
-        ``build_command`` takes it: an adapter written before roles existed
-        builds what it always built.
-        """
-        if role is not None and _accepts(self.build_command, "role"):
-            build: Callable[..., List[str]] = self.build_command
-            return list(build(mode, resolved, cwd, extra_args, options, role=role))
-        return list(self.build_command(mode, resolved, cwd, extra_args, options))
+        ``_launch(command_kwargs=)``. An override takes ``role``."""
+        return list(self.build_command(mode, resolved, cwd, extra_args, options, role=role))
 
     # -- roles and the push guard ------------------------------------------
 
@@ -1202,9 +1178,7 @@ class Provider:
         resolved = ResolvedModel(self.name, model, "pinned", model, model, "launch-spec")
         allowed = self.role_options(role, options)
         settings_path = push_guard.SETTINGS_PLACEHOLDER
-        kwargs: Dict[str, Any] = dict(self.role_command_kwargs(role, settings_path))
-        if _accepts(self.command_line, "role"):
-            kwargs["role"] = role
+        kwargs: Dict[str, Any] = {**self.role_command_kwargs(role, settings_path), "role": role}
         argv = self.command_line(row.mode, resolved, where, [], allowed, **kwargs)
         return push_guard.LaunchSpec.build(
             self.name,
@@ -1282,52 +1256,22 @@ class Provider:
                     0.0,
                     invoked=False,
                 )
-            # Fail closed: the gate above passed this launch as the writing
-            # role, so one that would run without it -- its command, settings
-            # file and pins -- is refused, not downgraded to a roleless run.
-            if writing_role(role) and not self._passes_role():
-                return RunResult(
-                    False,
-                    2,
-                    "",
-                    "%s refused for role %s: the adapter cannot carry the writing role to its launch "
-                    "(its _launch takes no command_kwargs, or its command_line takes no role)"
-                    % (self.name, role),
-                    [self.executable],
-                    0.0,
-                    invoked=False,
-                )
         refusal = self.read_only_refusal(mode, extra_args, options)
         if refusal is not None:
             return refusal
-        kwargs: Dict[str, Any] = {
-            "model_spec": model_spec,
-            "timeout": timeout,
-            "extra_args": extra_args,
-            "env": env,
-            "options": options,
-            "idle_timeout": idle_timeout,
-        }
-        # Passed only when ``_launch`` takes it: an override of ``_launch`` from
-        # before roles runs a reading role as it did (a writing role was
-        # refused above).
-        if role is not None and self._passes_role():
-            kwargs["command_kwargs"] = {"role": role}
-        return self._launch(prompt, mode, cwd, **kwargs)
-
-    def _passes_role(self) -> bool:
-        """Whether :meth:`run` may hand the role to :meth:`_launch` in
-        ``command_kwargs``: the base ``_launch`` takes it out onto the
-        ``Launch``, while an override may forward ``command_kwargs`` to
-        :meth:`command_line` as they are, so there the role goes only to a
-        ``command_line`` that takes it, and only to a ``_launch`` that takes
-        ``command_kwargs`` at all. When it may not, :meth:`run` refuses a
-        writing role and launches a reading one without its role."""
-        if not _accepts(self._launch, "command_kwargs"):
-            return False
-        if getattr(type(self), "_launch", None) is Provider._launch:
-            return True
-        return _accepts(self.command_line, "role")
+        # The role goes with every launch: an override that cannot take it fails before anything starts.
+        return self._launch(
+            prompt,
+            mode,
+            cwd,
+            model_spec=model_spec,
+            timeout=timeout,
+            extra_args=extra_args,
+            env=env,
+            options=options,
+            idle_timeout=idle_timeout,
+            command_kwargs={"role": role},
+        )
 
     def _launch(
         self,
@@ -1407,10 +1351,7 @@ class Provider:
         resolved = self.resolve_model(launch.model_spec)
         extra_args = [*launch.extra_args, *launch.own_args]
         # The role is the gated one, whatever ``command_kwargs`` became.
-        command_kwargs = dict(launch.command_kwargs or {})
-        command_kwargs.pop("role", None)
-        if launch.role is not None and _accepts(self.command_line, "role"):
-            command_kwargs["role"] = launch.role
+        command_kwargs = {**(launch.command_kwargs or {}), "role": launch.role}
         command = self.command_line(
             mode,
             resolved,

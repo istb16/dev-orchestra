@@ -137,7 +137,7 @@ def user_adapter(name: str, body: str = "", build: str = "return Adapter(executa
             def resolve_latest(self, family):
                 return ResolvedModel(self.name, family, "latest", None, "default", "cli-default")
 
-            def build_command(self, mode, resolved, cwd, extra_args=(), options=None):
+            def build_command(self, mode, resolved, cwd, extra_args=(), options=None, role=None):
                 return [self.executable]
 
 
@@ -2820,7 +2820,6 @@ class TestAgyAroundTheRun(_AgyCase):
         received = []
 
         class Marked(AgyProvider):
-            # Written before roles existed, as a user's subclass may be.
             def command_line(  # pyright: ignore[reportIncompatibleMethodOverride]
                 self,
                 mode,
@@ -2830,6 +2829,8 @@ class TestAgyAroundTheRun(_AgyCase):
                 options=None,
                 prompt_file=None,
                 marker=None,
+                *,
+                role=None,
             ):
                 received.append((marker, prompt_file))
                 return super().command_line(mode, resolved, cwd, extra_args, options, prompt_file=prompt_file)
@@ -3023,7 +3024,7 @@ class BrokenReaderProvider(base.Provider):
     def resolve_latest(self, family):
         return base.ResolvedModel(self.name, family or "test", "latest", None, "test", "builtin-fallback")
 
-    def build_command(self, mode, resolved, cwd, extra_args=(), options=None):
+    def build_command(self, mode, resolved, cwd, extra_args=(), options=None, role=None):
         return [sys.executable, "-c", "print('hi')"]
 
     def postprocess(self, outcome, mode):
