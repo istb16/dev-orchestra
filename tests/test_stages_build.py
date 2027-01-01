@@ -516,6 +516,14 @@ class TestTheTestStage(BuildCase):
         detail = self.state()["scope_stop"]["detail"]
         self.assertIn("cwd:.claude/worktrees/w/src/app.py", detail, "the record lost a path")
 
+    def test_the_paths_of_one_worktree_are_one_line_wherever_the_run_was(self):
+        for label in ("cwd", "root", "beta: cwd", "beta: root"):
+            with self.subTest(label=label):
+                items = ["%s:.claude/worktrees/w/%s" % (label, name) for name in "ab"]
+                lines = stages_build._shown_detail(items)
+                self.assertEqual(lines[0], "  %s:.claude/worktrees/w: 2 path(s) changed" % label)
+                self.assertEqual(lines[1:], [stages_build.ANOTHER_SESSION])
+
     def test_only_branches_and_app_worktrees_are_put_on_another_session(self):
         branch = [
             "ref refs/heads/s created at 1",
@@ -529,6 +537,9 @@ class TestTheTestStage(BuildCase):
             (["cwd:.github/workflows/ci.yml"], False),
             (["ref refs/remotes/origin/main moved from 1 to 2"], False),
             ([None], False),
+            (["root:.claude", "root:.claude/worktrees", "root:.claude/worktrees/w/a"], True),
+            (["beta: root:.claude/worktrees/w/a", "beta: cwd:.claude"], True),
+            (["beta: root:.claude/worktrees/w/a", "beta: root:.claude/settings.json"], False),
         ):
             with self.subTest(items=items):
                 lines = stages_build._stop_lines({"kind": "ref", "detail": items})

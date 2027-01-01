@@ -224,8 +224,9 @@ def test_log_path(workspace: ws.Workspace) -> str:
 
 
 #: What another session's work looks like to the guard: a worktree the Claude app makes, and a branch.
-_APP_WORKTREE = re.compile(r"cwd:(\.claude/worktrees/[^/]+)/")
-_APP_WORKTREE_DIRS = ("cwd:.claude", "cwd:.claude/worktrees")
+#: Each below the run's directory or the repository's top, and after a unit's name when it is a batch's.
+_APP_WORKTREE = re.compile(r"((?:[a-z0-9][a-z0-9_-]*: )?(?:cwd|root):\.claude/worktrees/[^/]+)/")
+_APP_WORKTREE_DIR = re.compile(r"(?:[a-z0-9][a-z0-9_-]*: )?(?:cwd|root):\.claude(?:/worktrees)?")
 _BRANCH = re.compile(r"(?:ref |reflog common:logs/)refs/heads/")
 ANOTHER_SESSION = (
     "another session that starts, commits or changes its worktree in this repository during a run causes "
@@ -244,11 +245,11 @@ def _shown_detail(items: Sequence[Any]) -> List[str]:
     for text, found in zip(texts, worktrees, strict=True):
         line = text
         if found:
-            line = "cwd:%s: %d path(s) changed" % (found.group(1), counts[found.group(1)])
+            line = "%s: %d path(s) changed" % (found.group(1), counts[found.group(1)])
         if "  %s" % line not in lines:
             lines.append("  %s" % line)
     if texts and all(
-        found or text in _APP_WORKTREE_DIRS or _BRANCH.match(text)
+        found or _APP_WORKTREE_DIR.fullmatch(text) or _BRANCH.match(text)
         for text, found in zip(texts, worktrees, strict=True)
     ):
         lines.append(ANOTHER_SESSION)
