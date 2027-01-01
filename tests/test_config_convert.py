@@ -160,6 +160,18 @@ class TestConvert(IsolatedCase):
                 ["tests.repositories[relative]"],
             ),
             ({"instructions": {"architect": {"file": "../x"}}}, {}, ["instructions.architect"]),
+            (
+                {
+                    "architect": {
+                        "provider": "nobody",
+                        "model": {"family": "big"},
+                        "options": {"args": ["--x"]},
+                    },
+                    "implementer": SEAT,
+                },
+                {"roles": {"implementer": SEAT}},
+                ["roles.architect"],
+            ),
         )
         for old, new, dropped in table:
             with self.subTest(old=old):
@@ -338,6 +350,67 @@ class TestFiles(IsolatedCase):
         original = self.put(self.path, self.OLD)
         with mock.patch.object(config_mod, "write_config_text", side_effect=OSError("disk full")):
             self.assertIn("was not converted: disk full", self.show(code=2))
+        self.untouched(original)
+        self.assertIsNone(self.read(self.kept))
+
+    def test_a_project_file_is_converted_over_the_global_one(self):
+        """What beat a project's old key in 1.x still does; what it beat there does not."""
+        level, interval = "optimization:\n  level: quality\n", "progress:\n  interval_seconds: 60\n"
+        for old, new, project, key, value in (
+            ("review:\n  max_findings: 5\n", "", level, "review.max_findings", 5),
+            ("optimization:\n  level: aggressive\n", "", level, "review.max_findings", 10),
+            ("", "review:\n  max_findings: 5\n", level, "review.max_findings", 5),
+            ("", "", level, "review.max_findings", 10),
+            ("progress:\n  wait_seconds: 300\n", "", interval, "progress.wait_seconds", 300),
+            ("progress:\n  updates: false\n", "", interval, "progress.wait_seconds", 540),
+            (
+                "progress:\n  updates: false\n",
+                "",
+                interval + "  updates: true\n",
+                "progress.wait_seconds",
+                60,
+            ),
+            ("progress:\n  interval_seconds: 90\n", "", interval, "progress.wait_seconds", 60),
+        ):
+            with self.subTest(old=old, new=new, project=project):
+                for path in (self.old_global, self.new_global, self.kept):
+                    if os.path.exists(path):
+                        os.remove(path)
+                if old:
+                    self.put(self.old_global, "version: 1\n" + old)
+                if new:
+                    self.put(self.new_global, "version: 2\n" + new)
+                self.put(self.path, "version: 1\n" + project)
+                err = self.show()
+                self.assertEqual(config_mod.get_path(config_mod.load(self.project).data, key), value)
+                lost = value in (5, 300, 540)
+                self.assertEqual("in the global file, and wins" in err, lost, err)
+
+    def test_a_roles_options_are_checked_with_the_provider_of_the_global_file(self):
+        self.put(self.new_global, "version: 2\nroles:\n  architect:\n    provider: codex\n")
+        self.put(self.path, "version: 1\narchitect:\n  options:\n    sandbox: read-only\n    tools: all\n")
+        err = self.show()
+        self.assertEqual(
+            config_mod.read_config_file(self.path)["roles"],
+            {"architect": {"options": {"sandbox": "read-only"}}},
+        )
+        self.assertIn("options.tools is not understood by the codex provider", err)
+
+    def test_what_the_global_file_has_wrong_by_itself_drops_nothing_of_the_project_file(self):
+        wrong = "review:\n  timeout_seconds: 0\n"
+        self.put(self.new_global, "version: 2\n" + wrong)
+        self.put(self.path, "version: 1\nlanguage:\n  reply: ja\n")
+        self.show()
+        self.assertEqual(config_mod.read_config_file(self.path), {"version": 2, "language": {"reply": "ja"}})
+        os.remove(self.kept)
+        self.put(self.path, "version: 1\n" + wrong)
+        self.show()
+        self.assertEqual(config_mod.read_config_file(self.path), {"version": 2})
+
+    def test_a_global_file_that_cannot_be_read_stops_the_project_file(self):
+        original = self.put(self.path, self.OLD)
+        self.put(self.new_global, "version: [\n")
+        self.assertIn("was not converted: %s: " % self.new_global, self.show(code=2))
         self.untouched(original)
         self.assertIsNone(self.read(self.kept))
 
