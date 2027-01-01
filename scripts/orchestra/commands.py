@@ -72,10 +72,11 @@ from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, le
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import units as units_mod
-from .console import err, out
+from .console import emit_json, err, out
 
 if TYPE_CHECKING:
     from .project_start import TaskStart
+    from .stage_context import Context
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -99,6 +100,13 @@ EXIT_CAST_INFEASIBLE = pipeline.EXIT_CAST_INFEASIBLE
 STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
 #: The actions a stop does not refuse either, of a command it does: they only read, and ask git nothing.
 STOP_EXEMPT_ACTIONS = ("drive status", "config show")
+
+
+#: The commands, and the actions of one, that run where the home cannot be opened. Not all of them are
+#: read-only: ``report`` and ``doctor`` write the home's merged cache when they have one (and say so when
+#: they could not).
+STORE_OPTIONAL = ("status", "jobs", "report", "doctor")
+STORE_OPTIONAL_ACTIONS = ("drive status", "config show", "questions show")
 
 
 class UsageError(Exception):
@@ -540,23 +548,9 @@ def _as_json(args: argparse.Namespace) -> bool:
 def command_name(args: argparse.Namespace) -> str:
     """The command as ``interventions.CLASSES`` names it (``design review``, ``triage --design``)."""
     command = str(args.command)
-    action = {
-        "questions": "questions_command",
-        "design": "design_command",
-        "stop": "stop_command",
-        "jobs": "jobs_command",
-        "hooks": "hooks_command",
-        "report": "report_command",
-        "drive": "drive_command",
-        "review": "review_command",
-        "release": "release_command",
-        "cast": "cast_command",
-        "project": "project_command",
-        "task": "task_command",
-        "config": "config_command",
-    }.get(command)
-    if action is not None and getattr(args, action, None):
-        return "%s %s" % (command, getattr(args, action))
+    action = getattr(args, command + "_command", None)
+    if action:
+        return "%s %s" % (command, action)
     if command == "triage" and getattr(args, "design", False):
         return "triage --design"
     if command == "triage" and getattr(args, "confirm", False):
@@ -614,19 +608,9 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     # repository's top: after a scope stop no git call is made. A command the
     # stop does not refuse opens its context without git.
     stopped = stage_context.stop_before_git(cwd, _workflow(args))
-    drive_status = command == "drive" and args.drive_command == "status"
     if stopped and command not in STOP_EXEMPT and command_name(args) not in STOP_EXEMPT_ACTIONS:
         return stage_context.refuse(stopped)
 
-    # These run where the home cannot be opened. Not all of them are read-only:
-    # ``report`` and ``doctor`` write the home's merged cache when they have one
-    # (and say so when they could not).
-    store_optional = (
-        command in ("status", "jobs", "report", "doctor")
-        or drive_status
-        or command_name(args) == "config show"
-        or (command == "questions" and args.questions_command == "show")
-    )
     project: Optional[TaskStart] = None
     if command == "start":
         # lazy: only ``start`` asks which Project's task a worktree has
@@ -640,19 +624,7 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
             err("start needs --request FILE: only a Project's task starts without one")
             return EXIT_REFUSED
     try:
-        if stopped:
-            ctx = stage_context.open_context_without_git(
-                cwd, _workflow(args), as_json=as_json, need_store=not store_optional
-            )
-        else:
-            ctx = stage_context.open_context(
-                cwd,
-                project.workflow if project is not None else _workflow(args),
-                as_json=as_json,
-                # The registry, not the pointer file, says which workflow a Project's task has.
-                create=command == "start" and project is None,
-                need_store=not store_optional,
-            )
+        ctx = _open_context(cwd, args, stopped is not None, project)
     except stage_context.ContextError as exc:
         if command == "doctor":
             # lazy: only ``doctor`` loads its checks
@@ -672,6 +644,27 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
             _conclude(ctx, invocation, code)
         finally:
             interventions.begin(None)
+
+
+def _open_context(cwd: str, args: argparse.Namespace, stopped: bool, project: Optional[TaskStart]) -> Context:
+    """The context ``args``' command runs in; without git under a scope stop (``stopped``)."""
+    # lazy: ``hooks`` loads no workflow
+    from . import stage_context
+
+    as_json = _as_json(args)
+    need_store = args.command not in STORE_OPTIONAL and command_name(args) not in STORE_OPTIONAL_ACTIONS
+    if stopped:
+        return stage_context.open_context_without_git(
+            cwd, _workflow(args), as_json=as_json, need_store=need_store
+        )
+    return stage_context.open_context(
+        cwd,
+        project.workflow if project is not None else _workflow(args),
+        as_json=as_json,
+        # The registry, not the pointer file, says which workflow a Project's task has.
+        create=args.command == "start" and project is None,
+        need_store=need_store,
+    )
 
 
 def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
@@ -761,26 +754,22 @@ def _handle(
             ),
         )
     if command in ("project", "task"):
-        # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
-        from . import project_commands
-
-        if command == "task" and args.task_command != "confirm":
-            return _end_task(ctx, args)
-        if command == "task":
-            return project_commands.confirm(ctx, args.ids, args.project, args.note)
-        if args.project_command == "save":
-            return project_commands.save(ctx, args.file)
-        return project_commands.show(ctx, args.project_id)
+        return _projects(ctx, args)
     if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
     if command == "release" or command_name(args) == "review range":
         return _range_or_release(ctx, args)
     if command in ("review", "accept") or (command == "triage" and (args.confirm or not args.design)):
         return _review(ctx, args)
+    return _design(ctx, args, project)
 
+
+def _design(ctx: Any, args: argparse.Namespace, project: Optional[TaskStart]) -> int:
+    """``start``, ``questions``, ``design`` and its actions, and ``triage --design``."""
     # lazy: ``status`` and ``jobs`` load no stage module
     from . import stages_design as stages
 
+    command = args.command
     if command == "start":
         return stages.start(ctx, args.request, args.task, project)
     if command == "questions":
@@ -814,6 +803,20 @@ def _handle(
     if note is _NO_NOTE:
         return EXIT_REFUSED
     return stages.triage_design(ctx, args.ids, args.status, note)
+
+
+def _projects(ctx: Any, args: argparse.Namespace) -> int:
+    """``project save|show`` and ``task confirm``; the other ``task`` commands are :func:`_end_task`'s."""
+    # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
+    from . import project_commands
+
+    if args.command == "task":
+        if args.task_command != "confirm":
+            return _end_task(ctx, args)
+        return project_commands.confirm(ctx, args.ids, args.project, args.note)
+    if args.project_command == "save":
+        return project_commands.save(ctx, args.file)
+    return project_commands.show(ctx, args.project_id)
 
 
 def _end_task(ctx: Any, args: argparse.Namespace) -> int:
@@ -943,7 +946,6 @@ def _intervene(ctx: Any, args: argparse.Namespace) -> int:
     """
     # lazy: ``hooks`` and ``--version`` load no records
     from . import interventions, records
-    from .console import emit_json  # lazy: only ``intervene --json`` prints
 
     if not os.path.isdir(ctx.workspace.dir):
         err("no workflow here to record a hand action in: run `start --request FILE` first")
