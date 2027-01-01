@@ -135,16 +135,16 @@ marker, not proof. Its known gaps:
 push or that merge, and never put either in an allow rule or suggest one: they
 stay behind Claude Code's permission prompt.
 
-**(d)** On exit 10, from a command or from `jobs wait`, touch nothing: no git
-command, no file edit, no other stage, no clean-up. Report the stop's kind and
-detail, as printed, to the human. Only they decide on `stop clear`. The kinds:
-`ref`, `workflow`, `survivor`, `unreadable`, `git-dir`, `outside-repo`,
-`protected`, `symlink`, `rename`, `delete`, `mode`, `outside-plan` (a change
-outside the files the approved plan lists) and `partial-apply`. Two more hold
-this workflow only, and the fix stays applied: `fix-check` (the check of the
-last fix found something for the human) and `unreviewed-fix` (nobody could
-check it). Show the human the report it names; once they decide, `stop clear`,
-then `test`.
+**(d)** On exit 10, from a command or from `jobs wait`, touch nothing: no git command, no file
+edit, no other stage, no clean-up. Report the stop's kind and detail, as printed, to the
+human. Only they decide on `stop clear`. The kinds: `ref`, `workflow`, `survivor`,
+`unreadable`, `git-dir`, `outside-repo`, `protected`, `symlink`, `rename`, `delete`, `mode`,
+`outside-plan` (a change outside the files the approved plan lists) and `partial-apply`. Two
+more hold this workflow only, and the fix stays applied: `fix-check` (the check of the last
+fix found something for the human) and `unreviewed-fix` (nobody could check it). Show the
+human the report it names; once they decide, `stop clear`, then `test`. Before `implement`,
+`test` or `fix`, ask the human to start no other session in this repository, and commit or
+branch nothing in it, until it ends.
 
 **(e)** Exit 7 is for the human: show the conflicted paths and the brief the
 CLI wrote. Do not resolve the conflicts yourself.

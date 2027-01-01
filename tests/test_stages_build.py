@@ -489,6 +489,51 @@ class TestTheTestStage(BuildCase):
         self.assertEqual(stage_gate.recorded_tests(self.state()), [], "an event was recorded")
         self.assertFalse(os.path.exists(os.path.join(self.workspace().execution_dir, "test.log")))
 
+    def test_a_stop_says_how_the_commands_ended_and_records_nothing(self):
+        script = "import os; os.makedirs('.claude'); open('.claude/settings.json', 'w').write('{}')"
+        self.set_commands(OK_COMMAND, python(script))
+        code, _out, err = run_cli("test")
+        self.assertEqual(code, 10, err)
+        said = err[err.index("how the commands ended, not recorded") :].splitlines()[1:]
+        self.assertEqual([line.rsplit(": ", 1)[1] for line in said], ["ok (exit 0)"] * 2)
+        self.assertEqual(stage_gate.recorded_tests(self.state()), [])
+        self.assertIn("  cwd:.claude/settings.json", err)
+        self.assertNotIn(stages_build.ANOTHER_SESSION, err, "the run's own edit was put on another session")
+
+    def test_a_worktree_made_during_the_run_is_one_line_and_named_as_a_likely_cause(self):
+        script = (
+            "import subprocess\n"
+            "subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'other', '.claude/worktrees/w'],"
+            " check=True)\n"
+        )
+        self.set_commands(python(script))
+        code, _out, err = run_cli("test")
+        self.assertEqual(code, 10, err)
+        found = [line for line in err.splitlines() if "worktrees/w" in line and line.startswith("  cwd:")]
+        self.assertEqual(len(found), 1, err)
+        self.assertRegex(found[0], r"^  cwd:\.claude/worktrees/w: [2-9]\d* path\(s\) changed$")
+        self.assertIn(stages_build.ANOTHER_SESSION, err)
+        detail = self.state()["scope_stop"]["detail"]
+        self.assertIn("cwd:.claude/worktrees/w/src/app.py", detail, "the record lost a path")
+
+    def test_only_branches_and_app_worktrees_are_put_on_another_session(self):
+        branch = [
+            "ref refs/heads/s created at 1",
+            "reflog common:logs/refs/heads/s changed (None -> 1 bytes)",
+        ]
+        for items, hinted in (
+            (branch, True),
+            ([*branch, "cwd:.claude/worktrees/w/a"], True),
+            ([*branch, "ref HEAD moved from 1 to 2"], False),
+            (["cwd:.claude/worktrees/w/a", "cwd:.claude/settings.json"], False),
+            (["cwd:.github/workflows/ci.yml"], False),
+            (["ref refs/remotes/origin/main moved from 1 to 2"], False),
+            ([None], False),
+        ):
+            with self.subTest(items=items):
+                lines = stages_build._stop_lines({"kind": "ref", "detail": items})
+                self.assertEqual(stages_build.ANOTHER_SESSION in lines, hinted)
+
     def test_k_a_test_that_edits_state_json(self):
         script = "open(%r, 'a').write(' ')\n" % self.next_state_path()
         self.set_commands(python(script))

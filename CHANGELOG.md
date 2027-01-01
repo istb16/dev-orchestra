@@ -238,6 +238,10 @@ authors can find it.
   project`. It is a human gate for every key, refuses a value that would make
   the configuration invalid, keeps a file with comments unless
   `--drop-comments` is given, and records each change in the 2.0 home.
+- **2.0 says when another session may have caused a scope stop** (#470). A stop
+  that names only branches and a worktree under `.claude/worktrees` says so,
+  with one line per worktree instead of one per file, and a stopped `test`
+  prints how its commands ended. What stops a run is unchanged.
 
 ### Changed
 

@@ -411,7 +411,7 @@ class TestRules(unittest.TestCase):
 
     def test_each_rule_says_what_it_is_for(self):
         phrases = {
-            "d": ("touch nothing", "`stop clear`"),
+            "d": ("touch nothing", "`stop clear`", "start no other session in this repository"),
             "e": ("Do not resolve the conflicts",),
             "f": ("native\nWindows", "DEV_ORCHESTRA2_HOME"),
             "g": (
