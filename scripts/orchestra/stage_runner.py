@@ -1210,6 +1210,8 @@ class UnitPlace(NamedTuple):
     #: The tree its changes are checked against, when that is not ``base_tree``
     #: (``units_run.claim``'s record); "" when it is.
     check_tree: str = ""
+    #: What cleared stops showed of the changes before ``check_tree``; None when those were checked.
+    seen: Optional[Tuple[str, ...]] = None
 
 
 def unit_place(
@@ -1221,6 +1223,7 @@ def unit_place(
     hooks: Sequence[str],
     paths: protected_mod.ProtectedSet,
     check_tree: str = "",
+    seen: Optional[Sequence[str]] = None,
 ) -> UnitPlace:
     """A unit's place, with its protected baseline taken now (before its worker starts).
 
@@ -1228,7 +1231,33 @@ def unit_place(
     (``protected.ProtectedSet.build`` with the configuration in force).
     """
     baseline = protected_baseline(workspace, cwd, hooks, paths)
-    return UnitPlace(name, cwd, base_tree, tuple(links), baseline, paths, check_tree)
+    shown = None if seen is None else tuple(seen)
+    return UnitPlace(name, cwd, base_tree, tuple(links), baseline, paths, check_tree, shown)
+
+
+class BatchMark(NamedTuple):
+    """The workflow directory and the records, as they were before a batch's first worker started."""
+
+    digest: str
+    chain: Optional[records.Mark]
+
+
+def batch_mark(workspace: ws.Workspace, store: home_state.Store, batch: str) -> BatchMark:
+    return BatchMark(
+        workflow_digest(workspace, _own_job_files(workspace, batch, store)), records.chain_mark(workspace)
+    )
+
+
+def batch_hit(
+    workspace: ws.Workspace, store: home_state.Store, batch: str, before: BatchMark
+) -> "Optional[tuple[str, Any]]":
+    """What a worker that left no outcome did not check itself, with no git: the records and the workflow."""
+    broken = chain_hit(workspace, before.chain)
+    if broken is not None:
+        return broken
+    if workflow_digest(workspace, _own_job_files(workspace, batch, store)) != before.digest:
+        return ("workflow", "the workflow directory changed during the run")
+    return None
 
 
 def repository_hooks(cwd: str, refs: Optional[push_guard.RefState] = None) -> Tuple[str, ...]:
@@ -1321,6 +1350,21 @@ def _first_hit(
         if found.hit is not None:
             return (found.hit[0], _tagged(place.name, found.hit[1])), {}
         changed_paths = found.changed
+        if place.check_tree and place.seen is not None:
+            left = changeset.classify(
+                workspace.root,
+                place.cwd,
+                place.base_tree,
+                place.check_tree,
+                excludes,
+                place.links,
+                place.paths,
+                "unit",
+                approved=approved,
+                shown=place.seen,
+            )
+            if left.hit is not None:
+                return (left.hit[0], _tagged(place.name, left.hit[1])), {}
         if place.check_tree:
             # What an earlier run left is part of the unit's change all the same.
             try:

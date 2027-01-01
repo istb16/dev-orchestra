@@ -52,6 +52,10 @@ class ProposalCase(SkipCase):
 
     def coded(self) -> None:
         self.approved_plan()
+        # An event's time is a whole second: one in the second the plan was written in counts as older.
+        path = self.workspace().plan_path
+        before = os.path.getmtime(path) - 5
+        os.utime(path, (before, before))
         self.implemented_as({"src/app.py": "KEY = 1\n"})
 
 

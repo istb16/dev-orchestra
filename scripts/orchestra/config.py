@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import json
 import os
 import re
@@ -257,19 +258,30 @@ def render_config_file(path: str, data: Dict[str, Any], scope: str = "", notes: 
     return text
 
 
-def write_config_text(path: str, text: str) -> None:
+def write_config_text(
+    path: str, text: str, *, mode: int = 0o666, expected: object = atomic_file.UNCHECKED
+) -> None:
     """Replace the file at ``path`` with ``text`` (:func:`render_config_file`) in one rename.
 
     A write that fails leaves the old content. A file that is a link -- a
     dotfile manager's, say -- stays one: its target is replaced. The file
-    keeps its mode, and a new one gets what the umask gives. The one file not
-    replaced by a rename is one a Microsoft Store Python would hide by it
+    keeps its mode, and a new one gets what the umask leaves of ``mode``. With
+    ``expected`` a file that holds other bytes by then is left, and ``atomic_file.Raced`` raised. The one
+    file not replaced by a rename is one a Microsoft Store Python would hide by it
     (:func:`_rename_would_hide`).
     """
-    atomic_file.write(path, text, durable=True, keep_mode=True, follow_link=True, replace=_replace)
+    atomic_file.write(
+        path,
+        text,
+        durable=True,
+        keep_mode=True,
+        follow_link=True,
+        expected=expected,
+        replace=functools.partial(_replace, mode=mode),
+    )
 
 
-def _replace(temporary: str, target: str) -> None:
+def _replace(temporary: str, target: str, mode: int = 0o666) -> None:
     """Move ``temporary`` over ``target``: a failed write leaves the old content."""
     if _rename_would_hide(temporary, target):
         _write_in_place(temporary, target)
@@ -278,7 +290,7 @@ def _replace(temporary: str, target: str) -> None:
         umask = os.umask(0o077)  # it can only be read by setting it
         os.umask(umask)
         with contextlib.suppress(OSError):
-            os.chmod(temporary, 0o666 & ~umask)  # mkstemp made it 0600
+            os.chmod(temporary, mode & ~umask)  # mkstemp made it 0600
     atomic_file.replace_with_retry(temporary, target, fallback=False)
 
 

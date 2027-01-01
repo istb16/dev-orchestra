@@ -1194,6 +1194,13 @@ class _UnitsRun:
         copies = worktrees.copies_for(workspace.root, self.provider.worktree_files, loaded.project_path)
         claims: List[units_run.Claimed] = []
         self.spending = _Spending(self.ctx, "implementer")
+        # Before a claim removes what an earlier run left.
+        problems = launch_problems(
+            self.provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(self.seat)
+        )
+        if problems:
+            err("refusing to run unit(s) %s: %s" % (", ".join(names), "; ".join(problems)))
+            return EXIT_REFUSED, []
 
         def refused(code: int) -> "tuple[Optional[int], List[units_run.Claimed]]":
             self.abandon(claims)
@@ -1281,7 +1288,11 @@ class _UnitsRun:
             list(job_ids.values()),
             coordinator_job=self.ctx.job_id or "",
         )
+        units_run.name_jobs(workspace, job_ids)
+        mark = stage_runner.batch_mark(workspace, store, batch)
         ended = self._wait(batch, self.start(batch, claims, job_ids))
+        silent = not all(self._outcomes(batch, claims).values())
+        touched = stage_runner.batch_hit(workspace, store, batch, mark) if silent else None
         # Once, before the batch's outcome: what follows on a failing exit stays the last event.
         moved = self.report_moves(batch, claims)
         stop = self.stopped(batch, claims)
@@ -1290,8 +1301,11 @@ class _UnitsRun:
         if stop is None and (late or not all(self._outcomes(batch, claims).values())):
             stage_runner.cancel_batch(workspace, store, batch)
             # A worker that left no outcome -- cancelled, killed or crashed -- checked nothing.
-            # The refs and git's files first, then the trees.
-            stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
+            # The workflow directory and the records first, then the refs and git's files, then the trees.
+            if touched is not None:
+                stop = stage_runner.record_scope_stop(workspace, store, touched[0], touched[1], batch)
+            else:
+                stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
         if stop is None:
             stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
@@ -1343,6 +1357,7 @@ class _UnitsRun:
                     hooks,
                     paths,
                     str(record.get("check_tree") or ""),
+                    record.get(units_run.SEEN),
                 )
             )
         return places

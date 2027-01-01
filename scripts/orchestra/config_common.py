@@ -39,6 +39,7 @@ def role_key(role: str) -> str:
 #: ``--timeout`` can still go past it.
 PROGRESS_WAIT_MIN = 30
 PROGRESS_WAIT_MAX = 570
+DEFAULT_WAIT_SECONDS = 180
 
 #: Ceiling on ``implementation.max_parallel``: the number of concurrent ledger
 #: charges measured to be safe.
@@ -591,7 +592,7 @@ def default_config() -> Dict[str, Any]:
         # ``wait_seconds`` is the default wait of `jobs wait`.
         # ``quiet_notice_seconds`` adds "may be stuck" to a report once a run
         # has shown no new tool line for that long; 0 = off.
-        "progress": {"wait_seconds": 180, "quiet_notice_seconds": 600},
+        "progress": {"wait_seconds": DEFAULT_WAIT_SECONDS, "quiet_notice_seconds": 600},
     }
 
 

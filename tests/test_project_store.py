@@ -348,6 +348,35 @@ class TestWrites(StoreCase):
         self.assertEqual(len(project_store.decisions(found, "report")), 1)
 
 
+class TestNoteCommits(StoreCase):
+    """``committed: False`` stays only while the worktree or the branch bears it out."""
+
+    def test_a_false_whose_worktree_and_branch_are_gone_is_unknown(self):
+        ws.git(
+            [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            self.project,
+        )
+        head = ws.git(["rev-parse", "HEAD"], self.project)[1].strip()
+        self.assertEqual(ws.git(["branch", "task-one"], self.project)[0], 0)
+        run = {"base_sha": head, "branch": "task-one", "committed": False}
+        with mock.patch.object(project_store, "run_workspace", return_value=None):
+            project_store.note_commits(self.place, run)
+            self.assertIs(run["committed"], False)
+            run["branch"] = "no-such-branch"
+            project_store.note_commits(self.place, run)
+        self.assertNotIn("committed", run)
+
+
 class TestDecisions(StoreCase):
     """What of ``project.json`` is believed."""
 

@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from typing import Any
 from unittest import mock
 
 from helpers import IsolatedCase, has_git, make_dir_link, mock_writing
@@ -39,7 +40,7 @@ class ClassifyCase(IsolatedCase):
         self.assertTrue(written.tree, written.error)
         return str(written.tree)
 
-    def classify(self, kind: str, **sets: changeset.PathSet) -> changeset.Classified:
+    def classify(self, kind: str, **sets: Any) -> changeset.Classified:
         return changeset.classify(
             self.project, self.project, self.base, self.tree(), [], [], Named(), kind, **sets
         )
@@ -167,7 +168,7 @@ class TestKinds(ClassifyCase):
         found = self.classify("fix", allowed=changeset.PathSet.of(["sub", "Secret.cfg"]))
         self.assertEqual(found.hit, ("git-dir", ["sub is a git directory or a gitlink"]))
 
-    def mocked(self, path: str, kind: str = "fix", **sets: changeset.PathSet) -> changeset.Classified:
+    def mocked(self, path: str, kind: str = "fix", **sets: Any) -> changeset.Classified:
         """``classify`` over a change set of one added ``path``, as git would list it (both diffs mocked)."""
         blob = "1" * 40
         raw = [(path, changeset.ABSENT, "100644", "0" * 40, blob)]

@@ -32,12 +32,14 @@ from orchestra import (
     review,
     review_base,
     review_scope,
+    round_output,
     stage_gate,
     stages_review,
     worker,
 )
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
+from orchestra import review as review_mod
 from orchestra import workspace as ws
 from orchestra.providers.mock import MockProvider
 
@@ -587,6 +589,26 @@ class TestASecondRoundOnOneTree(ReviewCase):
             self.assertEqual(self.review()[0], 0)
         self.assertEqual(self.report()["iteration"], 1)
 
+    def test_seats_priced_again_are_the_same_seats(self):
+        self.reviewed()
+        self.accept_all()
+        cast = cast_mod.load(self.workspace(), self.store)
+        for seat in cast_mod.seats(cast, "review"):
+            seat["est_cost"] = 9.87
+        loaded = config_mod.load(self.project)
+        self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "fix")
+
+    def test_other_answers_get_a_round_while_no_finding_would_be_lost(self):
+        self.reviewed()
+        cast, loaded = cast_mod.load(self.workspace(), self.store), config_mod.load(self.project)
+        with mock.patch.object(stage_gate.questions_mod, "decisions_digest", return_value="f" * 64):
+            self.accept_all()
+            self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "fix")
+            ids = [str(f["id"]) for f in self.report()["findings"]]
+            self.assertEqual(run_cli("triage", *ids, "--status", "rejected")[0], 0)
+            self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "")
+        self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), "accept")
+
     def test_a_fix_put_back_by_hand_is_reviewed_again(self):
         self.reviewed()
         self.accept_all()
@@ -619,6 +641,30 @@ class TestEveryFileWithheld(ReviewCase):
         code, out, err = run_cli("accept", "--note", NOTE)
         self.assertEqual(code, 0, out + err)
         self.assertIn("names and line counts only, for go.sum (+2 -0) -- say so in the report", err)
+
+    def test_a_snapshot_of_other_withheld_contents_is_not_the_reviewed_one(self):
+        """Both diffs are empty, so only the tree tells the two apart."""
+        self.assertEqual(self.review()[0], 0)
+        reviewed = self.workspace().read_snapshot_meta()
+        self.change("go.sum", "a v1 h1:x\nb v1 h1:z\n")
+        self.run_tests()
+        review_mod.create_snapshot(self.workspace())
+        self.assertEqual(self.workspace().read_snapshot_meta()["sha256"], reviewed["sha256"])
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("was not reviewed", err)
+
+    def test_the_report_of_a_seat_that_failed_since_is_not_read(self):
+        workspace = self.workspace()
+        self.assertEqual(self.review()[0], 0)
+        (run, *_others) = self.report()["reviewers"]
+        path = workspace.reviewer_report_path(run["id"])
+        self.assertTrue(ws.read_text(path))
+        failed = mock.Mock(reviewer={"id": run["id"]}, report_path=None)
+        failed.to_dict.return_value = dict(run, status="failed")
+        with mock.patch.object(round_output.review, "read_reports", return_value=([], [])) as read:
+            _, stale = round_output.consolidate(workspace, [{"id": run["id"]}], [failed], 1, "", None)
+        self.assertEqual((read.call_args[0][1], stale), ([], [run["id"]]))
 
     def test_the_reviewers_are_given_no_contents(self):
         with mock.patch.object(MockProvider, "run", autospec=True, side_effect=MockProvider.run) as run:

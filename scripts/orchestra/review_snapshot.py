@@ -207,11 +207,16 @@ def _exact_pathspec(name: str) -> str:
     """A pathspec of ``name`` alone: a literal one matches everything below that name too.
 
     git takes a pattern with a wildcard in it for a whole path, so the first plain character
-    is written as a set of one. A name with none keeps the literal form.
+    is written as a set of one: one for each of its bytes, which is what git compares.
     """
     escaped = "".join("[%s]" % char if char in "*?[" else char.replace("\\", "\\" * 2) for char in name)
     if "[" not in escaped:
-        escaped = re.sub(r"[A-Za-z0-9_]", lambda found: "[%s]" % found.group(), escaped, count=1)
+        escaped = re.sub(
+            r"[^/!^\\]",
+            lambda found: "[%s]" % found.group() * len(found.group().encode("utf-8", "surrogatepass")),
+            escaped,
+            count=1,
+        )
     return ":(glob)%s" % escaped if "[" in escaped else ":(literal)%s" % name
 
 
@@ -682,6 +687,15 @@ def _recorded_head(meta: Dict[str, Any]) -> Optional[str]:
     return recorded if isinstance(recorded, str) else None
 
 
+def same_snapshot(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two records are of one snapshot: the same diff, of the same tree.
+
+    The diff alone does not say: a change to a withheld file is not in it.
+    """
+    keys = ("sha256", "tested_tree")
+    return bool(one.get("sha256")) and all((one.get(k) or "") == (other.get(k) or "") for k in keys)
+
+
 def _reviewed_tree(
     workspace: ws.Workspace, base: Optional[str] = None, meta: Optional[Dict[str, Any]] = None
 ) -> str:
@@ -714,8 +728,7 @@ def _reviewed_tree(
     if not same_base(workspace.root, recorded, base):
         return ""
     consolidated = ws.read_json(workspace.consolidated_json_path, {}) or {}
-    reviewed = str((consolidated.get("snapshot") or {}).get("sha256") or "")
-    if not reviewed or reviewed != str(recorded.get("sha256") or ""):
+    if not same_snapshot(recorded, consolidated.get("snapshot") or {}):
         return ""
     return tree if accepted_findings(consolidated) else ""
 

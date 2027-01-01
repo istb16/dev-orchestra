@@ -25,7 +25,14 @@ from . import atomic_file, config_paths, home_state, miniyaml
 from . import config as config_mod
 from . import optimization as opt_mod
 from . import workspace as ws
-from .config_common import CONFIG_VERSION, PROGRESS_WAIT_MAX, PROGRESS_WAIT_MIN, ROLES_KEY, role_key
+from .config_common import (
+    CONFIG_VERSION,
+    DEFAULT_WAIT_SECONDS,
+    PROGRESS_WAIT_MAX,
+    PROGRESS_WAIT_MIN,
+    ROLES_KEY,
+    role_key,
+)
 from .config_keys import get_path, names_role, pop_path, set_path
 from .console import err, plain
 from .execution import DELEGATED_ENV
@@ -158,6 +165,12 @@ class Below(NamedTuple):
         in_force = get_path(self.data, "progress.wait_seconds") is not None
         return in_force and get_path(self.old, "progress.updates") is False
 
+    def interval(self) -> int:
+        """The seconds between reports that 1.x's ``updates: false`` kept from counting."""
+        seconds = get_path(self.old, "progress.interval_seconds")
+        usable = type(seconds) is int and PROGRESS_WAIT_MIN <= seconds <= _INTERVAL_MAX
+        return min(seconds, PROGRESS_WAIT_MAX) if usable else DEFAULT_WAIT_SECONDS
+
 
 def is_old(data: Dict[str, Any]) -> bool:
     """Whether a file is 1.x's: it says so, or gives no version and uses a name only 1.x had."""
@@ -269,8 +282,13 @@ def _move(
     settle("optimization.level", "review.max_findings", cap)
 
     updates = get_path(found, "progress.updates")
-    on = "" if updates is False else "a report after every wait is what 2.0 does"
-    settle("progress.updates", "progress.wait_seconds", _UPDATES_OFF_WAIT, on)
+    on, wait_for = "a report after every wait is what 2.0 does", _UPDATES_OFF_WAIT
+    if updates is False:
+        on = ""
+    elif updates is True and below is not None and below.silent():
+        if get_path(found, "progress.interval_seconds") is None:
+            on, wait_for = "", below.interval()  # the global file's wait stands for its ``updates: false``
+    settle("progress.updates", "progress.wait_seconds", wait_for, on)
 
     seconds = get_path(found, "progress.interval_seconds")
     usable = type(seconds) is int and PROGRESS_WAIT_MIN <= seconds <= _INTERVAL_MAX
@@ -558,10 +576,9 @@ def _convert_global(source: str) -> None:
         if not data:
             return
         converted = convert(data, "global")
-        config_mod.write_config_text(target, _rendered(target, converted, "global"))
-        # No more open than the original, which may be the user's alone.
-        mode = os.stat(target).st_mode & os.stat(source).st_mode
-        os.chmod(target, stat.S_IMODE(mode) | stat.S_IRUSR | stat.S_IWUSR)
+        # No more open than the original, which may be the user's alone, at any moment.
+        mode = stat.S_IMODE(os.stat(source).st_mode) & 0o666 | stat.S_IRUSR | stat.S_IWUSR
+        config_mod.write_config_text(target, _rendered(target, converted, "global"), mode=mode)
     except (config_mod.ConfigError, OSError) as exc:
         why = str(exc).removeprefix(source + ": ")
         raise _Refused("%s. Going on without it" % why) from None
@@ -601,10 +618,12 @@ def _convert_project(path: str, root: str) -> None:
             shutil.copymode(path, kept)
         if atomic_file.current_bytes(path) != original:
             raise _Refused("it changed meanwhile: try again")
-        config_mod.write_config_text(path, text)
+        config_mod.write_config_text(path, text, expected=original)
     except (_Refused, config_mod.ConfigError, OSError, atomic_file.Raced) as exc:
         if made and atomic_file.current_bytes(path) == original:
             os.remove(kept)
+        if isinstance(exc, atomic_file.Raced):
+            raise _Refused("it changed meanwhile: try again") from None
         raise exc if isinstance(exc, _Refused) else _Refused(str(exc)) from None
     _say(
         converted,

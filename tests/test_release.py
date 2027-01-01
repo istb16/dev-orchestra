@@ -30,6 +30,7 @@ from orchestra import (
     release,
     stage_context,
     stop_kinds,
+    sweep_file,
     worktrees,
 )
 from orchestra import workflow as workflow_mod
@@ -584,6 +585,19 @@ class SweptAgain(ReleaseCase):
         self.assertEqual(ws.read_jsonl(self.made(older).interventions_path), [])
         self.assert_ready()
 
+    def test_its_fix_may_come_after_the_later_sweep(self):
+        self.again()
+        commit = self.fix_on("fix", FIXED_LIB)
+        self.reply("fix_checker", answer())
+        code, out, err = run_cli("release", "fix-check", commit, "--finding", "after-v1:c01/F1")
+        self.assertEqual(code, 0, out + err)
+        self.assert_ready()
+
+    def test_a_name_is_taken_once_a_sweep_has_it(self):
+        container = self.workspace().container
+        self.assertEqual(sweep_file.reserve(container, "r"), "r")
+        self.assertEqual(sweep_file.reserve(container, "r"), "r-2")
+
     def test_one_found_again_is_held_once(self):
         data = self.again(finding())
         self.triage("accepted", "F1", workflow=str(data["chunks"][0]["workflow"]))
@@ -990,6 +1004,14 @@ class Check(ReleaseCase):
         ws.write_json(project_store.locate(self.project).record_path("orders"), record)
         lines = self.assert_fails("open-fix-check")
         self.assertIn("orders.schema-1 (in ", lines[0])
+        with mock.patch.object(project_store, "locate", side_effect=project_store.ProjectError("no config")):
+            self.assertEqual(
+                self.assert_fails("open-fix-check"), ["the Projects could not be read: no config"]
+            )
+        path = project_store.locate(self.project).record_path("orders")
+        ws.write_text(path, "{")
+        self.assertIn("is damaged", self.assert_fails("open-fix-check")[0])
+        ws.write_json(path, record)
         apart.write_state({})
         self.assert_ready()
 

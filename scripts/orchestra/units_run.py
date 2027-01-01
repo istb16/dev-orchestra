@@ -43,6 +43,9 @@ class Claimed(NamedTuple):
 #: The key of a unit's record that says which answers it carried out (``questions.decisions_digest``).
 DECISIONS = "decisions_sha256"
 
+#: The key of an in-place unit's record that keeps what cleared stops showed of its earlier runs' edits.
+SEEN = "check_seen"
+
 #: The key of a unit's record that keeps :func:`review_files` of its merged runs under other answers.
 EARLIER = "earlier"
 
@@ -53,15 +56,16 @@ EARLIER = "earlier"
 def may_still_run(workspace: ws.Workspace, record: Dict[str, Any]) -> bool:
     """Whether a running unit's run may still be going; False for a unit not running.
 
-    By its job's worker when a detached run named one whose record is there;
-    otherwise by the record itself, as ``jobs.may_still_run`` reads one: the
-    pid of the process that claimed it, or for a record with none, its start.
+    By its job's worker, which outlives a coordinator that was killed, and by
+    the record itself, as ``jobs.may_still_run`` reads one: the pid of the
+    process that claimed it, which finishes the unit once the worker ended, or
+    for a record with neither, its start.
     """
     if record.get("status") != units_mod.RUNNING:
         return False
     if record.get("job"):
         job = jobs_mod.read_job(workspace, str(record["job"]))
-        if job is not None:
+        if job is not None and (jobs_mod.may_still_run(job) or not record.get("pid")):
             return jobs_mod.may_still_run(job)
     return jobs_mod.may_still_run(record)
 
@@ -153,7 +157,13 @@ def _remove_left_worktrees(workspace: ws.Workspace, name: str, plan_sha256: str)
         if record.get("status") == units_mod.RUNNING or (same_plan and each != name):
             continue
         if worktrees_mod.remove(workspace.root, record, each):
-            units_mod.update(workspace, each, {"worktree": None})
+            with units_mod.locked(workspace):
+                state = units_mod.load_state(workspace)
+                current = state["units"].get(each)
+                # Another run may have claimed the unit meanwhile: that worktree is its own.
+                if isinstance(current, dict) and current.get("worktree") == record["worktree"]:
+                    current["worktree"] = None
+                    units_mod.save_state(workspace, state)
 
 
 def _refuse_held(state: Dict[str, Any]) -> None:
@@ -178,14 +188,19 @@ def _in_place_start(workspace: ws.Workspace, previous: Optional[Dict[str, Any]])
     kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
     base_tree = earlier.get("base_tree") if kept else None
     check_tree = ""
+    seen = [str(line) for line in earlier.get(SEEN) or []] if kept else []
+    cleared = _stop_cleared_since(workspace, earlier) if base_tree else []
     if not base_tree:
         base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None
-    elif earlier.get("result_tree") or _stop_cleared_since(workspace, earlier):
+    elif earlier.get("result_tree") or cleared:
         # Its edits were checked, or shown to the human as a stop: what was changed
         # since is not this run's, so this run is checked from the tree it starts in.
         check_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace))
     else:
         check_tree = str(earlier.get("check_tree") or "")
+    if cleared and not earlier.get("result_tree"):
+        # A stop names its first kind only: what it did not show is still to be checked.
+        seen = list(dict.fromkeys([*seen, *cleared]))
     return {
         "base_tree": base_tree,
         "base_commit": None,
@@ -193,6 +208,7 @@ def _in_place_start(workspace: ws.Workspace, previous: Optional[Dict[str, Any]])
         "links": [],
         "checks_skipped": False,
         **({"check_tree": check_tree} if check_tree else {}),
+        **({SEEN: seen} if check_tree and seen else {}),
     }
 
 
@@ -218,6 +234,12 @@ def claim(
     """
     name = unit.name
     reconcile(workspace)
+    # Before an earlier run's worktree goes: a refused unit keeps it.
+    reason = refusal(
+        found, units_mod.records(units_mod.load_state(workspace), plan_sha256), unit, max_parallel
+    )
+    if reason:
+        raise Refused("refused -- %s" % reason)
     _remove_left_worktrees(workspace, name, plan_sha256)
     with units_mod.locked(workspace):
         state = units_mod.load_state(workspace)
@@ -236,9 +258,8 @@ def claim(
                 "refused -- an earlier run's worktree could not be removed (%s): delete it first"
                 % previous["worktree"]
             )
-        # This process, until a detached run names its job: a foreground run
-        # killed before its `finally` leaves no job, and :func:`reconcile`
-        # finds it gone by the pid.
+        # This process, until its coordinator names the worker's job
+        # (:func:`name_jobs`): one killed before that is found gone by the pid.
         state["units"][name] = {
             "status": units_mod.RUNNING,
             "in_place": in_place,
@@ -270,13 +291,23 @@ def claim(
     )
 
 
+def name_jobs(workspace: ws.Workspace, job_ids: Mapping[str, str]) -> None:
+    """Record the job each claimed unit's worker is to run as, before any starts: each digests the file."""
+    with units_mod.locked(workspace):
+        state = units_mod.load_state(workspace)
+        for name, job in job_ids.items():
+            state["units"][name]["job"] = job
+        units_mod.save_state(workspace, state)
+
+
 #: The stops that show the human the paths a run changed in its tree.
 _TREE_STOPS = ("git-dir", "outside-repo", "protected", "symlink", "outside-plan")
 
 
-def _stop_cleared_since(workspace: ws.Workspace, record: Dict[str, Any]) -> bool:
-    """Whether a stop on the paths of this workflow's tree, recorded since ``record``'s run started, was
-    lifted by ``stop clear``."""
+def _stop_cleared_since(workspace: ws.Workspace, record: Dict[str, Any]) -> List[str]:
+    """What the stops on the paths of this workflow's tree showed the human, of those recorded since
+    ``record``'s run started and lifted by ``stop clear``; [] for none."""
+    shown: List[str] = []
     started = str(record.get("started_at") or "")
     for event in workspace.read_state().get("events") or []:
         if not isinstance(event, dict) or event.get("stage") != "stop_clear":
@@ -293,8 +324,8 @@ def _stop_cleared_since(workspace: ws.Workspace, record: Dict[str, Any]) -> bool
                 and stop.get("workflow", workspace.workflow) == workspace.workflow
                 and str(stop.get("at") or "") >= started
             ):
-                return True
-    return False
+                shown += [str(line) for line in stop["detail"]]
+    return shown
 
 
 def forget_other_answers(workspace: ws.Workspace, plan_sha256: str, decisions: Optional[str]) -> List[str]:

@@ -336,7 +336,7 @@ class TestLoosened(_Case):
 
     def test_a_role_entry_that_takes_a_whole_panel_or_a_check(self):
         text = "roles:\n  %s:\n    provider: claude\n    model:\n      family: haiku\n"
-        for role in ("code_reviewer", "design_reviewer", "sweep_reviewer", "fix_checker", "approver"):
+        for role in ("code_reviewer", "design_reviewer", "sweep_reviewer", "fix_checker"):
             with self.subTest(role=role):
                 self.write_global("")
                 self.write_project(text % role)

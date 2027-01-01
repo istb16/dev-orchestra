@@ -27,10 +27,16 @@ def consolidate(
 
     Every seat that runs runs every round on a fresh snapshot, so the round's
     own runs are the whole reviewer table: there is nothing of an earlier one
-    to keep. A seat left out reads no report, so an old one is not rebuilt in.
+    to keep. A seat left out reads no report, so an old one is not rebuilt in;
+    nor is that of a seat whose run wrote none, whatever snapshot it names:
+    two rounds whose diffs show the same differ in a withheld file.
     """
+    wrote = {str(run.reviewer.get("id")) for run in runs if run.report_path}
     ids = [str(r.get("id")) for r in reviewers]
-    findings, stale = review.read_reports(workspace, ids, review.current_snapshot_stamp(workspace))
+    findings, stale = review.read_reports(
+        workspace, [each for each in ids if each in wrote], review.current_snapshot_stamp(workspace)
+    )
+    stale += [e for e in ids if e not in wrote and ws.read_text(workspace.reviewer_report_path(e))]
     run_dicts = [run.to_dict() for run in runs]
 
     def rebuilt(_previous: Dict[str, Any]) -> Dict[str, Any]:

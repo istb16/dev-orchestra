@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import sys
 from typing import Any, Iterable, List, NamedTuple, Optional, Protocol, Sequence, Tuple
 
@@ -252,6 +253,14 @@ def _mode_change(change: Change) -> bool:
     )
 
 
+def _shown(change: Change, lines: Sequence[str]) -> bool:
+    """Whether the ``lines`` name every path of ``change``, each as a whole path."""
+    return all(
+        any(re.search(r"(?<![\w./-])%s(?![\w/-]|\.\w)" % re.escape(path), line) for line in lines)
+        for path in change.paths()
+    )
+
+
 def classify(
     root: str,
     cwd: str,
@@ -263,6 +272,8 @@ def classify(
     kind: str,
     allowed: Optional[PathSet] = None,
     approved: Optional[PathSet] = None,
+    *,
+    shown: Sequence[str] = (),
 ) -> Classified:
     """The change set of ``cwd``'s ``result`` tree against ``base``, sorted (see the module docstring).
 
@@ -271,6 +282,8 @@ def classify(
     names ``worktrees.create`` linked into ``cwd``, which are not new links.
     ``allowed`` is the fix brief's set (``kind="fix"``), ``approved`` the
     approval's (``implement``, ``unit``); without one no set is checked.
+    ``shown`` are the lines of stops a human cleared: a change whose every
+    path one of them names is let pass.
     """
     if kind not in RUN_KINDS:
         raise ValueError("unknown run kind %r" % kind)
@@ -281,6 +294,9 @@ def classify(
         return Classified(("unreadable", "the change set could not be read: %s" % exc), (), ())
     changed = tuple(entry[0] for entry in raw)
     plain = [Change(path, "", old, new, ob, nb) for path, old, new, ob, nb in raw]
+    if shown:
+        plain = [change for change in plain if not _shown(change, shown)]
+        moved = [change for change in moved if not _shown(change, shown)]
 
     def stop(name: str, detail: Any) -> Classified:
         return Classified((name, detail), changed, ())

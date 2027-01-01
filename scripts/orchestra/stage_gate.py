@@ -99,7 +99,7 @@ from .config_trust import (
 from .console import plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
-from .review_snapshot import ReviewError, design_digest, snapshot_stamp
+from .review_snapshot import ReviewError, design_digest, same_snapshot, snapshot_stamp
 
 #: Exit codes a refusal carries.
 EXIT_REFUSED = 2
@@ -1370,8 +1370,16 @@ def code_round_capped(workspace: ws.Workspace, loaded: LoadedConfig) -> bool:
 
 
 def review_seats(cast: Mapping[str, Any]) -> str:
-    """The digest of the cast's review seats, which a round's event keeps for :func:`round_done`."""
-    return home_state.digest_of(cast_mod.seats(dict(cast), "review"))
+    """The digest of the cast's review seats, which a round's event keeps for :func:`round_done`.
+
+    Without what they are estimated to cost: the cast is priced again as runs are paid for.
+    """
+    seats = cast_mod.seats(dict(cast), "review")
+    return home_state.digest_of([{k: v for k, v in s.items() if not k.startswith("est_")} for s in seats])
+
+
+#: The key of a round's event that says which answers its reviewers were given.
+DECISIONS = "decisions_sha256"
 
 
 def round_done(
@@ -1386,7 +1394,8 @@ def round_done(
     One more may run over the same tree when no seat of the last came back
     ``ok``, when one did not and no accepted finding would be lost, when its
     snapshot is not the one on disk, when a fix ran since, when the whole
-    change is owed its round, and when the cast's review seats are others now.
+    change is owed its round, when the cast's review seats are others now, and
+    when the human's answers are and no finding would be lost.
     ``tree`` is the working tree, written here when not given, and ``owed``
     what :func:`whole_change_owed` says, asked here when not given.
     """
@@ -1399,11 +1408,14 @@ def round_done(
     if any(status != "ok" for status in statuses) and not accepted_findings(data):
         return ""
     meta = workspace.read_snapshot_meta()
-    if not isinstance(meta, dict) or meta.get("sha256") != snapshot.get("sha256"):
+    if not isinstance(meta, dict) or not same_snapshot(meta, snapshot):
         return ""
     events = _events(state)
     last = next((event for event in reversed(events) if event.get("stage") == "review"), {})
     if last.get("seats") != review_seats(cast) or round_state.fixed_since_last_round(events):
+        return ""
+    answers = questions_mod.decisions_digest(state)
+    if last.get(DECISIONS, answers) != answers and not accepted_findings(data) and not unsettled(data):
         return ""
     if whole_change_owed(workspace, loaded) if owed is None else owed:
         return ""
@@ -1682,8 +1694,7 @@ def _reviewed_refusal(
     """Exit 2 unless the report ``data`` is of the snapshot on disk, by a seat that came back ``ok``, and
     no whole-change round is owed."""
     meta = workspace.read_snapshot_meta()
-    reviewed_sha = str(_snapshot(data).get("sha256") or "")
-    if not reviewed_sha or not isinstance(meta, dict) or str(meta.get("sha256") or "") != reviewed_sha:
+    if not isinstance(meta, dict) or not same_snapshot(meta, _snapshot(data)):
         # ``review`` takes its snapshot before it may refuse the round (over
         # ``max_chars``, say): the snapshot on disk is then one no seat saw.
         return Refusal(

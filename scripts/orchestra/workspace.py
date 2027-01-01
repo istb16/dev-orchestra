@@ -51,8 +51,9 @@ _SECRET_PATTERNS = (
         r"(?i)(?<![A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization"
         r"|secret(?:[_-]?(?:access[_-]?)?key)?)"
         r"\\?[\"']?\s*[:=]\s*\\?[\"']?(?:basic\s+)?"
-        # Not code: a call, or the attribute of a name.
-        r"(?![A-Za-z0-9_.]+\(|[A-Za-z_]+(?:\.[A-Za-z_]+)+(?![A-Za-z0-9_\-.+/=]))"
+        # Not plain code: a call of a name of several words, or an attribute of a name settings are read off.
+        r"(?![A-Za-z]+(?:[_.][A-Za-z]+)+\("
+        r"|(?:self|cls|this|os|args|options|config|settings)\.[A-Za-z_.]+(?![A-Za-z0-9_\-.+/=]))"
         r"([A-Za-z0-9_\-.+/][A-Za-z0-9_\-.+/=]{11,})"
     ),
 )

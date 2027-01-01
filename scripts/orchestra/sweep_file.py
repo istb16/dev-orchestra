@@ -67,13 +67,20 @@ def sweep_named(container: str, name: str) -> Optional[Dict[str, Any]]:
     return next((data for data in sweeps(container) if data["release"] == name), None)
 
 
-def free_name(container: str, name: str) -> str:
-    """``name``, or it with the first ``-N`` that holds no sweep: a sweep never replaces an earlier one."""
+def reserve(container: str, name: str) -> str:
+    """Make the directory of a new sweep: ``name``, or it with the first ``-N`` that is not there.
+
+    So a sweep never replaces an earlier one, nor one that is still running.
+    """
+    os.makedirs(releases_dir(container), exist_ok=True)
     found, tried = name, 1
-    while os.path.lexists(sweep_path(container, found)):
-        tried += 1
-        found = "%s-%d" % (name, tried)
-    return found
+    while True:
+        try:
+            os.mkdir(os.path.dirname(sweep_path(container, found)))
+            return found
+        except FileExistsError:
+            tried += 1
+            found = "%s-%d" % (name, tried)
 
 
 def sweep_of(

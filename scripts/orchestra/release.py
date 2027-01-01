@@ -25,6 +25,7 @@ what ``range_review`` documents.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -34,6 +35,7 @@ from . import (
     changeset,
     fix_check,
     fix_states,
+    git_pointers,
     home_state,
     interventions,
     ledger,
@@ -62,7 +64,7 @@ from .sweep_file import (
     SCHEMA,
     chunk_of,
     finding_key,
-    free_name,
+    reserve,
     sweep_named,
     sweep_of,
     sweep_path,
@@ -456,10 +458,10 @@ def _binding(chunk: str, release: str, head: str) -> Dict[str, str]:
 
 def _release_name(container: str, since: str, given: Optional[str]) -> str:
     """The sweep's directory name: ``--name``, or ``after-<tag>`` made fit for a file name; none that is
-    taken (``sweep_file.free_name``)."""
+    taken. Its directory is made: a sweep started beside this one takes another (``sweep_file.reserve``)."""
     name = given if given is not None else "after-%s" % re.sub(r"[^A-Za-z0-9._-]", "-", since)
     try:
-        return workflow_mod.normalise(free_name(container, workflow_mod.normalise(name)))
+        return workflow_mod.normalise(reserve(container, workflow_mod.normalise(name)))
     except workflow_mod.WorkflowError as exc:
         raise RangeError("--name: %s" % exc) from None
 
@@ -490,6 +492,18 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
     if not ws.is_ancestor(root, base, head):
         raise RangeError("%s is not an ancestor of HEAD" % since)
     release = _release_name(ctx.workspace.container, since, name)
+    try:
+        return _run_sweep(ctx, store, since, release, base, head, conclude)
+    finally:
+        # Only the name's reservation, when no sweep was written there.
+        with contextlib.suppress(OSError):
+            os.rmdir(os.path.dirname(sweep_path(ctx.workspace.container, release)))
+
+
+def _run_sweep(
+    ctx: Context, store: home_state.Store, since: str, release: str, base: str, head: str, conclude: Conclude
+) -> int:
+    root = ctx.root
     # Both before any workflow is made: a sweep on one vendor leaves nothing behind.
     seated, crossed = range_review.seat(ctx, SWEEP), range_review.seat(ctx, SWEEP_CROSS)
     chunks = range_review.chunks_of(ctx, base, head)
@@ -684,6 +698,10 @@ def cited(finding: Mapping[str, Any]) -> str:
     return "/".join(ws.repository_parts(str(finding.get("file") or "").strip()) or [])
 
 
+#: :meth:`Judge._fix_problem` of a commit no fix check of the sweep names.
+_NONE = "none"
+
+
 class Judge:
     """The five steps of ``release check`` for one sweep, one tag and one candidate.
 
@@ -720,6 +738,8 @@ class Judge:
         self.fixes = [fix for member in self.members for fix in self._valid_fixes(member)]
         #: What earlier sweeps left open, one line each (:func:`earlier`): step 4 fails on them too.
         self.carried: List[str] = []
+        #: Those sweeps' own judges: a commit may be the fix of a finding only one of them has.
+        self.before: List[Judge] = []
 
     def _problem(self, chunk_id: str, workspace: ws.Workspace) -> str:
         """Why the workflow cannot be relied on as chunk ``chunk_id`` of this sweep; "" when it can."""
@@ -829,6 +849,7 @@ class Judge:
 
         A commit may fix findings of several chunks, each with a check of its
         own: they are judged together, each finding by the last that lists it.
+        One that no check of this sweep names may fix what an earlier one left.
         """
         if not ws.is_ancestor(self.root, self.head, self.candidate):
             return ["the sweep's head %s is not in the candidate" % self.head[:12]]
@@ -839,18 +860,28 @@ class Judge:
             return ["git could not list the commits after the sweep"]
         problems: List[str] = []
         for commit in text.split():
-            records_of = [fix for fix in self.fixes if fix.commit == commit]
-            if not records_of:
+            said = [
+                why for why in (judge._fix_problem(commit) for judge in [self, *self.before]) if why != _NONE
+            ]
+            if not said:
                 problems.append("%s came after the sweep and no fix check names it" % commit[:12])
-                continue
-            latest = {key: fix for fix in records_of for key in fix.findings}
-            if any(fix.answers.get(key) != fix_check.FIXED for key, fix in latest.items()):
-                problems.append("%s: a finding it was to fix is not fixed" % commit[:12])
-            elif any(fix.new_problems for fix in latest.values()):
-                problems.append("%s: its fix check found new problems" % commit[:12])
-            elif not self._within_scope(latest, records_of[-1].changed):
-                problems.append("%s changed files outside its findings' scope" % commit[:12])
+            elif any(said):
+                problems.append("%s%s" % (commit[:12], next(why for why in said if why)))
         return problems
+
+    def _fix_problem(self, commit: str) -> str:
+        """Why this sweep's fix checks do not clear ``commit``; "" when they do, ``_NONE`` for no check."""
+        records_of = [fix for fix in self.fixes if fix.commit == commit]
+        if not records_of:
+            return _NONE
+        latest = {key: fix for fix in records_of for key in fix.findings}
+        if any(fix.answers.get(key) != fix_check.FIXED for key, fix in latest.items()):
+            return ": a finding it was to fix is not fixed"
+        if any(fix.new_problems for fix in latest.values()):
+            return ": its fix check found new problems"
+        if not self._within_scope(latest, records_of[-1].changed):
+            return " changed files outside its findings' scope"
+        return ""
 
     def covered(self) -> Optional[Failure]:
         """Step 2: every file of the range was reviewed, whole, from every perspective, each on two vendors.
@@ -983,7 +1014,11 @@ class Judge:
         store = store_of(self.ctx)
         stopped = [(item, stop, "") for item, stop in stage_gate.fix_stopped(self.ctx.workspace, store)]
         here = {item.workflow for item, _, _ in stopped}
-        for item in _project_runs(self.root):
+        try:
+            runs = _project_runs(self.root)
+        except project_store.ProjectError as exc:
+            return Failure(5, "open-fix-check", ["the Projects could not be read: %s" % plain(str(exc))])
+        for item in runs:
             elsewhere = stage_gate.recorded_fix_stop(item, store)
             if elsewhere is not None and item.workflow not in here:
                 stopped.append((item, elsewhere, " (in %s)" % plain(item.root)))
@@ -1000,11 +1035,20 @@ class Judge:
 
 
 def _project_runs(root: str) -> List[ws.Workspace]:
-    """The workflows of this repository's Projects whose worktree is there; none where no Project can be."""
+    """The workflows of this repository's Projects whose worktree is there; none where no Project can be.
+
+    ``ProjectError`` when there may be some and they cannot be read.
+    """
     try:
-        return project_store.run_workspaces(project_store.locate(root))
-    except project_store.ProjectError:
+        if git_pointers.main_of(home_state.common_dir(root)) is None:
+            return []
+    except home_state.HomeStateError:
         return []
+    place = project_store.locate(root)
+    unread = project_store.unreadable(place)
+    if unread:
+        raise project_store.ProjectError("%s is damaged" % ", ".join(unread))
+    return project_store.run_workspaces(place)
 
 
 def earlier(judge: Judge) -> Tuple[List[str], List[str]]:
@@ -1042,6 +1086,7 @@ def earlier(judge: Judge) -> Tuple[List[str], List[str]]:
                 keys = ", ".join(key for key, _ in still_open)
                 notes.append("the earlier sweep %s is not of this candidate; it left open %s" % (name, keys))
             continue
+        judge.before.append(old)
         lines += ["%s:%s" % (name, line) for _, line in still_open]
         later += [f for f in old.findings.values() if f.get("severity") in BLOCKING]
     return lines, [plain(note) for note in notes]

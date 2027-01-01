@@ -70,19 +70,22 @@ def _split_headed(block: List[str]) -> List[List[str]]:
     """``block`` cut at each ``Severity:`` line after its first that starts a finding of its own.
 
     What makes no finding stays with the one before it, so nothing of it is
-    lost; so does one whose severity is no known word, as in quoted code. A
-    ``File:`` or ``Line:`` right above the cut goes with what follows.
+    lost; so does one whose severity is no known word, as in quoted code, or
+    that names no problem of its own. A ``File:`` or ``Line:`` right above the
+    cut, blank lines aside, goes with what follows.
     """
     if sum(1 for line in block if _SEVERITY_LINE_RE.match(line)) < 2:
         return [block]
     parts = _split_on(block, _SEVERITY_LINE_RE, keep_marker=True)
     found = [block[: len(block) - sum(map(len, parts[1:]))]]
     for part in parts[1:]:
-        if _known_severity(part[0]) and _parse_block(part) and _parse_block(found[-1]):
-            before, above = found[-1], []
-            while before and _PLACE_LINE_RE.match(before[-1]):
-                above.insert(0, before.pop())
-            found.append([*above, *part])
+        own = _parse_block(part) if _known_severity(part[0]) else None
+        if own and own["problem"] and _parse_block(found[-1]):
+            before = found[-1]
+            cut = len(before)
+            while cut and (not before[cut - 1].strip() or _PLACE_LINE_RE.match(before[cut - 1])):
+                cut -= 1
+            found[-1:] = [before[:cut], [*before[cut:], *part]]
         else:
             found[-1].extend(part)
     return found

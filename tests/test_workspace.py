@@ -47,6 +47,14 @@ class TestRedaction(IsolatedCase):
                 self.assertIn("[redacted]", cleaned)
                 self.assertEqual(ws.redact(cleaned), cleaned)
 
+    def test_a_secret_that_looks_like_code_is_scrubbed(self):
+        for text in (
+            "secret: correct.horse.battery.staple",
+            "access_token=QWERTYUIOPAS.zxcvbnmasdfg",
+            "api_key: 9f8e7d6c5b4a3210(prod)",
+        ):
+            self.assertIn("[redacted]", ws.redact(text), text)
+
     def test_ordinary_text_is_untouched(self):
         for text in (
             "implementer finished in 12 seconds using opus",
@@ -57,6 +65,7 @@ class TestRedaction(IsolatedCase):
             "postgres://{user}:{password}@{host}/db",
             "https://oauth2:${GITLAB_TOKEN}@gitlab.com/x",
             "Secret\n======================",
+            "api_key = os.environ.API_KEY_NAME",
         ):
             self.assertEqual(ws.redact(text), text)
 

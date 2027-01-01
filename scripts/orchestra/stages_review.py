@@ -61,6 +61,7 @@ from . import context as context_mod
 from . import fallback as fallback_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
+from . import questions as questions_mod
 from . import units as units_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
@@ -453,6 +454,7 @@ def run_round(
         root=root,
         snapshot_file=handed.snapshot if handed is not None else "",
     )
+    answers = questions_mod.decisions_digest(workspace.read_state())
     try:
         runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options, cast=cast)
     except review.ReviewError as exc:
@@ -489,6 +491,7 @@ def run_round(
             "tested_tree": meta.get("tested_tree"),
             "scope": meta.get("scope"),
             "seats": stage_gate.review_seats(cast),
+            stage_gate.DECISIONS: answers,
             "callers_scope": callers_scope,
             **({} if high_risk is None else _high_risk_fields(meta, high_risk)),
             **fallbacks.fields(),

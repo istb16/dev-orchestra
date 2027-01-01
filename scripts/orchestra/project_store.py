@@ -738,11 +738,22 @@ def run_workspaces(place: Place) -> List[ws.Workspace]:
     return list(found.values())
 
 
+def unreadable(place: Place) -> List[str]:
+    """The ``project.json`` files here that cannot be read, whose runs nobody can list."""
+    try:
+        found = sorted(os.listdir(place.directory))
+    except OSError:
+        return []
+    paths = [place.record_path(name) for name in found if not project_file.id_problem(name, "project")]
+    return [p for p in paths if os.path.lexists(p) and not isinstance(ws.read_json(p, None), dict)]
+
+
 def note_commits(place: Place, run: Dict[str, Any]) -> None:
     """Keep in ``run``, which ended, whether it committed anything: ``committed``, absent when unknown.
 
     False only while its worktree is there to say so. A branch ref alone can
-    say True and not False: the commits may be on another one. True stays.
+    say True and not False: the commits may be on another one. True stays, and
+    a False from before does while the worktree, or else the branch, is as it was.
     """
     started, branch = run.get("base_sha"), run.get("branch")
     if not ws.is_tree_id(started) or run.get("committed") is True:
@@ -759,6 +770,8 @@ def note_commits(place: Place, run: Dict[str, Any]) -> None:
         run["committed"] = True
     elif workspace is not None and heads[0] == started:
         run["committed"] = False
+    elif workspace is not None or started not in heads:
+        run.pop("committed", None)  # nothing left bears out a False from before
 
 
 def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Optional[Tuple[str, str]]:

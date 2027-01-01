@@ -152,9 +152,15 @@ class TestParsing(IsolatedCase):
         self.assertEqual((found["severity"], found["recommended_fix"]), ("high", "swap"))
 
     def test_a_place_above_the_severity_goes_with_its_finding(self):
-        one = "- File: %s.py\n- Line: 1\n- Severity: high\n- Problem: %s\n"
-        found = review_mod.parse_findings("## Finding\n" + one % ("a", "x") + one % ("b", "y"), "r1")
-        self.assertEqual([(f["file"], f["problem"]) for f in found], [("a.py", "x"), ("b.py", "y")])
+        for gap in ("", "\n"):
+            one = "- File: %s.py\n- Line: 1\n" + gap + "- Severity: high\n- Problem: %s\n" + gap
+            found = review_mod.parse_findings("## Finding\n" + one % ("a", "x") + one % ("b", "y"), "r1")
+            self.assertEqual([(f["file"], f["problem"]) for f in found], [("a.py", "x"), ("b.py", "y")])
+
+    def test_a_severity_said_twice_in_one_finding_does_not_cut_it(self):
+        text = "## Finding\nSeverity: high\nProblem: p1\nSeverity: high because\nEvidence: e\nFix: f\n"
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["problem"], found["evidence"]), ("p1", "e"))
 
     def test_full_width_colons_are_read(self):
         text = "## Finding 1:\nSeverity:critical\nFile:a.py\nProblem:x\n".replace(":", "\uff1a")

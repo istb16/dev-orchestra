@@ -380,13 +380,15 @@ class TestFiles(IsolatedCase):
     def test_a_read_only_file_is_refused_with_nothing_left_beside_it(self):
         original = self.put(self.path, self.OLD)
         os.chmod(self.path, stat.S_IREAD)
-        self.addCleanup(os.chmod, self.path, stat.S_IREAD | stat.S_IWRITE)
-        if os.access(self.path, os.W_OK):
-            self.skipTest("this user writes to read-only files")
-        before = sorted(os.listdir(self.project))
-        self.assertIn("was not converted: it is read-only", self.show(code=2))
-        self.untouched(original)
-        self.assertEqual(sorted(os.listdir(self.project)), before)
+        try:
+            if os.access(self.path, os.W_OK):
+                self.skipTest("this user writes to read-only files")
+            before = sorted(os.listdir(self.project))
+            self.assertIn("was not converted: it is read-only", self.show(code=2))
+            self.untouched(original)
+            self.assertEqual(sorted(os.listdir(self.project)), before)
+        finally:
+            os.chmod(self.path, stat.S_IREAD | stat.S_IWRITE)  # Windows removes no read-only file
 
     @unittest.skipIf(os.name == "nt", "a file has no such mode on Windows")
     def test_the_new_global_file_is_no_more_open_than_the_original(self):
@@ -413,6 +415,20 @@ class TestFiles(IsolatedCase):
                 60,
             ),
             ("progress:\n  interval_seconds: 90\n", "", interval, "progress.wait_seconds", 60),
+            (
+                "progress:\n  updates: false\n  interval_seconds: 90\n",
+                "",
+                "progress:\n  updates: true\n",
+                "progress.wait_seconds",
+                90,
+            ),
+            (
+                "progress:\n  updates: false\n",
+                "",
+                "progress:\n  updates: true\n",
+                "progress.wait_seconds",
+                180,
+            ),
         ):
             with self.subTest(old=old, new=new, project=project):
                 for path in (self.old_global, self.new_global, self.kept):
@@ -498,6 +514,19 @@ class TestFiles(IsolatedCase):
             self.assertTrue(held.acquired)
             self.assertIn("another command is changing the configuration", self.show(code=2))
         self.untouched(original)
+
+    def test_an_edit_saved_just_before_the_write_is_kept(self):
+        self.put(self.path, self.OLD)
+        edited = self.OLD + "# mine\n"
+        write = config_mod.write_config_text
+
+        def saved_first(path: str, text: str, **options: object) -> None:
+            self.put(self.path, edited)
+            write(path, text, **options)  # type: ignore[arg-type]
+
+        with mock.patch.object(config_mod, "write_config_text", saved_first):
+            self.assertIn("it changed meanwhile", self.show(code=2))
+        self.assertIn(b"# mine", self.read(self.path) or b"")
 
     def test_a_file_another_command_converted_meanwhile_is_left_as_it_is(self):
         self.put(self.path, self.OLD)

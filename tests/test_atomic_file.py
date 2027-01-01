@@ -59,14 +59,16 @@ class TestWrite(AtomicFileCase):
     def test_a_failed_write_over_a_read_only_file_leaves_no_temporary_file(self):
         self.write_bytes(b"old")
         os.chmod(self.path, stat.S_IREAD)
-        self.addCleanup(os.chmod, self.path, stat.S_IREAD | stat.S_IWRITE)
 
         def refuse(_temporary: str, _target: str) -> None:
             raise PermissionError("read-only")
 
-        with self.assertRaises(PermissionError):
-            atomic_file.write(self.path, b"new", keep_mode=True, replace=refuse)
-        self.assertEqual((self.others(), self.read_bytes()), ([], b"old"))
+        try:
+            with self.assertRaises(PermissionError):
+                atomic_file.write(self.path, b"new", keep_mode=True, replace=refuse)
+            self.assertEqual((self.others(), self.read_bytes()), ([], b"old"))
+        finally:
+            os.chmod(self.path, stat.S_IREAD | stat.S_IWRITE)  # Windows removes no read-only file
 
     def test_writes_bytes_and_makes_the_directory(self):
         atomic_file.write(self.path, b"content")

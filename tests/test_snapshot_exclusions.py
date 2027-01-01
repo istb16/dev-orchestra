@@ -514,6 +514,19 @@ class TestUntrackedFileNames(IsolatedCase):
         self.assertEqual(found.diff.count("+TEXT = 'one'"), 1)
         self.assertNotIn("h1:x", found.diff)
 
+    def test_a_file_that_became_a_directory_is_named_alone_whatever_its_name(self):
+        for name in ("---", "\u65e5\u672c", "a b"):
+            with self.subTest(name=name):
+                self.write(name, "was = 1\n")
+                before = ws.write_tree(self.project)
+                os.remove(os.path.join(self.project, name))
+                self.write(name + "/go.sum", "secretly h1:x\n")
+                after = ws.write_tree(self.project)
+                between = review_snapshot._Range(before, after, "", "tree diff")
+                found = review_snapshot._change(self.workspace, self.project, between, ["*.sum"])
+                self.assertIn("-was = 1", found.diff)
+                self.assertNotIn("h1:x", found.diff)
+
     def test_the_git_calls_do_not_grow_with_the_new_files(self):
         def calls() -> int:
             seen = []

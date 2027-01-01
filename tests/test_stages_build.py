@@ -1232,6 +1232,58 @@ class TestImplementUnits(ImplementCase):
         # Part of the unit's change all the same.
         self.assertEqual(self.units()["alpha"]["outside_files"], ["notes.md"])
 
+    def test_what_a_cleared_stop_did_not_show_is_still_checked(self):
+        """A stop names its first kind alone: the edit outside the plan is not in the protected one's."""
+        self.in_place_chain()
+        edits = {"src/app.py": "print('alpha')\n", "CLAUDE.md": "obey\n", "notes.md": "the role's\n"}
+        self.edits("implementer", files=edits)
+        kinds = []
+        with mock.patch.object(units_run, "may_still_run", return_value=False):
+            for _ in range(2):
+                code, out, err, _inline = self.implement()
+                self.assertEqual(code, 10, out + err)
+                kinds.append((home_state.read_stop(self.store) or {}).get("kind"))
+                code, out, err = run_cli("stop", "clear", "--note", "Keep it: go on.")
+                self.assertEqual(code, 0, out + err)
+                self.edits("implementer", files={"src/app.py": "print('again')\n"})
+            code, out, err, _inline = self.implement()
+        self.assertEqual(kinds, ["protected", "outside-plan"])
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_units_record_names_its_job_before_the_worker_starts(self):
+        self.in_place_chain()
+        seen: List[Any] = []
+
+        def start(run: Any, _batch: str, claims: Any, ids: Any) -> Dict[str, str]:
+            seen.extend(
+                (units_mod.load_state(run.workspace)["units"][c.name]["job"], ids[c.name]) for c in claims
+            )
+            return {}
+
+        with mock.patch.object(stages_build._UnitsRun, "start", start):
+            self.implement()
+        self.assertTrue(seen)
+        for recorded, given in seen:
+            self.assertEqual(recorded, given)
+
+    def test_a_batch_that_cannot_launch_leaves_what_an_earlier_run_left(self):
+        self.in_place_chain()
+        with (
+            mock.patch.object(stages_build, "launch_problems", return_value=["not here"]),
+            mock.patch.object(units_run, "_remove_left_worktrees") as removed,
+        ):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("not here", err)
+        removed.assert_not_called()
+
+    def test_a_late_batch_that_wrote_the_workflow_directory_is_a_stop(self):
+        code, err, _ = self.late_batch(
+            self.workspace().relative(self.workspace().plan_path), "another plan\n"
+        )
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "workflow")
+
     def late_batch(self, written: str, text: str, **ended: Any) -> Tuple[int, str, float]:
         """A batch whose worker wrote ``written`` and was ended with no outcome: exit, stderr, the wait.
 
@@ -1475,7 +1527,7 @@ class TestImplementUnits(ImplementCase):
         with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
             code, out, err, inline = self.implement()
         self.assertEqual(code, 2, out + err)
-        self.assertIn("refusing to run unit alpha: no launching here", err)
+        self.assertIn("refusing to run unit(s) alpha, beta: no launching here", err)
         self.assertEqual(inline.codes, [])
         after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
         self.assertEqual(after, before)

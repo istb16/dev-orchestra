@@ -621,8 +621,7 @@ _GATES = (
             ("code_reviewer", LoadedConfig.reviewers),
             ("design_reviewer", LoadedConfig.design_reviewers),
             ("sweep_reviewer", LoadedConfig.reviewers),
-            ("fix_checker",),
-            ("approver",),
+            ("fix_checker",),  # not the approver: a project file has no say in it, and the cast says so
         )
     ),
     _Gate(
