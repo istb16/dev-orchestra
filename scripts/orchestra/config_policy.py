@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shlex
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -107,7 +106,7 @@ def _project_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
     under review -- and a branch that names its own reviewers' directories
     can widen what they read to anything the user can.
     """
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     return [
         (
             entry,
@@ -126,27 +125,33 @@ def _project_seat_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
     could otherwise choose its own write-capable reviewer. The same seat from
     the global file or the global preset's fit runs, warned.
     """
-    return [
-        (entry, message)
-        for entry, message in _project_provider_seats(loaded)
-        if warned_enforcement(entry.provider) is not None
-    ]
-
-
-def _project_provider_seats(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
-    """Every read-only seat whose provider came with the project file, with
-    the refusal it meets should that provider not hold it to reading."""
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     seats: List[Tuple[RawArgs, str]] = []
     for entry in read_only_raw_args(loaded):
-        if entry.provider_layer != "project":
+        provider = entry.provider
+        if entry.provider_layer != "project" or warned_enforcement(provider) is None:
             continue
-        if entry.reviewer_id or entry.label.startswith(("reviewers[", "review.design.reviewers[")):
-            panel = DESIGN_PANEL if entry.panel == "design" else CODE_PANEL
-            message = project_reviewer_refusal(entry.display, entry.provider, name, panel.extras)
+        if entry.label.startswith(ROLES_KEY + "."):
+            message = (
+                "%s: provider %s is set in the project config (%s); a read-only seat on %s is taken "
+                "only from the global config -- if this is intended, run `%s` and remove it from %s"
+                % (
+                    entry.display,
+                    provider,
+                    name,
+                    provider,
+                    _set_command(entry.label + ".provider", provider),
+                    name,
+                )
+            )
         else:
-            path = "%s.provider" % entry.label
-            message = project_seat_refusal(entry.display, entry.provider, name, path)
+            panel = DESIGN_PANEL if entry.panel == "design" else CODE_PANEL
+            message = (
+                "%s: the reviewers list comes from the project config (%s) and this reviewer is on %s; "
+                "reviewers on %s are taken only from the global config -- if this is intended, set %s "
+                "there, with this reviewer in the list, and remove it from %s"
+                % (entry.display, name, provider, provider, panel.extras, name)
+            )
         seats.append((entry, message))
     return seats
 
@@ -171,25 +176,6 @@ def _panel_view(loaded: LoadedConfig, panel: str, pairs: Sequence[Tuple[RawArgs,
     return view
 
 
-def project_seat_refusal(display: str, provider: str, file_name: str, provider_path: str) -> str:
-    """Why a read-only role on ``provider`` is not taken from the project file."""
-    return (
-        "%s: provider %s is set in the project config (%s); a read-only seat on %s is taken "
-        "only from the global config -- if this is intended, run `%s` and remove it from %s"
-        % (display, provider, file_name, provider, _set_command(provider_path, provider), file_name)
-    )
-
-
-def project_reviewer_refusal(display: str, provider: str, file_name: str, key: str) -> str:
-    """Why a reviewer on ``provider`` is not taken from the project file; ``key`` would add it globally."""
-    return (
-        "%s: the reviewers list comes from the project config (%s) and this reviewer is on %s; "
-        "reviewers on %s are taken only from the global config -- if this is intended, set %s "
-        "there, with this reviewer in the list, and remove it from %s"
-        % (display, file_name, provider, provider, key, file_name)
-    )
-
-
 def _all_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
     return _project_refused(loaded) + _project_seat_refused(loaded)
 
@@ -212,17 +198,6 @@ def reviewer_raw_arg_refusals(loaded: LoadedConfig, panel: str = "code") -> Dict
     return _panel_view(loaded, panel, _all_refused(loaded))
 
 
-class Refusal(NamedTuple):
-    """Why one read-only run is refused: the bare reason, and whether the project file decided it.
-
-    The caller words the line: ``run`` names the role before a reason of
-    its own provider, and none before one taken from the project file.
-    """
-
-    reason: str
-    from_project: bool
-
-
 def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     """``label`` -> why that implement-mode run is refused. Empty when nothing is.
 
@@ -231,7 +206,7 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     value, nor any raw argument, whatever it is. No flag spelling is looked
     at, so none can slip past.
     """
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     refused: Dict[str, str] = {}
     for seat in role_seats(loaded.data, writes=True):
         provider = str(seat.spec.get("provider") or "")
@@ -328,24 +303,24 @@ class Ignored(NamedTuple):
 def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     """One entry per setting the project file makes that only the global config may.
 
-    ``config.vetted_project_layer`` has already left them out, a
+    ``config.compose`` has already left them out, a
     ``workspace.dir`` a link takes out of the repository where the workspace
     is resolved in ``loaded.root``; this says so, in the same repository,
     with what is in force instead and the command that would set it.
     """
     if not loaded.project_layer:
         return []  # nothing to leave out, and no repository to ask git for
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     used = workspace_dir_in(loaded.root, loaded.data, loaded.global_layer, loaded.project_layer)
     entries: List[Ignored] = []
     for key, value in config_trust.ignored(loaded.project_layer, loaded.root):
-        if key in config_trust.TESTS_KEYS or key == config_trust.TESTS:
+        if key == config_trust.TESTS or key in config_trust.TESTS_KEYS:
             entries.append(_tests_ignored(loaded, key, value, name))
             continue
         if key in config_trust.PARENT_BLOCKS:
             entries.append(_parent_ignored(key, value, name))
             continue
-        if key in config_trust.GLOBAL_ONLY_KEYS or key in config_trust.GLOBAL_ONLY_BLOCKS:
+        if key != config_trust.WORKSPACE_DIR:
             entries.append(_global_only_ignored(loaded, key, value, name))
             continue
         how = ""
@@ -470,13 +445,7 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
             "%s must be a mapping: in the project config (%s) this value would replace %s, which is "
             "taken only from the global config" % (key, file_name, _held_blocks(key))
         )
-    plain = (
-        key == config_trust.TESTS
-        or key in config_trust.TESTS_KEYS
-        or key in config_trust.GLOBAL_ONLY_KEYS
-        or key in config_trust.GLOBAL_ONLY_BLOCKS
-    )
-    what = key if plain else "a %s outside the repository" % key
+    what = "a %s outside the repository" % key if key == config_trust.WORKSPACE_DIR else key
     return (
         "%s is taken only from the global config: the project config (%s) can come with the branch "
         "under review -- run `%s` instead" % (what, file_name, _set_command(key, ignored_value))
@@ -654,7 +623,7 @@ def _gate_notices(loaded: LoadedConfig) -> List[str]:
     before = loaded.without_project()
     if before is None:
         return []
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     notices: List[str] = []
     for gate in _GATES:
         if not written.intersection(gate.written):

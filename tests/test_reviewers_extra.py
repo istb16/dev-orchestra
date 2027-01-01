@@ -13,7 +13,7 @@ import unittest
 from helpers import IsolatedCase
 
 from orchestra import config as config_mod
-from orchestra import config_layers, config_validation, presets
+from orchestra import config_cmd, config_validation, presets
 from orchestra import config_policy as policy_mod
 
 FITTED = ["claude-general", "claude-general-2", "claude-security", "claude-test"]
@@ -237,21 +237,22 @@ class TestEntryIdentity(unittest.TestCase):
         self.assertEqual(seen, {"a", "b"})
 
 
-class TestValidateDraft(ExtrasCase):
-    """``config_layers.validate_draft``: a layer validated beside the other file as it is on disk."""
+class TestProblemsAs(ExtrasCase):
+    """``config_cmd._problems_as``: a layer validated beside the other file as it is on disk."""
 
     def test_a_project_layer_is_joined_to_the_global_panel(self):
-        layer = {"version": 2, "reviewers_extra": [mock("p2")]}
         self.write_global({"reviewers": [mock("base")]})
-        draft = config_layers.validate_draft("project", layer)
-        self.assertEqual(draft.problems, [])
-        self.assertEqual(self.ids(draft.data["reviewers"]), ["base", "p2"])
+        joined = config_cmd._problems_as("project", {"version": 2, "reviewers_extra": [mock("base")]})
+        self.assertEqual(joined, [])
+        self.assertIn(
+            "duplicate reviewer id 'base'",
+            "".join(config_cmd._problems_as("project", {"reviewers": [mock("base")] * 2})),
+        )
 
     def test_each_file_is_named_as_itself(self):
         self.write_global({"reviewers_extra": ["oops"]})
-        draft = config_layers.validate_draft("project", {"version": 2, "reviewers_extra": [7]})
         self.assertEqual(
-            draft.problems,
+            config_cmd._problems_as("project", {"version": 2, "reviewers_extra": [7]}),
             [
                 "reviewers_extra[0] in the global file: must be a mapping",
                 "reviewers_extra[0] in the project file: must be a mapping",
@@ -259,8 +260,8 @@ class TestValidateDraft(ExtrasCase):
         )
 
     def test_an_invalid_global_layer(self):
-        draft = config_layers.validate_draft("global", {"version": 2, "reviewers_extra": ["oops"]})
-        self.assertEqual(draft.problems, ["reviewers_extra[0] in the global file: must be a mapping"])
+        problems = config_cmd._problems_as("global", {"version": 2, "reviewers_extra": ["oops"]})
+        self.assertEqual(problems, ["reviewers_extra[0] in the global file: must be a mapping"])
 
 
 class TestProjectRefusals(ExtrasCase):

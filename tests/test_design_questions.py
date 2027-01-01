@@ -44,25 +44,29 @@ ORCHESTRATOR_QUESTION = """## Question
 """
 
 
+def design_problems(design):
+    return config_validation._check(design, config_validation._DESIGN_RULES)
+
+
 class TestValidation(unittest.TestCase):
     def test_ask_questions(self):
         for value in (True, False, "auto", "AUTO", "grill", " Grill ", None):
             with self.subTest(value=value):
-                self.assertEqual(config_validation._validate_design({"ask_questions": value}), [])
+                self.assertEqual(design_problems({"ask_questions": value}), [])
         for value in ("maybe", 1):
             with self.subTest(value=value):
-                [problem] = config_validation._validate_design({"ask_questions": value})
+                [problem] = design_problems({"ask_questions": value})
                 self.assertIn("design.ask_questions", problem)
         self.assertEqual(
-            config_validation._validate_design({"ask_questions": "maybe"}),
+            design_problems({"ask_questions": "maybe"}),
             ["design.ask_questions: must be true, false, auto or grill, or null"],
         )
 
     def test_max_question_rounds(self):
-        self.assertEqual(config_validation._validate_design({"max_question_rounds": 1}), [])
+        self.assertEqual(design_problems({"max_question_rounds": 1}), [])
         for value in (0, "2", True):
             with self.subTest(value=value):
-                [problem] = config_validation._validate_design({"max_question_rounds": value})
+                [problem] = design_problems({"max_question_rounds": value})
                 self.assertIn("design.max_question_rounds", problem)
 
     def test_defaults(self):

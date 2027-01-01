@@ -96,6 +96,15 @@ class StoreCase(IsolatedCase):
 
 
 class TestWhere(StoreCase):
+    def test_a_1x_file_in_the_main_checkout_is_refused_with_what_converts_it(self):
+        self.write(".dev-orchestra.yaml", "version: 1\n")
+        with self.assertRaisesRegex(project_store.ProjectError, "a 1.x file: any command run in "):
+            project_store.locate(self.project)
+        self.write(".dev-orchestra.yaml", "version: 3\n")
+        with self.assertRaises(project_store.ProjectError) as refused:
+            project_store.locate(self.project)
+        self.assertNotIn("1.x", str(refused.exception))
+
     def test_definition_round_trip(self):
         self.assertEqual(self.load().definition, project_file.parse(DEFINITION))
         self.assertEqual(read_file(self.place.definition_path("orders")), DEFINITION)

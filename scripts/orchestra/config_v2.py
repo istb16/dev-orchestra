@@ -33,16 +33,13 @@ Importing this module loads the provider registry, as ``config_policy`` does.
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import roles as roles_mod
 from .config import ROLES_KEY, LoadedConfig, role_key
 from .config_policy import project_raw_arg_refusals, project_write_refusals, reviewer_raw_arg_refusals
 from .providers import get_provider
 from .providers.base import static_writing_problems
-
-#: The role whose entry a role takes when ``roles:`` does not name it.
-DERIVED_FROM: Mapping[str, str] = MappingProxyType({"questioner": "architect"})
 
 #: The panel each reviewer role is seated from: ``code`` or ``design``.
 REVIEWER_PANELS: Mapping[str, str] = MappingProxyType(
@@ -78,14 +75,25 @@ class SeatView(NamedTuple):
     """Every seat, and why any of them is refused."""
 
     seats: Tuple[Seat, ...]
-    #: ``<role> (<source>): <why>``, one per refusal.
-    problems: Tuple[str, ...]
-    #: ``(role, source)`` of every seat refused: what code tests membership on, not ``problems``' text.
-    refused: FrozenSet[Tuple[str, str]] = frozenset()
+    #: Why each refused seat is, by its ``(role, source)``, in the order of ``seats``.
+    refused: Mapping[Tuple[str, str], Sequence[str]] = MappingProxyType({})
 
     def is_refused(self, seat: Seat) -> bool:
-        """Whether the configuration refuses ``seat`` (one ``problems`` entry or more names it)."""
+        """Whether the configuration refuses ``seat``."""
         return (seat.role, seat.source) in self.refused
+
+    def reason(self, seat: Seat) -> str:
+        """The first reason ``seat`` is refused for; "" when it is not."""
+        return next(iter(self.refused.get((seat.role, seat.source), ())), "")
+
+    def problems(self, roles: Collection[str] = roles_mod.LAUNCHED) -> List[str]:
+        """``<role> (<source>): <why>``, one per refusal of a seat of ``roles``, every one without it."""
+        return [
+            "%s (%s): %s" % (role, source, why)
+            for (role, source), reasons in self.refused.items()
+            if role in roles
+            for why in reasons
+        ]
 
     def of(self, role: str) -> List[Seat]:
         """The seats of ``role``, in order; several for a reviewer role."""
@@ -132,8 +140,7 @@ def _derived(loaded: LoadedConfig, role: str) -> List[Seat]:
     panel = REVIEWER_PANELS.get(role)
     if panel is not None:
         return _reviewer_seats(loaded, role, panel)
-    source = DERIVED_FROM.get(role)
-    found = _entry(loaded, role, source) if source else None
+    found = _entry(loaded, role, "architect") if role == "questioner" else None
     return [found] if found is not None else []
 
 
@@ -175,8 +182,7 @@ def seats(loaded: LoadedConfig) -> SeatView:
     refusals of any of them; a role with no seat is left out (a judge
     ``roles:`` does not name)."""
     found: List[Seat] = []
-    problems: List[str] = []
-    refused_seats: Set[Tuple[str, str]] = set()
+    reasons: Dict[Tuple[str, str], List[str]] = {}
     refused = project_raw_arg_refusals(loaded)
     write_refused = project_write_refusals(loaded)
     by_panel = {panel: reviewer_raw_arg_refusals(loaded, panel) for panel in ("code", "design")}
@@ -193,7 +199,6 @@ def seats(loaded: LoadedConfig) -> SeatView:
             else:
                 by_id = by_panel.get(REVIEWER_PANELS.get(role, ""), {})
                 why = _reading_problems(seat, refused, by_id)
-            problems.extend("%s (%s): %s" % (role, seat.source, message) for message in why)
             if why:
-                refused_seats.add((role, seat.source))
-    return SeatView(tuple(found), tuple(problems), frozenset(refused_seats))
+                reasons.setdefault((role, seat.source), []).extend(why)
+    return SeatView(tuple(found), reasons)

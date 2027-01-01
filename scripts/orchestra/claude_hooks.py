@@ -100,9 +100,6 @@ STATUS_STALE = "stale"
 STATUS_NOT_INSTALLED = "not-installed"
 STATUS_UNREADABLE = "unreadable"
 
-# No message names a ``hooks`` command (install, uninstall, --dry-run) until
-# the command exists: the entry refuses it today and exits 2.
-
 
 class HooksError(Exception):
     """The settings file was not changed, and why."""
@@ -430,12 +427,15 @@ def write_settings(path: str, data: Dict[str, Any], original: Optional[bytes]) -
     The original is copied byte for byte first: the rewrite normalises the
     file's formatting, and the backup is the only way back from that.
     """
+    try:
+        content = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _refusal(path, "holds text that is not valid Unicode (%s)" % exc) from None
     backup = None
     if original is not None:
         backup = atomic_file.write_target(path) + BACKUP_SUFFIX
         _atomic_write(backup, original)
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    _atomic_write(path, text.encode("utf-8"), expected=original)
+    _atomic_write(path, content, expected=original)
     return backup
 
 

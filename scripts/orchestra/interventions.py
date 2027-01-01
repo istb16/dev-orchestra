@@ -608,7 +608,7 @@ def note_wait_out(ctx: Any, job: str, timeout: Optional[float]) -> Dict[str, Any
     """``jobs wait`` ran out (exit 4): one ``wait-loop`` record, ``ts`` the time of the exit 4."""
     workspace = _workspace(ctx)
     record = intervention_record(
-        workspace, WAIT_LOOP, {"job": job, "timeout": timeout}, "status.jobs_wait", "jobs wait"
+        workspace, WAIT_LOOP, {"job": job, "timeout": timeout}, "jobs_cmd.jobs_wait", "jobs wait"
     )
     return _append(workspace, ws.INTERVENTIONS_FILE, record)
 

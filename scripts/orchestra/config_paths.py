@@ -1,6 +1,6 @@
 """Where the configuration files are, and where Windows really keeps them.
 
-``config`` re-exports its public names, except the three a test replaces:
+``config`` re-exports the names other modules read through it, except the three a test replaces:
 ``on_windows``, ``real_location`` and ``stored_elsewhere`` are looked up here,
 so a test patches them here.
 """

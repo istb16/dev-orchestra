@@ -23,19 +23,17 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import atomic_file, miniyaml
+from . import atomic_file, config_trust, git_pointers, miniyaml
+from . import workspace as ws
 from .config_common import (  # noqa: F401 - re-exported
     ASK_QUESTIONS_MODES,
     CONFIG_VERSION,
-    PROGRESS_WAIT_MAX,
-    PROGRESS_WAIT_MIN,
     ROLES_KEY,
     ROUND_REQUIRED_MODES,
     RUN_ROLES,
     RUN_TIMEOUT_DEFAULTS,
     SEATED_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
-    WRITE_RUN_ROLES,
     ConfigError,
     Implementation,
     Progress,
@@ -44,21 +42,16 @@ from .config_common import (  # noqa: F401 - re-exported
     ask_questions_mode_shown,
     default_config,
     design_review_mode,
-    finish_layer,
     gate_level_of,
     implementation_settings_of,
     is_usd,
-    is_valid_reviewer_id,
     issue_usd_of,
     join_workspace_dir,
     language_settings_of,
-    normalise_language_tag,
     progress_settings_of,
     repository_entry,
     role_key,
-    test_command_problem,
     tests_settings_of,
-    vetted_project_layer,
     whole_seconds,
     workspace_dir_in,
     workspace_dir_of,
@@ -74,12 +67,9 @@ from .config_keys import (  # noqa: F401 - re-exported
     split_path,
 )
 from .config_paths import (  # noqa: F401 - re-exported
-    APP_DIR_NAME,
-    CONFIG_ENV,
     HOME_ENV,
     KEPT_CONFIG_NAMES,
     PROJECT_CONFIG_NAMES,
-    describe_location,
     find_project_config,
     global_config_dir,
     global_config_path,
@@ -87,8 +77,6 @@ from .config_paths import (  # noqa: F401 - re-exported
     project_config_path,
     repository_root,
     shown_location,
-    user_providers_dir,
-    user_providers_hint,
 )
 from .config_reviewers import (  # noqa: F401 - re-exported
     CODE_PANEL,
@@ -99,11 +87,9 @@ from .config_reviewers import (  # noqa: F401 - re-exported
     suggest_reviewer_id,
 )
 from .config_seats import (  # noqa: F401 - re-exported
-    SeatRun,
     read_only_seats,
     reviewer_seats,
     role_seats,
-    same_run,
 )
 from .config_trust import TESTS_REPOSITORIES
 from .config_validation import (  # noqa: F401 - re-exported
@@ -127,6 +113,9 @@ if TYPE_CHECKING:
 
 _MISSING = object()
 
+#: The path lists of ``optimization`` a project file can only add to (``casting_patterns``).
+CASTING_PATHS = ("high_risk_paths", "security_paths", "architecture_paths")
+
 
 # --------------------------------------------------------------------------- io
 
@@ -134,8 +123,13 @@ _MISSING = object()
 def read_config_file(path: str) -> Dict[str, Any]:
     # utf-8-sig: Notepad and PowerShell 5's `Out-File -Encoding utf8` start the
     # file with a BOM, which would otherwise become part of the first key.
-    with open(path, "r", encoding="utf-8-sig") as handle:
-        raw = handle.read()
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            raw = handle.read()
+    except UnicodeDecodeError as exc:
+        raise ConfigError("%s: cannot be read: it is not UTF-8 (%s); save it as UTF-8" % (path, exc)) from exc
+    except OSError as exc:
+        raise ConfigError("%s: cannot be read: %s" % (path, exc.strerror or exc)) from exc
     try:
         data = miniyaml.loads(raw)
     except Exception as exc:
@@ -212,6 +206,12 @@ def strip_tool_header(text: str) -> str:
     return "".join(lines[end:])
 
 
+def header_notes(text: str) -> str:
+    """The lines under a file's own header that name what a conversion left out, for its next header."""
+    header = text[: len(text) - len(strip_tool_header(text))]
+    return "".join(line for line in header.splitlines(keepends=True) if line.startswith(NOT_TAKEN_OVER))
+
+
 def _no_json_type(path: str) -> Callable[[Any], Any]:
     """``json.dumps``' ``default``: refuse a value JSON has no type for, naming it."""
 
@@ -224,8 +224,11 @@ def _no_json_type(path: str) -> Callable[[Any], Any]:
     return refuse
 
 
-def render_config_file(path: str, data: Dict[str, Any], scope: str = "") -> str:
-    """The text the file at ``path`` holds for ``data``; ``ConfigError`` for a value it cannot hold."""
+def render_config_file(path: str, data: Dict[str, Any], scope: str = "", notes: str = "") -> str:
+    """The text the file at ``path`` holds for ``data``; ``ConfigError`` for a value it cannot hold.
+
+    ``notes`` are whole comment lines put under the header (``header_notes``); JSON has no place for them.
+    """
     if path.lower().endswith(".json"):
         # A `.dev-orchestra.json` is also read by editors, jq and CI checks,
         # none of which take YAML or a comment; so JSON, and no header.
@@ -246,7 +249,7 @@ def render_config_file(path: str, data: Dict[str, Any], scope: str = "") -> str:
             shown = shown_location(path)
             raise ConfigError("%s: %s; keep the setting in a YAML file" % (shown, exc)) from None
     else:
-        text = file_header(scope) + miniyaml.dumps(data)
+        text = file_header(scope) + notes + miniyaml.dumps(data)
     try:
         text.encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -383,13 +386,6 @@ def _seating(layer: Dict[str, Any]) -> Dict[str, Any]:
     if not idle:
         return layer
     return {**layer, ROLES_KEY: {name: entry for name, entry in written.items() if name not in idle}}
-
-
-def _with_files(
-    base: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
-) -> Dict[str, Any]:
-    """The two files merged onto ``base``: the project's over the global one."""
-    return deep_merge(deep_merge(base, _seating(global_layer)), _seating(project_layer))
 
 
 def fold_extras(
@@ -557,7 +553,6 @@ class LoadedConfig:
         data: Dict[str, Any],
         global_path: Optional[str],
         project_path: Optional[str],
-        used_defaults: bool,
         global_layer: Optional[Dict[str, Any]] = None,
         project_layer: Optional[Dict[str, Any]] = None,
         preset: Optional[str] = None,
@@ -571,7 +566,6 @@ class LoadedConfig:
         self.data = data
         self.global_path = global_path
         self.project_path = project_path
-        self.used_defaults = used_defaults
         #: Each file before merging, kept to say where a merged value came from.
         self.global_layer = global_layer or {}
         self.project_layer = project_layer or {}
@@ -600,16 +594,13 @@ class LoadedConfig:
         reported against it, so the two cannot disagree.
         """
         if self._root is None:
-            # lazy: only the commands that resolve a workspace pay for git
-            from . import workspace as ws_mod
-
-            self._root = ws_mod.repo_root(self.start)
+            self._root = ws.repo_root(self.start)
         return self._root
 
     @property
-    def exists(self) -> bool:
-        """True when at least one config file was found on disk."""
-        return bool(self.global_path or self.project_path)
+    def project_name(self) -> str:
+        """The project file's name, as a message about one of its settings gives it."""
+        return os.path.basename(self.project_path or "") or "the project file"
 
     def layer_of(self, path: Union[str, Sequence[Any]]) -> str:
         """``project``, ``global`` or ``default``: the layer a value came from.
@@ -655,8 +646,7 @@ class LoadedConfig:
 
     def has_design_panel(self) -> bool:
         """Whether a file or the fit set a design panel, so ``review.design.reviewers`` is composed."""
-        design = (self.data.get("review") or {}).get("design")
-        return isinstance(design, dict) and design.get("reviewers") is not None
+        return get_path(self.data, DESIGN_PANEL.reviewers) is not None
 
     def design_reviewers(self) -> List[Dict[str, Any]]:
         """The panel a design round runs.
@@ -665,7 +655,7 @@ class LoadedConfig:
         a design panel; otherwise a copy of the code panel.
         """
         if self.has_design_panel():
-            panel = self.data["review"]["design"]["reviewers"]
+            panel = get_path(self.data, DESIGN_PANEL.reviewers)
             return list(panel) if isinstance(panel, list) else []
         return copy.deepcopy(self.reviewers())
 
@@ -690,8 +680,7 @@ class LoadedConfig:
         letter at a time, and ``[crit]`` would match no finding at all.
         """
         fallback = tuple(default_config()["review"]["re_review_severities"])
-        review = self.data.get("review")
-        value = review.get("re_review_severities") if isinstance(review, dict) else None
+        value = get_path(self.data, "review.re_review_severities")
         if not isinstance(value, list) or not value:
             return fallback
         names = tuple(item.strip().lower() if isinstance(item, str) else item for item in value)
@@ -699,34 +688,35 @@ class LoadedConfig:
             return fallback
         return names
 
-    def _review_flag(self, key: str) -> bool:
-        """``review.<key>``, or its default for anything but a boolean.
+    def whole_change_recheck(self) -> bool:
+        """``review.whole_change_recheck``, or its default for anything but a boolean.
 
         Commands load unvalidated, as for ``blocking_severities``: a string
         ``"false"`` would otherwise read as true.
         """
-        review = self.data.get("review")
-        value = review.get(key) if isinstance(review, dict) else None
-        if not isinstance(value, bool):
-            return bool(default_config()["review"][key])
-        return value
+        value = get_path(self.data, "review.whole_change_recheck")
+        return value if isinstance(value, bool) else default_config()["review"]["whole_change_recheck"]
 
-    def whole_change_recheck(self) -> bool:
-        """``review.whole_change_recheck``."""
-        return self._review_flag("whole_change_recheck")
+    def _block(self, dotted: str, drop_null: bool = True) -> Dict[str, Any]:
+        """The block at ``dotted``, with anything absent filled in from the defaults.
+
+        ``drop_null`` reads a null as "use the default" too, as it does on
+        ``review.max_findings``.
+        """
+        settings = get_path(default_config(), dotted)
+        configured = get_path(self.data, dotted)
+        if isinstance(configured, dict):
+            settings.update({k: v for k, v in configured.items() if v is not None or not drop_null})
+        return settings
 
     def design_review_settings(self) -> Dict[str, Any]:
-        """The ``review.design`` block, with anything absent filled in.
+        """The ``review.design`` block; a null in it stays one.
 
         Its own accessor rather than a lookup inside ``review_settings``: that
         one updates shallowly, so a file naming only ``enabled`` would drop
         ``max_iterations`` and refuse the first round.
         """
-        settings = default_config()["review"]["design"]
-        configured = (self.data.get("review") or {}).get("design")
-        if isinstance(configured, dict):
-            settings.update(configured)
-        return settings
+        return self._block("review.design", drop_null=False)
 
     def design_skip(self) -> Optional[Dict[str, Optional[str]]]:
         """The ``key``, ``from`` and ``file`` of a ``review.design.enabled: false``; None when it is on.
@@ -747,12 +737,8 @@ class LoadedConfig:
         return {"key": key, "from": "preset %s" % self.preset, "file": None}
 
     def code_review_settings(self) -> Dict[str, Any]:
-        """The ``review.code`` block, with anything absent filled in, as ``design_review_settings``."""
-        settings = default_config()["review"]["code"]
-        configured = (self.data.get("review") or {}).get("code")
-        if isinstance(configured, dict):
-            settings.update(configured)
-        return settings
+        """The ``review.code`` block; a null in it stays one."""
+        return self._block("review.code", drop_null=False)
 
     def code_max_iterations(self) -> int:
         """``review.code.max_iterations``: how many code review rounds the budget allows."""
@@ -763,42 +749,16 @@ class LoadedConfig:
         return int(self.design_review_settings()["max_iterations"])
 
     def design_settings(self) -> Dict[str, Any]:
-        """The top-level ``design`` block, with anything absent filled in."""
-        settings = default_config()["design"]
-        configured = self.data.get("design")
-        if isinstance(configured, dict):
-            # An explicit ``null`` means "use the default", as it does in
-            # ``context_settings``.
-            settings.update({key: value for key, value in configured.items() if value is not None})
-        return settings
+        """The top-level ``design`` block."""
+        return self._block("design")
 
     def context_settings(self) -> Dict[str, Any]:
-        """The ``review.context`` block, with anything absent filled in.
-
-        Its own accessor for the reason ``design_review_settings`` has one:
-        ``review_settings`` updates shallowly, so a file naming one key of
-        this block would drop the rest of it.
-        """
-        settings = default_config()["review"]["context"]
-        configured = (self.data.get("review") or {}).get("context")
-        if isinstance(configured, dict):
-            # An explicit ``null`` means "use the default", which is what it
-            # already means on ``review.max_findings`` next door, and the one
-            # thing it must not mean is "no limit": the zero
-            # ``over_context`` reads that way is for a configuration written
-            # before the setting existed, and a file that names the key is not
-            # that. Dropped here rather than rejected in ``validate`` so both
-            # keys accept the same file.
-            settings.update({key: value for key, value in configured.items() if value is not None})
-        return settings
+        """The ``review.context`` block: a null limit is the default one, never "no limit"."""
+        return self._block("review.context")
 
     def scope_settings(self) -> Dict[str, Any]:
-        """The ``review.scope`` block, with anything absent or null filled in, as ``context_settings``."""
-        settings = default_config()["review"]["scope"]
-        configured = (self.data.get("review") or {}).get("scope")
-        if isinstance(configured, dict):
-            settings.update({key: value for key, value in configured.items() if value is not None})
-        return settings
+        """The ``review.scope`` block."""
+        return self._block("review.scope")
 
     def trusted_review_exclude(self) -> List[str]:
         """``review.exclude`` as the global config has it, or its default: never the project's.
@@ -809,8 +769,7 @@ class LoadedConfig:
         hide it; ``review_settings`` has the value a task's own diff is taken
         with.
         """
-        section = self.global_layer.get("review")
-        found = section.get("exclude") if isinstance(section, dict) else None
+        found = get_path(self.global_layer, "review.exclude")
         if not isinstance(found, list):
             found = default_config()["review"]["exclude"]
         return [str(pattern) for pattern in found]
@@ -826,12 +785,11 @@ class LoadedConfig:
         """
 
         def listed(layer: Dict[str, Any], key: str) -> Optional[List[Any]]:
-            block = layer.get("optimization")
-            found = block.get(key) if isinstance(block, dict) else None
+            found = get_path(layer, "optimization." + key)
             return list(found) if isinstance(found, list) else None
 
         settings: Dict[str, Any] = {}
-        for key in ("high_risk_paths", "security_paths", "architecture_paths"):
+        for key in CASTING_PATHS:
             extra = "extra_" + key
             chosen = listed(self.global_layer, key)
             settings[key] = default_config()["optimization"][key] if chosen is None else chosen
@@ -848,27 +806,22 @@ class LoadedConfig:
 
     def issue_budget(self) -> Tuple[float, str]:
         """``(budget.issue_usd, "global" | "default")``: what one issue may cost, never the project's."""
-        block = self.global_layer.get("budget")
-        value = block.get("issue_usd") if isinstance(block, dict) else None
-        return issue_usd_of(self.global_layer), "global" if is_usd(value) else "default"
+        written = is_usd(get_path(self.global_layer, "budget.issue_usd"))
+        return issue_usd_of(self.global_layer), "global" if written else "default"
 
     def gate_level(self) -> str:
         """``gates.level`` (``A``, ``B`` or ``C``), never the project's."""
         return gate_level_of(self.global_layer)
 
-    def workspace_dir(self, root: Optional[str] = None) -> str:
-        """The workspace container in ``root``, by default the commands' own (``root``)."""
-        root = self.root if root is None else root
+    def workspace_dir(self, root: str) -> str:
+        """The workspace container in ``root``."""
         workspace = workspace_dir_in(root, self.data, self.global_layer, self.project_layer)
         return join_workspace_dir(root, workspace)
 
-    def workspace_setting(self, root: Optional[str] = None) -> Tuple[str, str]:
-        """``(workspace.dir as it is used in root, its origin)``, before it is joined to ``root``."""
-        root = self.root if root is None else root
-        return (
-            workspace_dir_in(root, self.data, self.global_layer, self.project_layer),
-            workspace_dir_origin(root, self.data, self.global_layer, self.project_layer),
-        )
+    def workspace_setting(self) -> Tuple[str, str]:
+        """``(workspace.dir as used in the commands' own root, its origin)``, before it is joined to it."""
+        layers = self.root, self.data, self.global_layer, self.project_layer
+        return workspace_dir_in(*layers), workspace_dir_origin(*layers)
 
     def progress_settings(self) -> Progress:
         """``progress_settings_of`` the composed data."""
@@ -889,10 +842,7 @@ class LoadedConfig:
             return tests_settings_of(self.data)
         entry = repository_entry(repositories, self.root)
         if entry is None:
-            # lazy: home_state reaches the provider registry; see the note at the top of this module
-            from . import home_state
-
-            main = home_state.main_checkout(self.root)
+            main = git_pointers.main_checkout(self.root)
             entry = repository_entry(repositories, main) if main else None
         return tests_settings_of(self.data, entry)
 
@@ -996,7 +946,6 @@ def compose(
     global_layer: Dict[str, Any],
     project_layer: Dict[str, Any],
     installed: Sequence[str],
-    around: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Fit, Optional[str], str]:
     """The effective configuration: ``(data, fit, preset, source)``.
 
@@ -1011,10 +960,6 @@ def compose(
     file took out of a fit that would have changed it. ``source`` is
     ``global``, ``implicit`` (the file names no preset, so ``standard``) or
     ``invalid`` (an unknown name, so nothing is expanded).
-
-    ``around`` is a layer left out of the result whose implementer still
-    counts when the panel is dealt: a writer's base is composed without the
-    layer it edits, but the panel it copies is the one in force with it.
     """
     # lazy: presets; see the note at the top of this module
     from . import presets
@@ -1034,10 +979,8 @@ def compose(
     # dealt around the provider the files put it on.
     implementer = None
     writer = role_key("implementer")
-    if any(names_role(layer, writer) for layer in (project_layer, global_layer, around or {})):
-        files = deep_merge(
-            deep_merge(deep_merge(default_config(), global_layer), project_layer), around or {}
-        )
+    if any(names_role(layer, writer) for layer in (project_layer, global_layer)):
+        files = deep_merge(deep_merge(default_config(), global_layer), project_layer)
         implementer = get_path(files, writer + ".provider")
     fit = presets.expand(name, installed, implementer) if name else presets.Fit({}, [], [])
 
@@ -1074,8 +1017,9 @@ def compose(
     ]
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
-    project_overlay = vetted_project_layer(project_layer)
-    data = _with_files(deep_merge(defaults, values), global_layer, project_overlay)
+    vetted = config_trust.without_ignored(project_layer)
+    fitted_defaults = deep_merge(defaults, values)
+    data = deep_merge(deep_merge(fitted_defaults, _seating(global_layer)), _seating(vetted))
     # Each file's extras join the panel it inherits, so every reader of
     # ``reviewers`` sees them; ``origins`` keeps whose each one is.
     reviewers, origins, folded = fold_extras(data.get("reviewers"), global_layer, project_layer)
@@ -1115,7 +1059,6 @@ def compose_loaded(
         data,
         global_path,
         project_path,
-        not (global_path or project_path),
         global_layer=copy.deepcopy(global_layer),
         project_layer=copy.deepcopy(project_layer),
         preset=preset,

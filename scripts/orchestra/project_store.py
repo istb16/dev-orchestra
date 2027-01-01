@@ -47,7 +47,7 @@ import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
 from . import acceptance as acceptance_mod
-from . import approval, atomic_file, home_state, pipeline, project_file, protected
+from . import approval, atomic_file, config_convert, home_state, pipeline, project_file, protected
 from . import config as config_mod
 from . import records as records_mod
 from . import workflow as workflow_mod
@@ -173,7 +173,10 @@ def locate(root: str) -> Place:
         loaded._root = main  # known already, so `root` asks git nothing
         container = loaded.workspace_dir(main)
     except config_mod.ConfigError as exc:
-        raise ProjectError("the main checkout's configuration: %s" % exc) from None
+        hint = ""
+        if config_convert.pending_project(main):
+            hint = "\nIt is a 1.x file: any command run in %s converts it, such as `config show`" % main
+        raise ProjectError("the main checkout's configuration: %s%s" % (exc, hint)) from None
     return Place(main, os.path.join(os.path.abspath(container), PROJECTS), common, loaded)
 
 

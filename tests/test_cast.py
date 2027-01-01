@@ -972,7 +972,7 @@ class TestReviewScopeValidation(unittest.TestCase):
 
 
 class TestStructuredRefusals(CastCase):
-    """The seats the configuration refuses are a set of ``(role, source)``, not read off the text."""
+    """The reasons a seat is refused for are kept by ``(role, source)``, not read off a text."""
 
     def refused_implementer(self) -> config_mod.LoadedConfig:
         data: Dict[str, Any] = {
@@ -991,19 +991,18 @@ class TestStructuredRefusals(CastCase):
         seat = view.of("implementer")[0]
         self.assertTrue(view.is_refused(seat))
         self.assertFalse(view.is_refused(view.of("fixer")[0]))
-        # Reworded problems change nothing: membership is read from ``refused``.
-        reworded = config_v2.SeatView(view.seats, ("reworded",) * len(view.problems), view.refused)
         probe = FakeProbe(installed=("mock", "codex"))
-        found = cast_mod._fallbacks(reworded, probe, "fixer", "mock", ["mock", "codex"])
+        found = cast_mod._fallbacks(view, probe, "fixer", "mock", ["mock", "codex"])
         self.assertNotIn("implementer", [entry["from"] for entry in found])
 
-    def test_the_set_names_every_seat_a_problem_names(self):
+    def test_a_problem_names_the_seat_and_its_reason(self):
         view = config_v2.seats(self.refused_implementer())
-        self.assertTrue(view.problems)
+        seat = view.of("implementer")[0]
         self.assertEqual(
-            {problem.split(": ", 1)[0] for problem in view.problems},
-            {"%s (%s)" % key for key in view.refused},
+            view.problems(["implementer"])[0], "implementer (roles.implementer): %s" % view.reason(seat)
         )
+        self.assertEqual(view.problems(["fixer"]), [])
+        self.assertEqual(view.reason(view.of("fixer")[0]), "")
 
 
 class TestReplaced(CastCase):

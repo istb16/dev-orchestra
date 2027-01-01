@@ -15,8 +15,8 @@ from unittest import mock
 from helpers import IsolatedCase, make_dir_link, remove_link
 
 from orchestra import config as config_mod
+from orchestra import config_common, instructions
 from orchestra import config_policy as policy_mod
-from orchestra import instructions
 from orchestra import optimization as opt
 from orchestra import workspace as ws
 
@@ -335,7 +335,7 @@ class ValidateTest(unittest.TestCase):
         """``validate`` of the defaults with ``blocks`` in place of theirs."""
         data = config_mod.default_config()
         data.update(blocks)
-        return config_mod.validate(data, known_providers=["claude", "codex", "agy"])
+        return config_mod.validate(data)
 
     def test_outside_path_rejected(self):
         paths = [
@@ -381,9 +381,7 @@ class ValidateTest(unittest.TestCase):
         def extras(seat):
             # Extras are checked per file, from the layer that holds them.
             layer = {"reviewers_extra": [seat]}
-            return config_mod.validate(
-                config_mod.default_config(), known_providers=["claude", "codex", "agy"], project_layer=layer
-            )
+            return config_mod.validate(config_mod.default_config(), project_layer=layer)
 
         def design_panel(seat):
             return self.problems(design(seat))
@@ -477,7 +475,7 @@ class PolicyTest(_Case):
         for role in instructions.ROLES:
             with self.subTest(role=role):
                 what = instructions._notice_what(role)
-                self.assertEqual("write access" in what, role in config_mod.WRITE_RUN_ROLES)
+                self.assertEqual("write access" in what, role in config_common.WRITE_RUN_ROLES)
 
     def test_design_panel_seat_noticed(self):
         self.write_project(

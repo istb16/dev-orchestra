@@ -1,6 +1,6 @@
 """Every run a configuration would make: each role and each reviewer.
 
-``config`` re-exports its public names.
+``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations

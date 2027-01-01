@@ -102,6 +102,8 @@ def write(
             replace(temporary, path)
     except BaseException:
         try:
+            # Windows removes no read-only file, which ``keep_mode`` may have made it.
+            os.chmod(temporary, stat.S_IRUSR | stat.S_IWUSR)
             os.remove(temporary)
         except OSError:
             pass

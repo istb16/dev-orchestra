@@ -22,7 +22,7 @@ from helpers import (
     run_cli,
 )
 
-from orchestra import atomic_file, config_cmd, config_common, config_paths, home_state, miniyaml
+from orchestra import atomic_file, config_cmd, config_common, config_paths, git_pointers, home_state, miniyaml
 from orchestra import config as config_mod
 from orchestra import config_policy as policy_mod
 from orchestra import workspace as ws
@@ -127,7 +127,7 @@ class TestWhichEntryIsUsed(RepositoriesCase):
         self.write_global(commands=[GENERAL], guard=False)
         with (
             mock.patch.object(ws, "repo_root", side_effect=AssertionError("git was asked")),
-            mock.patch.object(home_state, "main_checkout", side_effect=AssertionError("looked up")),
+            mock.patch.object(git_pointers, "main_checkout", side_effect=AssertionError("looked up")),
         ):
             settings = self.load().tests_settings()
         self.assertEqual(settings, config_mod.TestsSettings((tuple(GENERAL),), False))
@@ -155,6 +155,21 @@ class TestWhoMaySetIt(RepositoriesCase):
 
 
 class TestValidation(RepositoriesCase):
+    def test_keep_rejected_content_is_true_or_false(self):
+        for value, problem in (
+            (True, ""),
+            (None, ""),
+            ("true", "fix.keep_rejected_content: must be true or false, or null"),
+        ):
+            with self.subTest(value=value):
+                found = config_mod.validate(
+                    {**config_mod.default_config(), "fix": {"keep_rejected_content": value}}
+                )
+                self.assertEqual(found, [problem] if problem else [])
+        self.assertEqual(
+            config_mod.validate({**config_mod.default_config(), "fix": 5}), ["fix: must be a mapping"]
+        )
+
     def problems(self) -> List[str]:
         return config_mod.validate_loaded(self.load())
 
@@ -725,7 +740,7 @@ class TestSet(ConfigCase):
         self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
         path = os.path.join(link, os.path.basename(self.project_path))
         config_mod.write_config_file(path, {"version": 2}, "project")
-        loaded = config_mod.LoadedConfig({}, None, path, False)
+        loaded = config_mod.LoadedConfig({}, None, path)
         with self.assertRaisesRegex(config_cmd._Refused, "out of the repository"):
             config_cmd._target(self.project, loaded, "project")
 

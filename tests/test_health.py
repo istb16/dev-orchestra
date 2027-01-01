@@ -24,6 +24,7 @@ from helpers import CliCase, git_shim, run_cli
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import claude_hooks, health, home_state, metrics, records, stage_context, stage_runner
+from orchestra import config as config_mod
 from orchestra import tasks as tasks_mod
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
@@ -215,12 +216,35 @@ class TestDoctor(DoctorCase):
         self.assertIn("doctor: 1 problem", out)
 
     def test_stale_hooks_are_a_problem(self):
-        for state in (claude_hooks.STATUS_STALE, claude_hooks.STATUS_UNREADABLE):
-            reported = {"status": state}
-            with self.subTest(state=state), mock.patch.object(claude_hooks, "status", return_value=reported):
-                out = self.doctor(1)
-                self.assertIn("problem hooks: the reply-language hooks are %s:" % state, out)
-                self.assertIn("run `hooks install`", out)
+        reported = {"status": claude_hooks.STATUS_STALE}
+        with mock.patch.object(claude_hooks, "status", return_value=reported):
+            out = self.doctor(1)
+        self.assertIn("problem hooks: the reply-language hooks are stale: run `hooks install`", out)
+
+    def test_unreadable_claude_settings_are_a_problem_with_the_reason(self):
+        reported = {"status": claude_hooks.STATUS_UNREADABLE, "error": "settings.json is not valid JSON"}
+        with mock.patch.object(claude_hooks, "status", return_value=reported):
+            out = self.doctor(1)
+        self.assertIn("the reply-language hooks cannot be checked: settings.json is not valid JSON", out)
+        self.assertNotIn("run `hooks install`", out)
+
+    def test_a_configuration_file_that_is_not_utf_8_or_cannot_be_opened_is_named(self):
+        path = self.write(".dev-orchestra.yaml", "")
+        for encoding in ("utf-16", "cp932"):
+            with open(path, "wb") as handle:
+                handle.write("instructions:\n  architect: \u65e5\u672c\u8a9e\n".encode(encoding))
+            with self.subTest(encoding=encoding):
+                code, out, _err = run_cli("doctor")
+                self.assertEqual(code, 1)
+                self.assertIn("problem config: %s: cannot be read: it is not UTF-8" % path, out)
+                code, _out, err = run_cli("config", "show")
+                self.assertEqual(code, 2)
+                self.assertIn(path, err)
+        with (
+            mock.patch("builtins.open", side_effect=PermissionError(13, "denied")),
+            self.assertRaisesRegex(config_mod.ConfigError, "cannot be read: denied"),
+        ):
+            config_mod.read_config_file(path)
 
     def test_a_reanchored_chain_is_a_note(self):
         every = {self.workspace().workflow: {"reanchored": True, "verified": True}}
