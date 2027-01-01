@@ -6,7 +6,7 @@ orchestrator is itself an agent in a session, a thirty-minute block is
 indistinguishable from a crash, and nothing it might do about the situation is
 reachable.
 
-Detaching removes that structurally: ``run --detach`` starts the work in its own
+Detaching removes that structurally: a stage's ``--detach`` starts the work in its own
 process and returns a job id immediately. ``jobs wait`` then polls with a
 deadline *it* controls, so the worst case is a bounded wait and a clear status
 rather than an open-ended block.
@@ -765,9 +765,9 @@ def update(
 ) -> Dict[str, Any]:
     """Apply ``change`` to the job record on disk, under the job's lock.
 
-    The parent and its worker both write the one file, and each used to read
-    it, edit its copy and write the copy back -- so whichever wrote second
-    undid the other. ``default`` stands in for a record that is not there.
+    The parent and its worker both write the one file: with no lock, whichever
+    wrote its edited copy back second would undo the other. ``default``
+    stands in for a record that is not there.
     A ``change`` that raises leaves the file as it was: the write follows it,
     and the exception reaches the caller.
     """

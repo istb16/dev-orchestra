@@ -51,7 +51,7 @@ class TestTheId(unittest.TestCase):
 
 
 class TestMayStillRun(unittest.TestCase):
-    """Whether a job blocks ``workflow remove``, with the clock given."""
+    """Whether a job may still have a process writing for it, with the clock given."""
 
     STARTED = "2026-10-01T00:00:00Z"
 

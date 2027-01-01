@@ -295,7 +295,7 @@ class TestCancel(JobCase):
         """The kill is confirmed, not assumed: every signal is sent and lands
         nowhere, and the job says the worker may still be running. Its own
         start time vouches for it, so it may still write into the workflow:
-        the job is left unfinished, for `workflow remove` to see."""
+        the job is left unfinished, for whoever reads it to see."""
         import signal
 
         from orchestra import execution_tree
@@ -492,8 +492,8 @@ class TestReusedPid(JobCase):
         self.assertEqual(job["error"], "cancelled by request")
 
     def test_an_older_record_that_was_not_stopped_stays_unfinished(self):
-        """Marking it cancelled would let `workflow remove` delete the
-        workflow under a worker that may still be writing to it."""
+        """Marked cancelled, it would read as done under a worker that may
+        still be writing."""
         job, _ = self.cancel_an_unverified_worker(stopped=False)
         self.assertEqual(job["status"], "running")
         self.assertIn("pid 4242 was not stopped", job["not_stopped"])

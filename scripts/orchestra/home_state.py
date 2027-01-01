@@ -801,8 +801,8 @@ def holding_live(
     """Hold this process's live marker for ``stage`` while the block runs.
 
     ``root`` is the worktree the run is in and ``container`` its workspace
-    container, both recorded resolved. Only a marker an older version wrote
-    lacks one of them, and nothing tells what that run watches.
+    container, both recorded resolved. A marker that lacks one of them cannot
+    be read, and nothing tells what that run watches.
 
     Written before the block and removed after it, however it ends. One
     marker per process: a nested hold keeps the outer one, so the marker is

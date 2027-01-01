@@ -268,7 +268,7 @@ def live_run(place: Place, store: home_state.Store) -> str:
 
     A guarded run watches its checkout and its workspace container
     (``stage_runner.protected_baseline``), and its live marker names both. A
-    marker that lacks either, as an older version wrote it, may be such a run.
+    marker that lacks either, as one that cannot be read does, may be such a run.
     """
     main, ours = os.path.realpath(place.root), os.path.realpath(place.container)
     for marker in home_state.live_markers(store):

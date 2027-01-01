@@ -41,7 +41,7 @@ longer names this driver stops with 13), ``status.json`` and
 row; a pick of ``test`` stops with 14 when a file changed since the last test
 is one of ``protected.is_test_infra`` -- **the listed files only**: code reached any
 other way (``tests/*.py``, ``sitecustomize.py``, helper scripts) runs with no
-human look first (decision 7); otherwise the first entry by
+human look first; otherwise the first entry by
 :data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
 A`` a cast whose required seats do not fit the ceiling stops with 15 before
 any step, until the host answers with ``cast set``; ``next.json`` still
