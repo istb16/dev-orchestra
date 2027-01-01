@@ -212,7 +212,9 @@ It needs no hand-made worktree and no `--base`, and the user's tree is never tou
 | 4 | No critical or high finding is open. An `accepted` one is fixed (fix check `fixed`, by a commit that touched the file it cites) or deferred; a `pre-existing` or `rejected` one is deferred; a `duplicate` goes by its primary, which must be a critical or high finding held to this step itself | `open-blocking` |
 | 5 | No workflow that may be in the candidate is stopped at its fix check (`fix-check` or `unreviewed-fix`, 4.4) | `open-fix-check` |
 
-A finding is named by its chunk and its id there: `c01/F3`, or `x/F1` for the cross-change pass. A deferral is a human gate (6): `release defer c01/F3 --note "<the human's words>"`.
+**Sweeping again.** A sweep never replaces an earlier one: when its name is taken it is called `after-<tag>-2`, and each keeps its own count. A critical or high finding of an earlier sweep from the same tag that is neither fixed nor deferred still fails step 4, unless the later sweep found it again and holds it itself. An earlier sweep that is not in the candidate's history, or that cannot be relied on, blocks nothing and is named in a note.
+
+A finding is named by its chunk and its id there: `c01/F3`, or `x/F1` for the cross-change pass. One of an earlier sweep has the sweep's name before it: `after-v1:c01/F3`. A deferral is a human gate (6): `release defer c01/F3 --note "<the human's words>"`.
 
 ### 4.4 Triage reaching the fixer verbatim (lessons 2 and 6)
 

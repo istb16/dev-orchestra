@@ -298,13 +298,13 @@ def build_parser() -> argparse.ArgumentParser:
     rl_check.add_argument("candidate", nargs="?", default=None, metavar="COMMIT", help="default: HEAD")
     rl_check.add_argument("--since", default=None, metavar="TAG", help="default: the last tag before it")
     rl_defer = _sub(rl_sub, "defer", "release with a finding open, on the human's say-so")
-    rl_defer.add_argument("ids", nargs="+", metavar="CHUNK/ID")
+    rl_defer.add_argument("ids", nargs="+", metavar="[SWEEP:]CHUNK/ID")
     rl_defer.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
     rl_defer.add_argument("--since", default=None, metavar="TAG", help="the sweep since TAG, not the latest")
     rl_fix = _sub(rl_sub, "fix-check", "whether a merged commit fixes what the sweep found")
     rl_fix.add_argument("commit", metavar="COMMIT")
     rl_fix.add_argument(
-        "--finding", dest="ids", nargs="+", action="extend", required=True, metavar="CHUNK/ID"
+        "--finding", dest="ids", nargs="+", action="extend", required=True, metavar="[SWEEP:]CHUNK/ID"
     )
     rl_fix.add_argument("--since", default=None, metavar="TAG", help="the sweep since TAG, not the latest")
 

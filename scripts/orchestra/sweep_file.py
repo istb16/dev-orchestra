@@ -25,7 +25,8 @@ DEFERRABLE = ("accepted", OUTSIDE_RANGE, "rejected")
 #: The cross-change round's chunk id.
 CROSS = "x"
 
-#: A finding of a sweep, as :func:`finding_key` writes it.
+#: A finding of a sweep, as :func:`finding_key` writes it. ``release defer`` and ``fix-check`` also take
+#: ``NAME:c01/F3``, of the sweep called ``NAME``.
 KEY_RE = re.compile(r"^(c\d+|x)/(F\d+)$")
 
 
@@ -61,6 +62,20 @@ def sweeps(container: str) -> List[Dict[str, Any]]:
     return sorted(found, key=lambda data: str(data.get("generated_at") or ""))
 
 
+def sweep_named(container: str, name: str) -> Optional[Dict[str, Any]]:
+    """The sweep called ``name``, or None."""
+    return next((data for data in sweeps(container) if data["release"] == name), None)
+
+
+def free_name(container: str, name: str) -> str:
+    """``name``, or it with the first ``-N`` that holds no sweep: a sweep never replaces an earlier one."""
+    found, tried = name, 1
+    while os.path.lexists(sweep_path(container, found)):
+        tried += 1
+        found = "%s-%d" % (name, tried)
+    return found
+
+
 def sweep_of(
     container: str, workflow: Optional[str] = None, base: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -85,7 +100,8 @@ def addressed(container: str, workflow: str) -> Optional[Tuple[str, str]]:
     """How ``release defer`` and ``fix-check`` reach ``workflow``: its chunk id, and their ``--since``.
 
     "" for a workflow of the latest sweep, which they take with no ``--since``.
-    None when they cannot reach it: a newer sweep starts at the same commit.
+    Of a sweep that a newer one from the same commit came after, the chunk id
+    is ``NAME:c01``: it names the sweep. None for a workflow of no sweep.
     """
     own = sweep_of(container, workflow)
     if own is None:
@@ -98,6 +114,6 @@ def addressed(container: str, workflow: str) -> Optional[Tuple[str, str]]:
     if is_own(sweep_of(container)):
         return chunk, ""
     since = own.get("since")
-    if not isinstance(since, str) or not since:
-        return None
-    return (chunk, since) if is_own(sweep_of(container, base=str(own.get("base_sha")))) else None
+    if isinstance(since, str) and since and is_own(sweep_of(container, base=str(own.get("base_sha")))):
+        return chunk, since
+    return "%s:%s" % (own["release"], chunk), ""

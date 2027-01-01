@@ -314,7 +314,7 @@ def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
         # Written when its sweep may have been the latest: a newer one changes how the workflow is reached.
         reached = sweep_file.addressed(workspace.container, workspace.workflow)
         entries = [
-            _reaching(entry, reached[1] if reached else "") if _acts_on_a_sweep(entry) else entry
+            _reaching(entry, *reached) if reached and _acts_on_a_sweep(entry) else entry
             for entry in entries
             if reached or not _acts_on_a_sweep(entry)
         ]
@@ -325,10 +325,12 @@ def _acts_on_a_sweep(entry: Any) -> bool:
     return isinstance(entry, dict) and entry.get("command") in ("release defer", "release fix-check")
 
 
-def _reaching(entry: Dict[str, Any], since: str) -> Dict[str, Any]:
-    """``entry`` with the ``--since`` it needs now, or with none."""
+def _reaching(entry: Dict[str, Any], chunk: str, since: str) -> Dict[str, Any]:
+    """``entry`` with its findings named as they are reached now, and the ``--since`` it needs, or none."""
     found = entry.get("args")
     args = {k: v for k, v in found.items() if k != next_steps.SINCE} if isinstance(found, dict) else {}
+    if isinstance(args.get("ids"), list):
+        args["ids"] = [sweep_file.finding_key(chunk, str(key).rpartition("/")[2]) for key in args["ids"]]
     return dict(entry, args=dict(args, **({next_steps.SINCE: since} if since else {})))
 
 
