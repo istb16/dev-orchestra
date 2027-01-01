@@ -21,7 +21,16 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import cast as cast_mod
-from orchestra import casting, home_state, pipeline, stage_context, stage_detach, stages_design, worker
+from orchestra import (
+    casting,
+    home_state,
+    pipeline,
+    proposal_view,
+    stage_context,
+    stage_detach,
+    stages_design,
+    worker,
+)
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 
@@ -334,6 +343,19 @@ class TestHowTheStageEnded(StageWorkerCase):
         self.assertEqual((record["status"], record["stage_exit"]), ("failed", 1))
         self.assertEqual(record["error"], "RuntimeError: boom")
         self.assertEqual(run_cli("jobs", "wait", str(record["id"]))[0], 1)
+
+    def test_a_view_that_cannot_be_built_proposes_nothing(self):
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                run_cli("design")
+                job = self.detach("design", "review")
+                failing = mock.patch.object(proposal_view, "proposal_view", side_effect=OSError("locked"))
+                with failing if broken else contextlib.nullcontext():
+                    code, said = self.run_worker(job)
+                self.assertEqual((code, "locked" in said), (0, broken))
+                allowed = ws.read_json(self.workspace().next_path, {})["allowed"]
+                self.assertEqual(bool(allowed), not broken)
+                self.reply("architect", PLAN + "More.\n")
 
     def test_a_non_zero_exit_carries_its_stderr(self):
         def spent(ctx, detach):
