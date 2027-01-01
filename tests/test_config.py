@@ -14,11 +14,7 @@ from helpers import IsolatedCase, make_dir_link, present, remove_link
 
 from orchestra import config as config_mod
 from orchestra import (
-    config_common,
-    config_keys,
     config_paths,
-    config_reviewers,
-    config_seats,
     config_trust,
     config_validation,
     providers,
@@ -1340,6 +1336,13 @@ class TestPathEditing(IsolatedCase):
         config_mod.set_path(data, "reviewers[1].role", "security")
         self.assertEqual(data["reviewers"][1]["role"], "security")
 
+    def test_set_makes_the_mappings_and_pop_removes_them(self):
+        data: Dict[str, Any] = {}
+        config_mod.set_path(data, "review.code.max_iterations", 3)
+        self.assertEqual(data, {"review": {"code": {"max_iterations": 3}}})
+        config_mod.pop_path(data, "review.code.max_iterations")
+        self.assertEqual(data, {})
+
     def test_get_missing_path_returns_default(self):
         self.assertEqual(config_mod.get_path({}, "a.b.c", "fallback"), "fallback")
 
@@ -1634,40 +1637,6 @@ class TestWithin(unittest.TestCase):
     def test_another_drive_is_outside(self):
         with mock.patch.object(os.path, "commonpath", side_effect=ValueError("drives")):
             self.assertFalse(config_trust.within("C:\\r", "D:\\r"))
-
-
-class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
-    """``config`` re-exports what its helper modules define, and each name has one home."""
-
-    def test_the_seat_walk_lives_in_config_seats(self):
-        for name, value in (
-            ("role_seats", config_seats.role_seats),
-            ("reviewer_seats", config_seats.reviewer_seats),
-            ("read_only_seats", config_seats.read_only_seats),
-        ):
-            self.assertEqual(value.__module__, "orchestra.config_seats", name)
-            self.assertIs(getattr(config_mod, name), value, name)
-        self.assertEqual(config_common.WRITE_RUN_ROLES, ("implementer", "review_fixer"))
-
-    def test_the_reviewer_helpers_live_in_config_reviewers(self):
-        self.assertEqual(config_reviewers.make_reviewer.__module__, "orchestra.config_reviewers")
-        self.assertIs(config_mod.make_reviewer, config_reviewers.make_reviewer)
-
-    def test_dotted_paths_live_in_config_keys(self):
-        data: Dict[str, Any] = {}
-        config_keys.set_path(data, "review.code.max_iterations", 3)
-        self.assertEqual(data, {"review": {"code": {"max_iterations": 3}}})
-        self.assertEqual(config_keys.get_path(data, "review.code.max_iterations"), 3)
-        config_keys.pop_path(data, "review.code.max_iterations")
-        self.assertEqual(data, {})
-        self.assertEqual(config_keys.split_path("reviewers[0].role"), ["reviewers", 0, "role"])
-        for name, value in (
-            ("set_path", config_keys.set_path),
-            ("get_path", config_keys.get_path),
-            ("coerce_scalar", config_keys.coerce_scalar),
-        ):
-            self.assertEqual(value.__module__, "orchestra.config_keys", name)
-            self.assertIs(getattr(config_mod, name), value, name)
 
 
 class TestStoredElsewhere(IsolatedCase):

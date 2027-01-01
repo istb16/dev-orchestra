@@ -160,7 +160,6 @@
   "test_config.TestRunTimeout": 0.07,
   "test_config.TestStoredElsewhere": 0.08,
   "test_config.TestStoredElsewhereOnDisk": 0.17,
-  "test_config.TestTheConfigModulesHoldTheirNames": 0.01,
   "test_config.TestTheJudge": 0.02,
   "test_config.TestTheTestsBlock": 0.6,
   "test_config.TestValidateOrder": 0.05,

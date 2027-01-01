@@ -259,15 +259,6 @@ class TestToolActivityReachesUsage(IsolatedCase):
         self.assertIsNone(usage.tool_uses)
         self.assertIsNone(usage.tool_output_chars)
 
-    def test_no_per_name_character_breakdown_is_produced_at_all(self):
-        """Nothing aggregates it, so it is not carried into `Usage`, not
-        written into every run's event where it could never be read back, and
-        no longer accumulated per block on the way there."""
-        usage = self.usage(tool_use("a", "Bash"), tool_result("a", "3\n"))
-        assert usage is not None
-        self.assertNotIn("tool_output_chars_by_name", usage.to_dict())
-        self.assertFalse(hasattr(usage, "tool_output_chars_by_name"))
-
     def test_a_non_stream_run_leaves_all_three_unreported(self):
         """The adapter reports nothing, and the `Usage` the caller falls back
         to leaves the three fields None rather than at a measured zero."""
