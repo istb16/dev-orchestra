@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
@@ -355,6 +356,17 @@ class TestFiles(IsolatedCase):
             self.assertIn("was not converted: disk full", self.show(code=2))
         self.untouched(original)
         self.assertIsNone(self.read(self.kept))
+
+    def test_a_read_only_file_is_refused_with_nothing_left_beside_it(self):
+        original = self.put(self.path, self.OLD)
+        os.chmod(self.path, stat.S_IREAD)
+        self.addCleanup(os.chmod, self.path, stat.S_IREAD | stat.S_IWRITE)
+        if os.access(self.path, os.W_OK):
+            self.skipTest("this user writes to read-only files")
+        before = sorted(os.listdir(self.project))
+        self.assertIn("was not converted: it is read-only", self.show(code=2))
+        self.untouched(original)
+        self.assertEqual(sorted(os.listdir(self.project)), before)
 
     def test_a_project_file_is_converted_over_the_global_one(self):
         """What beat a project's old key in 1.x still does; what it beat there does not."""

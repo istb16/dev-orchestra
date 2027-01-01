@@ -564,6 +564,8 @@ def _convert_project(path: str, root: str) -> None:
         raise _Refused("%s is a link: make it a file" % (path if os.path.islink(path) else kept))
     if not ws.inside_root(os.path.realpath(path), os.path.realpath(root)):
         raise _Refused("a link takes it out of the repository")
+    if not os.access(path, os.W_OK):
+        raise _Refused("it is read-only")
     made = False
     original: Optional[bytes] = None
     try:
