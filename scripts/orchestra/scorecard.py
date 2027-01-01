@@ -40,7 +40,7 @@ _EXPLICIT_TRIAGE = ("accepted", "rejected", "duplicate", "needs-investigation")
 
 _SCORE_SPEND = ("runs", "failed_runs", "measured_runs", "priced_runs", "billed_tokens", "cost_usd")
 _SCORE_FINDINGS = ("reported", "accepted", "rejected", "duplicate", "open")
-_SCORE_ROUNDS = ("rounds_recorded", "rounds_read", "rounds_unreviewed", "rerun_rounds")
+_SCORE_ROUNDS = ("rounds_recorded", "rounds_read", "rounds_unreviewed")
 #: The model slots a seat's figures are split by, in the order they print.
 _SLOTS = (USUAL_SLOT, HIGH_RISK_SLOT)
 #: The buckets a found-alone, accepted count is split by, in the order they print.
@@ -95,9 +95,6 @@ def reviewer_scorecard(inputs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         stage["rounds_recorded"] += len(groups)
         stage["rounds_read"] += len(read)
         stage["rounds_unreviewed"] += sum(1 for group in groups if group["unreviewed"])
-        # Among the rounds whose cost is in: the note that goes with it says
-        # both runs of the pair were paid for, which is not so of a hole.
-        stage["rerun_rounds"] += sum(1 for group in counted if group["rerun"])
         if read:
             stage["workflows_read"] += 1
         for group in counted:
@@ -199,10 +196,6 @@ def _match_rounds(events: Sequence[Dict[str, Any]], rounds: Sequence[Dict[str, A
                 "order": order[key],
                 "round": found,
                 "unreviewed": not reviewed,
-                "rerun": any(
-                    isinstance(event.get("measurement"), dict) and event["measurement"].get("rerun") is True
-                    for event in members
-                ),
             }
         )
     return result

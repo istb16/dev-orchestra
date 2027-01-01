@@ -28,11 +28,8 @@ def scored_run(reviewer_id, status="ok", billed=100, cost=None, snapshot=SHA[:12
     return run
 
 
-def scored_event(runs, round_id="r1", iteration=1, surrounding=None, rerun=False, stage="review"):
-    event = {"stage": stage, "status": "ok", "iteration": iteration, "round_id": round_id, "reviewers": runs}
-    if surrounding:
-        event["measurement"] = {"surrounding": surrounding, "rerun": rerun}
-    return event
+def scored_event(runs, round_id="r1", iteration=1, stage="review"):
+    return {"stage": stage, "status": "ok", "iteration": iteration, "round_id": round_id, "reviewers": runs}
 
 
 def scored_finding(fid, key, reported_by, triage="needs-triage", set_at=None, duplicates=()):
@@ -124,32 +121,13 @@ class TestMatchingEventsToRounds(unittest.TestCase):
         self.assertEqual(card["panel"]["billed_tokens"], 12)
         self.assertEqual(card["panel"]["accepted"], 2)
 
-    def test_a_measured_pair_is_one_round_paid_twice(self):
-        """The findings and triage are the second run's, the cost is both runs'."""
-        first = [scored_run("a", billed=5), scored_run("b", billed=5)]
-        second = [scored_run("a", billed=7), scored_run("b", billed=7)]
-        events = [
-            scored_event(first, surrounding="none"),
-            scored_event(second, surrounding="enclosing", rerun=True),
-        ]
-        rounds = [scored_round([scored_finding("F1", "second", ["a"], "accepted")])]
-        card = scorecard(events, rounds)["code"]
-        self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (1, 1))
-        self.assertEqual(card["rerun_rounds"], 1)
-        self.assertEqual(card["panel"]["billed_tokens"], 24)
-        self.assertEqual(card["panel"]["runs"], 4)
-        self.assertEqual(card["findings"], 1)
-
-    def test_a_measured_pair_with_no_report_is_one_hole(self):
-        events = [
-            scored_event([scored_run("a", billed=5)], surrounding="none"),
-            scored_event([scored_run("a", billed=7)], surrounding="enclosing", rerun=True),
-        ]
+    def test_two_runs_of_a_round_with_no_report_are_one_hole(self):
+        events = [scored_event([scored_run("a", billed=5)]), scored_event([scored_run("a", billed=7)])]
         card = scorecard(events, [])["code"]
         self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (1, 0))
         self.assertEqual(card["panel"]["billed_tokens"], 0)
 
-    def test_a_rerun_with_only_is_the_same_round(self):
+    def test_two_runs_of_a_round_are_one_round_paid_twice(self):
         events = [
             scored_event([scored_run("a", billed=5), scored_run("b", status="failed", billed=0)]),
             scored_event([scored_run("b", billed=7)]),

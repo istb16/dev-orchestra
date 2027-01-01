@@ -993,8 +993,7 @@ def round_key(data: Dict[str, Any]) -> Tuple[str, str]:
 
     The sha alone does not name a round. Freezing the same plan or the same
     tree again repeats it, and the round id is what tells the two rounds
-    apart. The surrounding-context side of a measured pair is deliberately
-    not part of it: the pair reads one freeze twice and is one round.
+    apart.
 
     Taken from the report's content, never its file name, so the archive and
     the live report of one round compare equal. ``("", "")`` for a report

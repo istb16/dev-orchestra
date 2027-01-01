@@ -41,11 +41,6 @@ _SCORECARD_FLOORS = (
     "  tokens but no price (Codex) adds no dollars."
 )
 
-_SCORECARD_PAIRS = (
-    "  %d round(s) %s run twice over one snapshot: both runs' cost is in, and its findings and\n"
-    "  triage are the second run's."
-)
-
 _SCORECARD_ALONE = (
     "  Found alone is an upper bound on what dropping the reviewer would lose: a duplicate no\n"
     "  candidate link joined is counted as found alone. Its accepted count is split by the last severity\n"
@@ -256,9 +251,6 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
         if recorded - read - unreviewed > 0:
             lines.extend((_SCORECARD_BIAS % subject).splitlines())
         lines.extend(_SCORECARD_FLOORS.splitlines())
-        rerun = int(block.get("rerun_rounds") or 0)
-        if rerun:
-            lines.extend((_SCORECARD_PAIRS % (rerun, "was" if rerun == 1 else "were")).splitlines())
         lines.extend((_SCORECARD_ALONE % opt_report.SCORECARD_MIN_DECIDED).splitlines())
         if slot_rows:
             lines.extend(_SCORECARD_SLOTS.splitlines())

@@ -1575,20 +1575,17 @@ class TestPlanTokens(unittest.TestCase):
         self.assertEqual(scan.tokens[0].section, "Proposed Change")
 
 
-def consolidation(sha: Optional[str] = "a" * 64, round_id="r" * 32, surrounding=None, findings=()):
+def consolidation(sha: Optional[str] = "a" * 64, round_id="r" * 32, findings=()):
     """A consolidated report with only the fields the round archive reads."""
     snapshot = {"sha256": sha}
     if round_id:
         snapshot["round_id"] = round_id
-    data = {
+    return {
         "generated_at": "2026-09-01T00:00:00Z",
         "iteration": 1,
         "snapshot": snapshot,
         "findings": [{"severity": "high", **finding} for finding in findings],
     }
-    if surrounding:
-        data["measurement"] = {"surrounding": surrounding}
-    return data
 
 
 class TestRoundArchive(IsolatedCase):
@@ -1605,13 +1602,6 @@ class TestRoundArchive(IsolatedCase):
     def test_the_key_is_the_sha_and_the_round_id(self):
         self.assertEqual(review_mod.round_key(consolidation()), ("a" * 12, "r" * 32))
         self.assertEqual(review_mod.round_key(consolidation(round_id="")), ("a" * 12, ""))
-
-    def test_the_measured_side_is_not_part_of_the_key(self):
-        """Two runs over one freeze are one round."""
-        self.assertEqual(
-            review_mod.round_key(consolidation(surrounding="none")),
-            review_mod.round_key(consolidation(surrounding="enclosing")),
-        )
 
     def test_a_report_with_no_sha_has_no_key(self):
         self.assertEqual(review_mod.round_key(consolidation(sha=None)), ("", ""))
@@ -1638,12 +1628,6 @@ class TestRoundArchive(IsolatedCase):
         review_mod.save_consolidation(self.workspace, consolidation(sha="b" * 64))
         review_mod.save_consolidation(self.workspace, consolidation(round_id="s" * 32))
         self.assertEqual(len(self.archived()), 3)
-
-    def test_the_second_run_of_a_pair_replaces_the_first(self):
-        review_mod.save_consolidation(self.workspace, consolidation(surrounding="none"))
-        review_mod.save_consolidation(self.workspace, consolidation(surrounding="enclosing"))
-        self.assertEqual(len(self.archived()), 1)
-        self.assertEqual(ws.read_json(self.archived()[0])["measurement"]["surrounding"], "enclosing")
 
     def test_a_report_with_no_sha_is_not_archived(self):
         """Nothing was frozen, so there is no round it could belong to."""
