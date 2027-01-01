@@ -84,6 +84,7 @@ class TestNoPush(unittest.TestCase):
             "stages_build",
             "stages_review",
             "status",
+            "jobs_cmd",
             "review_tests",
             "review_loop",
             "review_decisions",

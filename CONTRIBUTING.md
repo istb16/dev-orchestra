@@ -337,7 +337,7 @@ In `scripts/orchestra/` unless a path says otherwise.
 | --- | --- |
 | The entry (`--version`, the worker and the commands) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
 | The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
-| Detached jobs and what the worker runs | `jobs.py`; what `--detach` starts and its deadline, in `stage_detach.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
+| Detached jobs and what the worker runs | `jobs.py`; the `jobs` commands, in `jobs_cmd.py`; what `--detach` starts and its deadline, in `stage_detach.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
 | Console output that survives an unencodable character | `console.py` (`out`, `err`, `emit_json`) |
 | A new CLI | `providers/` + `register()` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
 | Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) |

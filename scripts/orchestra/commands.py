@@ -983,18 +983,21 @@ def _workflow_given(args: argparse.Namespace) -> Optional[str]:
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:
     """``status`` and ``jobs *``: read-only, so no stage module is loaded for them."""
-    # lazy: only these two commands read it
-    from . import status as status_mod
-
     if args.command == "status":
+        # lazy: no other command shows it
+        from . import status as status_mod
+
         return status_mod.status(ctx)
+    # lazy: only ``jobs`` runs them
+    from . import jobs_cmd
+
     action = args.jobs_command
     if action == "list":
-        return status_mod.jobs_list(ctx)
+        return jobs_cmd.jobs_list(ctx)
     if action == "show":
-        return status_mod.jobs_show(ctx, args.job_id, args.since, args.activity, args.output)
+        return jobs_cmd.jobs_show(ctx, args.job_id, args.since, args.activity, args.output)
     if action == "wait":
-        return status_mod.jobs_wait(
+        return jobs_cmd.jobs_wait(
             ctx, args.job_ids, args.any, args.timeout, args.poll, args.since, args.activity
         )
-    return status_mod.jobs_cancel(ctx, args.job_id)
+    return jobs_cmd.jobs_cancel(ctx, args.job_id)
