@@ -247,13 +247,8 @@ class CodexProvider(Provider):
         return problems
 
     def auth_status(self) -> "tuple[str, str]":
-        for variable in _AUTH_ENV:
-            if os.environ.get(variable):
-                return "present", "%s is set in the environment" % variable
-        auth_file = os.path.join(codex_home(), "auth.json")
-        if os.path.isfile(auth_file):
-            return "present", "CLI credential store found"
-        return "unknown", "no credential file found; run `codex login` if runs fail"
+        store = os.path.join(codex_home(), "auth.json")
+        return self._credential_in(store, "no credential file found; run `codex login` if runs fail")
 
     def failure_lines(self, result: RunResult) -> List[str]:
         """The CLI's own error lines. Without ``--json`` the CLI writes its transcript to stderr after
@@ -269,14 +264,7 @@ class CodexProvider(Provider):
 
     def configured_model(self) -> Optional[str]:
         """The model the installed CLI is configured to use, read from its config."""
-        config_path = os.path.join(codex_home(), "config.toml")
-        if not os.path.isfile(config_path):
-            return None
-        try:
-            with open(config_path, "r", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            return None
+        text = _read_text(os.path.join(codex_home(), "config.toml"))
         # The top level only: a profile's table has a ``model`` of its own.
         match = _TOML_MODEL_RE.search(_TOML_TABLE_RE.split(text, maxsplit=1)[0])
         return match.group(1) if match else None
@@ -610,7 +598,7 @@ class CodexProvider(Provider):
             stream = result.stdout if result.invoked else ""
             final = _read_text(last_message_path)
             if final.strip():
-                result.stdout = _redacted(final)
+                result.stdout = redact(final)
             elif launch.mode == MODE_PLAN and result.invoked:
                 # Under --json stdout is the event stream, never the answer.
                 result.stdout = ""
@@ -737,10 +725,6 @@ def _read_text(path: str) -> str:
         return ""
 
 
-def _redacted(text: str) -> str:
-    return redact(text)
-
-
 def stream_errors(stdout: str) -> List[str]:
     """The message of every ``error`` and ``turn.failed`` event on a ``--json`` stream, redacted."""
     found: List[str] = []
@@ -754,7 +738,7 @@ def stream_errors(stdout: str) -> List[str]:
         else:
             continue
         if isinstance(message, str) and message.strip():
-            found.append("codex: %s" % _redacted(message.strip().splitlines()[0][:300]))
+            found.append("codex: %s" % redact(message.strip().splitlines()[0][:300]))
     return found
 
 

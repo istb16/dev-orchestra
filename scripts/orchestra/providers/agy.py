@@ -81,6 +81,7 @@ import time
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from .. import activity, execution_tree
+from ..workspace import is_int
 from .base import (
     MODE_IMPLEMENT,
     TOOL_ACTIVITY_CALLS,
@@ -592,11 +593,6 @@ def _torn(stdout: Optional[str], events: Sequence[Dict[str, Any]]) -> int:
     return braced - len(events)
 
 
-def _index(value: Any) -> bool:
-    """Whether ``value`` is a step index: an int, not a bool."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _reconstructed(events: Sequence[Dict[str, Any]]) -> str:
     """The text of the last ``agent_response`` step that streamed any: its
     non-empty ``text_delta`` values, joined in order."""
@@ -606,7 +602,7 @@ def _reconstructed(events: Sequence[Dict[str, Any]]) -> str:
         index = step.get("step_index")
         if step.get("step_type") != "agent_response" or not isinstance(delta, str) or not delta:
             continue
-        if isinstance(index, int) and _index(index):
+        if is_int(index):
             texts.setdefault(index, []).append(delta)
     return "".join(texts[max(texts)]) if texts else ""
 
@@ -694,7 +690,7 @@ def _tool_counts(events: Sequence[Dict[str, Any]]) -> Tuple[int, Dict[str, int]]
         if step.get("step_type") != "tool":
             continue
         index = step.get("step_index")
-        if _index(index):
+        if is_int(index):
             if index in seen:
                 continue
             seen.add(index)

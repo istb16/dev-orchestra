@@ -1099,7 +1099,6 @@ class TestReadOnlyEnforcementReports(IsolatedCase):
     def test_agy_is_unenforced_warned_and_static(self):
         report = AgyProvider().read_only_enforcement()
         self.assertEqual(report["status"], "unenforced")
-        self.assertIn("unenforced", base.ENFORCEMENT_STATUSES)
         self.assertIn("unenforced", base.WARNED_ENFORCEMENT)
         self.assertNotIn("unenforced", base.REFUSED_ENFORCEMENT)
         self.assertIn(".git/", report["detail"])

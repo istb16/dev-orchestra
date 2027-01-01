@@ -30,15 +30,6 @@ MODES = (MODE_PLAN, MODE_IMPLEMENT, MODE_REVIEW)
 #: The effort levels every model of both Codex and Claude takes (``Provider.efforts``).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
-#: What ``Provider.read_only_enforcement`` may report. ``verified``: the CLI
-#: itself stops writes and external side effects. ``partial``: it stops
-#: filesystem writes, and external side effects were not examined.
-#: ``unenforced``: the CLI was measured to have no read-only mode, and a run
-#: goes ahead with a warning. ``unsupported``: the CLI does not advertise what
-#: enforcement needs. ``unverified``: that could not be checked.
-#: ``unspecified``: the adapter says nothing.
-ENFORCEMENT_STATUSES = ("verified", "partial", "unenforced", "unsupported", "unverified", "unspecified")
-
 #: The statuses under which a provider is held to reading: what a worker
 #: requires before it runs a reading mode, and what a user adapter's static
 #: report must give for presets to seat it on a read-only role or a reviewer.
@@ -771,6 +762,15 @@ class Provider:
         """
         return "unknown", ""
 
+    def _credential_in(self, store: str, otherwise: str) -> "tuple[str, str]":
+        """:meth:`auth_status` of a CLI that reads :attr:`auth_env` or its credential file ``store``."""
+        for variable in self.auth_env:
+            if os.environ.get(variable):
+                return "present", "%s is set in the environment" % variable
+        if os.path.isfile(store):
+            return "present", "CLI credential store found"
+        return "unknown", otherwise
+
     def list_models(self) -> List[ModelCandidate]:
         """Model candidates discovered from the installed CLI, best effort."""
         return list(self._cached("models", self._discover_models))
@@ -964,8 +964,18 @@ class Provider:
     def read_only_enforcement(self) -> Dict[str, Any]:
         """How this CLI holds a plan or review run to reading, as far as known.
 
-        ``status`` is one of :data:`ENFORCEMENT_STATUSES`; ``mechanism`` names
-        the flags or sandbox that do it and ``detail`` says what that covers.
+        ``mechanism`` names the flags or sandbox that do it and ``detail``
+        says what that covers. ``status`` is one of:
+
+        - ``verified``: the CLI itself stops writes and external side effects;
+        - ``partial``: it stops filesystem writes, and external side effects
+          were not examined;
+        - ``unenforced``: the CLI was measured to have no read-only mode, and
+          a run goes ahead with a warning;
+        - ``unsupported``: the CLI does not advertise what enforcement needs;
+        - ``unverified``: that could not be checked;
+        - ``unspecified``: the adapter says nothing.
+
         Only what the CLI itself stops counts: an instruction in the prompt is
         not enforcement.
         """

@@ -69,6 +69,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, cast
 
 from .. import activity
 from ..execution import ExecOutcome
+from ..workspace import is_number
 from .base import (
     EFFORTS,
     MODE_IMPLEMENT,
@@ -233,13 +234,8 @@ class ClaudeProvider(Provider):
         return ["--add-dir", directory]
 
     def auth_status(self) -> "tuple[str, str]":
-        for variable in _AUTH_ENV:
-            if os.environ.get(variable):
-                return "present", "%s is set in the environment" % variable
         store = os.path.join(os.path.expanduser("~"), ".claude", ".credentials.json")
-        if os.path.isfile(store):
-            return "present", "CLI credential store found"
-        return "unknown", "no credential file found; the CLI may use an OS keychain"
+        return self._credential_in(store, "no credential file found; the CLI may use an OS keychain")
 
     def permission_modes(self) -> List[str]:
         """The modes the installed CLI advertises for ``--permission-mode``."""
@@ -776,13 +772,12 @@ def _usage_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Usage]:
         if not isinstance(usage, dict):
             usage = {}
         cost = event.get("total_cost_usd")
-        measured_cost = isinstance(cost, (int, float)) and not isinstance(cost, bool)
         parsed = Usage(
             input_tokens=token_count(usage.get("input_tokens")),
             output_tokens=token_count(usage.get("output_tokens")),
             cache_read_tokens=token_count(usage.get("cache_read_input_tokens")),
             cache_write_tokens=token_count(usage.get("cache_creation_input_tokens")),
-            cost_usd=float(cast(float, cost)) if measured_cost else None,
+            cost_usd=float(cost) if is_number(cost, finite=False) else None,
             source="claude result event",
         )
         return parsed if parsed.measured or parsed.cost_usd is not None else None
