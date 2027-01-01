@@ -320,19 +320,18 @@ def finish(
     :func:`begin` the in-flight entry is closed and the run's measured time,
     less its sleep, charged to the runtime budget. ``earlier`` are the runs a
     retry or a fallback made before this one (``SeatRun.earlier``): each is
-    charged under its own provider, and its time with this one's. ``role`` is
+    charged under its own provider, and its time with this one's. A run whose
+    CLI never started is not charged. ``role`` is
     the stage's in ``cast``, whose sha the event keeps: the cast the stage
     loaded, whatever replaced it since. Returns the event.
     """
     row = _reading_role(stage, cast)
     event_stage = EVENT_STAGES[stage]
-    for before_seat, before in earlier:
-        if not before.invoked:  # a run whose CLI never started cost nothing, and is no run
-            continue
-        spent = before.usage.to_dict() if before.usage is not None else {}
-        _charge(workspace, loaded, event_stage, spent, str(before_seat.get("provider") or ""))
+    for ran_seat, run in [*earlier, (seat, result)]:
+        if run.invoked:  # a run whose CLI never started cost nothing, and is no run
+            spent = run.usage.to_dict() if run.usage is not None else {}
+            _charge(workspace, loaded, event_stage, spent, str(ran_seat.get("provider") or ""))
     usage = result.usage.to_dict() if result.usage is not None else {}
-    _charge(workspace, loaded, event_stage, usage, str(seat.get("provider") or ""))
     fields: Dict[str, Any] = {
         "provider": seat.get("provider"),
         "model": result.resolved.display if result.resolved else "",

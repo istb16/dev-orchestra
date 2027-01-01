@@ -28,6 +28,7 @@ from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.providers import RunResult
+from orchestra.providers.base import MISSING_EXIT
 from orchestra.providers.mock import MockProvider
 
 DIFF = (
@@ -393,6 +394,15 @@ class TestFinish(RunnerCase):
             (event["stage"], event["status"], event["error"]),
             ("architect_questions", "failed", "mock failure"),
         )
+
+    def test_a_run_whose_cli_never_started_is_recorded_and_not_charged(self):
+        result = RunResult(False, MISSING_EXIT, "", "no such CLI", [], 0.0, invoked=False)
+        seat = self.seat("design")
+        event = stage_runner.finish(self.workspace, self.loaded, "design", seat, result, cast=self.cast)
+        self.assertEqual((event["status"], event["invoked"]), ("failed", False))
+        self.assertEqual(event["error"], "no such CLI")
+        ledger = self.workspace.read_state().get("ledger") or {}
+        self.assertEqual((ledger.get("tokens") or {}).get("by_stage") or {}, {})
 
     def test_a_review_round_is_one_event_with_every_entry(self):
         design = self.workspace.design_review()
