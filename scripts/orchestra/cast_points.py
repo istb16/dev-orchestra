@@ -12,9 +12,9 @@ it with ``cast set`` (``cast_cmd``, through :func:`host_change`).
 Each takes the cast its stage loaded and returns the one to run from: a new
 dict, re-pinned through ``cast.replace``, or the same one when nothing
 changed. A cast that moved in between is loaded and changed once more. A
-cast with no ``bench`` -- a range's, a sweep's, or one an earlier version started --
-comes back as it is from every one of them. ``cast.CastError`` when the
-cast cannot be replaced; the stage then exits 2. ``accept`` alone goes on
+cast with no ``bench`` -- a range's or a sweep's -- comes back as it is from
+every one of them. ``cast.CastError`` when the cast cannot be replaced; the
+stage then exits 2. ``accept`` alone goes on
 (:func:`review_gaps`): all it would write is gaps.
 
 What a rule asked for and no review gave is a gap (``gaps[]``): shown at the

@@ -374,7 +374,7 @@ class TestFinish(RunnerCase):
         cast_mod.write(self.workspace, self.cast, [["x"]], self.store)
         loaded = cast_mod.load(self.workspace, self.store)
         old = cast_mod.sha_of(loaded)
-        new = cast_mod.replace(self.workspace, self.store, dict(loaded, tier="another"), old)
+        new = cast_mod.replace(self.workspace, self.store, dict(loaded, written_by="another"), old)
         self.assertEqual(home_state.file_sha256(cast_mod.cast_path(self.workspace)), new)
         self.assertNotEqual(new, old)
         seat = cast_mod.seats(loaded, "design")[0]

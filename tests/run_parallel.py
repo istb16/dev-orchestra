@@ -97,7 +97,6 @@ SPLIT_CLASSES: Tuple[str, ...] = ()
 #: quick class gains nothing by being here.
 PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_cast_points.TestALockedCast",
-    "test_cast_points.TestAnOldCast",
     "test_cast_points.TestDesignPoints",
     "test_cast_points.TestOverTheCeiling",
     "test_cast_points.TestTheRealDiff",

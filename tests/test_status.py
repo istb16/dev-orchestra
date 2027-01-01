@@ -67,7 +67,7 @@ class TestStatus(CliCase):
     def test_a_cast_that_does_not_load_is_said(self):
         self.start()
         path = cast_mod.cast_path(self.workspace())
-        ws.write_json(path, dict(ws.read_json(path, {}), tier="edited"))
+        ws.write_json(path, dict(ws.read_json(path, {}), written_by="edited"))
         out = self.status()
         self.assertIn("cast: does not load", out)
 

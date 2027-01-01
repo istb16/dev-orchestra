@@ -270,7 +270,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     if judged is None:
         rows.append(delegation.Condition("inputs", False, "cannot be read: %s" % unread))
     elif not seat.get("provider"):
-        why = "no approver: %s" % (seat.get("refused") or "the cast was written before there was one")
+        why = "no approver: %s" % seat.get("refused")
         rows.append(delegation.Condition(delegation.APPROVER, False, why))
     if judged is None or not all(row.ok for row in rows):
         return to_human(rows)

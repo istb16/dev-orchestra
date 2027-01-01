@@ -11,9 +11,8 @@ A task's cast changes after ``start`` only through :func:`replace`, which
 re-pins it: the casting points (``cast_points``) add seats from its
 ``bench`` -- a seat for every perspective not seated, resolved at ``start``
 too (:func:`_bench`) -- and cut what the ceiling does not allow. A cast with
-no ``bench`` (a range's, a sweep's, or one an earlier version started) is never
-changed. :func:`load` refuses a seat whose source is not one the kind may
-hold (:func:`accepted_sources`).
+no ``bench`` (a range's or a sweep's) is never changed. :func:`load` refuses
+a seat whose source is not one the kind may hold (:func:`accepted_sources`).
 
 Resolution:
 
@@ -30,8 +29,7 @@ Resolution:
   untaken ``general`` one, else the correctness seat's (so one named-role entry fills every perspective, each
   as its own run), ``tests`` run only when the change is not docs-only;
 - fix check: the first available ``fix_checker`` seat, else the review
-  correctness seat. A cast written before the stage existed has none and
-  still loads (``pipeline.OPTIONAL_STAGES``, ``fix_check.seat_of``).
+  correctness seat (``pipeline.UNREFUSED_STAGES``).
 
 A seat is available when its CLI is installed with no detection error, and a
 reviewer only when its read-only enforcement is held. ``authenticated ==
@@ -43,7 +41,7 @@ another vendor is available the correctness seat records ``diversity:
 lost`` with ``only <vendor> is available``, and ``start`` warns. Panel
 trimming (``optimization``) and seats chosen by rule or judge are left out on
 purpose; ``bench.judge`` holds the seat the casting judge itself runs on
-(:func:`_judge_seat`). A cast's ``kind`` (absent: ``task``) says which stages and review
+(:func:`_judge_seat`). A cast's ``kind`` says which stages and review
 perspectives it has (``pipeline.KIND_STAGES``).
 
 Each seat's ``fallback[]`` lists where a failed run of it may be handed
@@ -529,7 +527,7 @@ class _Seating:
         self.kind = kind
         self.probe = probe
         self.table = pipeline.KIND_STAGES[kind]
-        used = {role for stage, role in self.table.stages.items() if stage not in pipeline.OPTIONAL_STAGES}
+        used = {role for stage, role in self.table.stages.items() if stage not in pipeline.UNREFUSED_STAGES}
         self.problems = view.problems(used)
         self.warnings: List[str] = []
         self.skipped: List[str] = []
@@ -549,7 +547,7 @@ class _Seating:
     def seat_single(self) -> None:
         """The stages of one seat."""
         for stage, role in self.table.stages.items():
-            if stage in self.table.perspectives or stage in pipeline.OPTIONAL_STAGES:
+            if stage in self.table.perspectives or stage in pipeline.UNREFUSED_STAGES:
                 continue
             configured = self.view.of(role)
             picker = self._picker(role)
@@ -711,7 +709,6 @@ def resolve(
         "workflow": workflow,
         "written_at": None,
         "written_by": "start",
-        "tier": "standard",
         "status": "ok",
         "judge_points": {"pre": None, "post": None},
         "ceiling": None,
@@ -833,7 +830,7 @@ def _judge_seat(
 
 
 def judge_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
-    """The bench's judge: a seat, ``{"refused": why}``, or ``{}`` for a cast written before there was one."""
+    """The bench's judge: a seat, ``{"refused": why}``, or ``{}`` for a cast with no bench."""
     bench = cast.get("bench")
     found = bench.get("judge") if isinstance(bench, dict) else None
     return found if isinstance(found, dict) else {}
@@ -930,7 +927,7 @@ def lost_design_reviewers(own: LoadedConfig, loaded: LoadedConfig) -> List[str]:
 
 
 def approver_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
-    """The bench's approver: a seat, ``{"refused": why}``, or ``{}`` for a cast older than it."""
+    """The bench's approver: a seat, ``{"refused": why}``, or ``{}`` for a cast with no bench."""
     bench = cast.get("bench")
     found = bench.get(APPROVER_ROLE) if isinstance(bench, dict) else None
     return found if isinstance(found, dict) else {}
@@ -1257,7 +1254,8 @@ def _perspectives(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
 
 
 def kind_of(cast: Mapping[str, Any]) -> str:
-    """The cast's kind; ``task`` for one that names none (written before kinds existed)."""
+    """The cast's kind; ``task`` for the ``{}`` a workflow without one reads as:
+    :func:`load` refuses a cast that names none."""
     kind = cast.get("kind")
     return pipeline.TASK if kind is None else str(kind)
 
@@ -1290,7 +1288,7 @@ def role_of(cast: Mapping[str, Any], stage: str) -> str:
 def shape_problems(cast: Any) -> List[str]:
     """What is wrong with a cast read from disk, before anything runs from it.
 
-    Every stage of its kind must be there but ``pipeline.OPTIONAL_STAGES``. A
+    Every stage of its kind must be there. A
     cast of any kind but ``task`` only reviews: a stage of it whose role runs
     in another mode refuses it, whatever the stage is called.
     """
@@ -1301,8 +1299,8 @@ def shape_problems(cast: Any) -> List[str]:
     stages = cast.get("stages")
     if not isinstance(stages, dict):
         return ["cast.json has no stages"]
-    kind = kind_of(cast)
-    if kind not in pipeline.KIND_STAGES:
+    kind = cast.get("kind")
+    if not isinstance(kind, str) or kind not in pipeline.KIND_STAGES:
         return ["cast.json has the unknown kind %r" % kind]
     problems: List[str] = []
     if kind != pipeline.TASK:
@@ -1315,8 +1313,6 @@ def shape_problems(cast: Any) -> List[str]:
                     % (kind, stage, named)
                 )
     for stage, role in pipeline.KIND_STAGES[kind].stages.items():
-        if stage in pipeline.OPTIONAL_STAGES and stage not in stages:
-            continue
         entry = stages.get(stage)
         if not isinstance(entry, dict):
             problems.append("cast.json: stage %s is missing" % stage)

@@ -406,18 +406,13 @@ class Status(Statuses):
                 [(a["provider"], a["class"]) for a in found["attempts"]], [(OTHER, "auth"), (THIRD, "quota")]
             )
         runs = len(self.checks())
-        with self.subTest(status="failed", reason="no seat"):
-            self.another_round(3)
-            with mock.patch.object(fix_check, "seat_of", return_value=(None, "")):
-                found = self.assert_unreviewed(3, "failed", fix_check.NO_SEAT)
-            self.assertEqual((found["seat"], found["attempts"]), (None, []))
         with self.subTest(status="budget-spent"):
             self.another_round(4)
             book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
             while book.remaining("fix_check"):
                 book.consume("fix_check")
             self.assert_unreviewed(4, "budget-spent", "fix_check")
-        self.assertEqual(len(self.checks()), runs, "a check with no seat or no budget ran")
+        self.assertEqual(len(self.checks()), runs, "a check with no budget ran")
 
     def test_apply_failed_no_stop(self):
         """Nothing was applied, so there is nothing to check; the fix can run again."""

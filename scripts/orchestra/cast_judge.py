@@ -263,15 +263,13 @@ def _ask(
 
 def judge(
     ctx: Context, cast: Dict[str, Any], point: str, texts: Tuple[str, str, str], history: Sequence[Member]
-) -> Optional[Verdict]:
-    """What the judge says at ``point``; None for a cast started before there was one.
+) -> Verdict:
+    """What the judge says at ``point``.
 
     ``texts`` are the request, the decisions and the plan ("" at ``pre``);
     ``history`` the workflows the counts are read from. :class:`Interrupted`
     when the run was ended from outside, which is no failure to go on from.
     """
-    if not cast_mod.judge_seat(cast):
-        return None
     found = _ask(ctx, cast, point, texts, history)
     if execution_tree.interrupted():
         raise Interrupted("the casting judge was interrupted; nothing else was run")

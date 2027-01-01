@@ -280,8 +280,7 @@ def untold(cast: Mapping[str, Any]) -> Optional[str]:
 
 
 def recorded_skip(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """What ``start`` recorded of ``review.design.enabled: false``; None when the setting was on, or the
-    cast is older than the record."""
+    """What ``start`` recorded of ``review.design.enabled: false``; None when the setting was on."""
     found = cast.get(DESIGN_SKIP)
     return found if isinstance(found, dict) else None
 
