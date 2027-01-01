@@ -176,9 +176,7 @@ def execute(
         # the readers are done is a process the CLI started, whatever it does
         # with the pipes. Asked only now, so a member that was merely on its
         # way out when the CLI exited does not cost the CLI's own last output.
-        left_behind = (
-            not killed and not lingering and not IS_WINDOWS and execution_tree.group_running(proc.pid)
-        )
+        left_behind = not killed and not lingering and not IS_WINDOWS and _stays(proc.pid)
         discarded = 0
         if lingering or left_behind:
             # Whatever came after the marks was written after the CLI exited,
@@ -333,6 +331,20 @@ def _settle(
         if now >= deadline or quiet >= _SETTLE_QUIET_SECONDS:
             return
         time.sleep(_SETTLE_QUIET_SECONDS / 4)
+
+
+def _stays(pgid: int) -> bool:
+    """Whether a member of process group ``pgid`` is still running after a moment.
+
+    A process closes its pipes a little before it is gone: asked only once, as
+    the readers end, one that is exiting would count as left behind.
+    """
+    deadline = time.monotonic() + _SETTLE_QUIET_SECONDS
+    while execution_tree.group_running(pgid):
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(_SETTLE_QUIET_SECONDS / 10)
+    return False
 
 
 def _join(threads: Sequence[threading.Thread], budget: float) -> None:

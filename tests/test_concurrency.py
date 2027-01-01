@@ -700,12 +700,10 @@ class TestFileLock(IsolatedCase):
             with ws.file_lock(path, timeout=0.2) as lock:
                 self.assertFalse(lock.acquired)
 
+    @unittest.skipIf(os.name == "nt", "an exclusive open there creates the file the link names")
     def test_a_link_that_leads_nowhere_is_waited_for_until_it_is_stale(self):
         path = os.path.join(self.project, "state.json")
-        try:
-            os.symlink(os.path.join(self.project, "absent"), path + ".lock")
-        except (OSError, NotImplementedError):
-            self.skipTest("no symbolic links here")
+        os.symlink(os.path.join(self.project, "absent"), path + ".lock")
         with ws.file_lock(path, timeout=0.2) as lock:
             self.assertFalse(lock.acquired)
 
