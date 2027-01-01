@@ -187,15 +187,14 @@ class TestAtomicWrites(ReaderCase):
         self.assertEqual(self.temp_files(), [])
 
     def test_a_rename_refused_every_time_writes_in_place(self):
-        """The last resort reads the temporary file back in text mode, so a
-        CRLF in the text comes out as LF there and only there."""
+        """The last resort writes what the rename would have: a CRLF in the text stays one."""
         path = os.path.join(self.project, "out.txt")
         ws.write_text(path, "old")
         calls = self.patch_replace(None)
         ws.write_text(path, "a\r\nb")
         self.assertEqual(len(calls), 25)
         with open(path, "rb") as handle:
-            self.assertEqual(handle.read(), b"a\nb")
+            self.assertEqual(handle.read(), b"a\r\nb")
         self.assertEqual(self.temp_files(), [])
 
     def test_a_failed_write_in_place_raises_the_rename_error(self):
