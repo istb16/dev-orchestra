@@ -49,18 +49,15 @@ from .review_consolidation import (
     duplicate_candidates,
     finding_key,
     findings_signature,
-    listed,
     next_iteration,
     read_reports,
     recorded_rounds,
-    render_consolidation,
     report_snapshot,
     review_lineage,
     round_key,
     save_consolidation,
     set_triage,
     summarise_runs,
-    surrounding_records,
     unresolved_blocking,
     update_consolidation,
 )
@@ -97,6 +94,11 @@ from .review_plan import (
     PlanToken,
     added_in_revision,
     plan_tokens,
+)
+from .review_render import (
+    listed,
+    render_consolidation,
+    surrounding_records,
 )
 from .review_round_context import (
     carried_findings,

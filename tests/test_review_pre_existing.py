@@ -19,7 +19,7 @@ from typing import Any, Dict, List
 
 from helpers import IsolatedCase
 
-from orchestra import review_consolidation
+from orchestra import review_consolidation, review_render
 from orchestra.review_common import (
     DESIGN_REVIEW_PROMPT_TEMPLATE,
     PRE_EXISTING_CATEGORIES,
@@ -159,7 +159,7 @@ class TestSevereStaysInTriage(unittest.TestCase):
         self.assertEqual([f["file"] for f in blocking], ["db.py"])
 
     def test_markdown_shows_the_category(self):
-        text = review_consolidation.render_consolidation(build([by_file("db.py")]))
+        text = review_render.render_consolidation(build([by_file("db.py")]))
         self.assertIn("### F1 [CRITICAL] pre-existing", text)
         self.assertNotIn("## Pre-existing, not triaged", text)
 
@@ -621,7 +621,7 @@ class TestOpenMatchInteractions(unittest.TestCase):
         self.assertEqual(data["counts"]["reviewers_ok"], 2)
         self.assertEqual(data["counts"]["reviewers_total"], 2)
         self.assertEqual(len(data["pre_existing"]), 2)
-        text = review_consolidation.render_consolidation(data)
+        text = review_render.render_consolidation(data)
         self.assertIn("ok [None] r1 / None / unknown model -- 2 finding(s)", text)
 
 
@@ -670,7 +670,7 @@ class TestOnlyPreExistingRoundIsClean(unittest.TestCase):
 
 class TestMarkdownSection(unittest.TestCase):
     def test_markdown_section(self):
-        text = review_consolidation.render_consolidation(build(parsed()))
+        text = review_render.render_consolidation(build(parsed()))
         self.assertIn("## Pre-existing, not triaged", text)
         self.assertIn("- Pre-existing (not triaged): 2", text)
         self.assertIn("### P1 [MEDIUM]", text)
@@ -682,7 +682,7 @@ class TestMarkdownSection(unittest.TestCase):
         self.assertNotIn("Triage:", section)
 
     def test_absent_when_empty(self):
-        text = review_consolidation.render_consolidation(build([parsed()[0]]))
+        text = review_render.render_consolidation(build([parsed()[0]]))
         self.assertNotIn("Pre-existing", text)
 
     def test_report_without_the_key_renders_unchanged(self):
@@ -690,8 +690,8 @@ class TestMarkdownSection(unittest.TestCase):
         old = dict(data)
         del old["pre_existing"]
         self.assertEqual(
-            review_consolidation.render_consolidation(old),
-            review_consolidation.render_consolidation(data),
+            review_render.render_consolidation(old),
+            review_render.render_consolidation(data),
         )
 
 
