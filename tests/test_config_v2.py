@@ -248,7 +248,7 @@ class TestTheSeats(V2Case):
     def test_codex_danger_full_access_is_refused_for_the_writing_roles(self):
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
         self.write_global({"version": 2, "roles": {"implementer": loose, "fixer": loose}})
-        problems = config_v2.seats(self.load()).problems
+        problems = config_v2.seats(self.load()).problems()
         for role in ("implementer", "fixer"):
             expected = (
                 "%s (roles.%s): options.sandbox 'danger-full-access' is refused for a writing role "
@@ -258,7 +258,7 @@ class TestTheSeats(V2Case):
 
     def test_a_writing_seat_on_an_adapter_without_a_sandbox_is_refused(self):
         self.write_global({"version": 2, "roles": {"implementer": {"provider": "agy"}}})
-        problems = config_v2.seats(self.load()).problems
+        problems = config_v2.seats(self.load()).problems()
         self.assertIn(
             "implementer (roles.implementer): the agy adapter declares no push_guard_sandbox, so it is "
             "refused for the writing role implementer",
@@ -269,7 +269,7 @@ class TestTheSeats(V2Case):
         """``write_refused``: a local-only option of a writing seat set in the project file."""
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
         self.write_project({"version": 2, "roles": {"implementer": loose}})
-        problems = config_v2.seats(self.load(validate=False)).problems
+        problems = config_v2.seats(self.load(validate=False)).problems()
         self.assertIn(
             "implementer (roles.implementer): options.sandbox 'danger-full-access' is refused for a "
             "writing role (only workspace-write)",
@@ -295,7 +295,7 @@ class TestTheSeats(V2Case):
                 self.assertIsNotNone(refusal, config_policy.project_write_refusals(loaded))
                 self.assertIn("options.args is set in the project config", str(refusal))
                 expected = "%s (%s): %s" % (role, block, refusal)
-                self.assertIn(expected, config_v2.seats(loaded).problems)
+                self.assertIn(expected, config_v2.seats(loaded).problems())
 
     def test_a_project_raw_argument_of_any_reading_role_is_refused(self):
         args = {"provider": "claude", "options": {"args": ["--add-dir", "../x"]}}
@@ -317,15 +317,15 @@ class TestTheSeats(V2Case):
         self.write_project({"version": 2, "review": {"design": {"reviewers": reviewers}}})
         loaded = self.load(validate=False)
         refusal = config_policy.reviewer_raw_arg_refusals(loaded, "design")["gem"]
-        problems = [p for p in config_v2.seats(loaded).problems if p.startswith("design_reviewer (")]
+        problems = [p for p in config_v2.seats(loaded).problems() if p.startswith("design_reviewer (")]
         self.assertEqual(len(problems), 1, problems)
         self.assertTrue(problems[0].endswith("): " + refusal), problems)
         self.assertIn("reviewers on agy are taken only from the global config", refusal)
-        self.assertFalse([p for p in config_v2.seats(loaded).problems if p.startswith("code_reviewer (")])
+        self.assertFalse([p for p in config_v2.seats(loaded).problems() if p.startswith("code_reviewer (")])
 
     def test_the_allowlist_reads_no_help(self):
         self.write_global({"version": 2, "roles": {"implementer": {"provider": "claude"}}})
-        self.assertEqual(config_v2.seats(self.load()).problems, ())
+        self.assertEqual(config_v2.seats(self.load()).problems(), [])
 
 
 class TestTheReadOnlyPolicy(V2Case):
@@ -337,13 +337,13 @@ class TestTheReadOnlyPolicy(V2Case):
         refusal = config_policy.project_raw_arg_refusals(loaded)["roles.code_reviewer"]
         self.assertIn("provider agy is set in the project config (%s)" % os.path.basename(project), refusal)
         self.assertIn("--scope global roles.code_reviewer.provider agy", refusal)
-        self.assertIn("code_reviewer (roles.code_reviewer): " + refusal, config_v2.seats(loaded).problems)
+        self.assertIn("code_reviewer (roles.code_reviewer): " + refusal, config_v2.seats(loaded).problems())
 
     def test_the_same_seat_in_the_global_file_is_not_refused(self):
         self.write_global({"version": 2, "roles": {"code_reviewer": {"provider": "agy"}}})
         loaded = self.load()
         self.assertNotIn("roles.code_reviewer", config_policy.project_raw_arg_refusals(loaded))
-        self.assertEqual(config_v2.seats(loaded).problems, ())
+        self.assertEqual(config_v2.seats(loaded).problems(), [])
 
     def test_writing_roles_are_no_read_only_seats(self):
         self.write_global(
