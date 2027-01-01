@@ -84,42 +84,23 @@ def workspace_of(job_file: str, job: Dict[str, Any], root: str) -> Optional[ws.W
     ``root`` itself has, its default ``.ai`` or the ``workspace.dir`` its
     configuration resolves to (:func:`_containers_of`). A record that names
     another container, as a job of another repository does, is refused, and
-    so is one without a container (written before it was kept) when its file
-    is not in such a container. A record without a container is tried in
-    each of them. The workflow is the recorded one, or for an old record the
-    one its directory names. Only ``<id>.json`` directly in that workspace's
-    :func:`jobs_dir`, with the id the record holds, is a job of it.
+    so is one without a container or a workflow: :func:`start` records both.
+    Only ``<id>.json`` directly in that workspace's :func:`jobs_dir`, with
+    the id the record holds, is a job of it.
     """
     if not job_file or not job_file.endswith(".json"):
         return None
     if os.path.basename(job_file) != "%s.json" % job.get("id"):
         return None
-    directory = os.path.dirname(os.path.abspath(job_file))
-    allowed = _containers_of(root)
-    container = job.get("container")
-    if container is None:
-        for each in allowed:
-            found = _workspace_in(directory, job, root, each)
-            if found is not None:
-                return found
-        return None
+    container, workflow = job.get("container"), job.get("workflow")
     if not isinstance(container, str) or not os.path.isabs(container):
         return None
-    if not any(ws.same_path(container, each) for each in allowed):
+    if not any(ws.same_path(container, each) for each in _containers_of(root)):
         return None
-    return _workspace_in(directory, job, root, container)
-
-
-def _workspace_in(directory: str, job: Dict[str, Any], root: str, container: str) -> Optional[ws.Workspace]:
-    """The workspace of ``root`` in ``container`` whose jobs directory is ``directory``, or None."""
-    workflow = job.get("workflow")
-    if workflow is None:
-        parent = os.path.dirname(directory)
-        in_workflows = ws.same_path(os.path.dirname(parent), os.path.join(container, ws.WORKFLOWS))
-        workflow = os.path.basename(parent) if in_workflows else ""
     if not isinstance(workflow, str) or workflow in (".", "..") or os.path.basename(workflow) != workflow:
         return None
     candidate = ws.Workspace(root, container, workflow)
+    directory = os.path.dirname(os.path.abspath(job_file))
     return candidate if ws.same_path(directory, jobs_dir(candidate)) else None
 
 
@@ -178,23 +159,19 @@ def read_activity(
 
     ``quiet_seconds`` is how long the running job has shown no new tool line,
     None once it has finished: from the last line's wall-clock ``t``, else
-    from its ``s`` for a file written before ``t`` existed, else the whole
-    run when no line has come yet. ``may_be_stuck`` says it has reached
+    the whole run when no line has come yet. ``may_be_stuck`` says it has reached
     ``quiet_notice_seconds``, which 0 turns off.
     """
     act = activity.read(activity_path(job_path(workspace, str(job.get("id")))), since, latest)
     if act is None:
         return None
     last_at = act.pop("last_at")
-    last_s = act.pop("last_s")
     elapsed = elapsed_seconds(job)
     act["elapsed_seconds"] = elapsed
     quiet: Optional[int] = None
     if job.get("status") not in FINISHED:
         if last_at is not None:
             quiet = max(int(time.time() - last_at), 0)
-        elif last_s is not None and elapsed is not None:
-            quiet = max(int(elapsed - last_s), 0)
         else:
             quiet = elapsed
     act["quiet_seconds"] = quiet
@@ -627,8 +604,6 @@ def job_exit(job: Dict[str, Any]) -> int:
     code = job.get("stage_exit")
     if isinstance(code, int) and not isinstance(code, bool):
         return code
-    if job.get("output_written") is False:
-        return 1
     return 0 if job.get("status") == "succeeded" else 1
 
 
@@ -971,13 +946,6 @@ def render(job: Dict[str, Any], act: Optional[Dict[str, Any]] = None, several: b
         lines.append("  error:    %s" % job["error"])
     if job.get("output_file") and os.path.isfile(str(job["output_file"])):
         lines.append("  output:   %s" % job["output_file"])
-    # A refused ``--output`` write is otherwise invisible for a detached run:
-    # the worker's stderr went nowhere, and the target looks merely unchanged.
-    if job.get("output_written") is False:
-        why = "writing it failed" if job.get("write_failed") else "nothing usable to write"
-        lines.append("  note:     %s was not updated (%s)" % (job.get("output_target"), why))
-        if job.get("rejected_file"):
-            lines.append("  rejected: %s" % job["rejected_file"])
     if job.get("waited_out"):
         lines.append("  note:     still running when the wait timed out")
     if job.get("not_stopped"):

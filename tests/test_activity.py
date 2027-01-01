@@ -438,20 +438,15 @@ class TestRead(IsolatedCase):
             report = present(activity.read(self.path, since=since))
             with self.subTest(since=since):
                 self.assertEqual(report["last_at"], 1_790_000_200.0)
-                self.assertEqual(report["last_s"], 2.0)
         for bad in ("soon", True, -1, None):
             self.write_lines(self.path, [timed(1, bad)])
             with self.subTest(t=bad):
                 self.assertIsNone(present(activity.read(self.path))["last_at"])
 
-    def test_a_file_from_before_t_and_one_with_no_tool_line(self):
-        self.write_lines(self.path, [self.entry(1), self.entry(2)])
-        report = present(activity.read(self.path, since=2))
-        self.assertIsNone(report["last_at"])
-        self.assertEqual(report["last_s"], 2.0)
+    def test_a_file_with_no_tool_line(self):
         self.write_lines(self.path, [json.dumps({"s": 3.0, "tokens": 50}) + "\n"])
         report = present(activity.read(self.path))
-        self.assertEqual((report["count"], report["last_at"], report["last_s"]), (0, None, None))
+        self.assertEqual((report["count"], report["last_at"]), (0, None))
 
 
 class TestWording(unittest.TestCase):

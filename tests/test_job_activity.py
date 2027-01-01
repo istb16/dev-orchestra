@@ -61,14 +61,6 @@ class TestRenderingWithoutActivity(IsolatedCase):
         self.assertIsNone(jobs_mod.read_activity(workspace, job))
         self.assertEqual(jobs_mod.read_job(workspace, "a-1"), job)
 
-    def test_a_failed_write_is_told_from_nothing_to_write(self):
-        job = {"id": "a-1", "status": "failed", "output_written": False, "output_target": "plan.md"}
-        self.assertIn("plan.md was not updated (nothing usable to write)", jobs_mod.render(job))
-        rendered = jobs_mod.render(dict(job, write_failed=True, rejected_file="plan.md.rejected"))
-        self.assertIn("plan.md was not updated (writing it failed)", rendered)
-        self.assertNotIn("nothing usable", rendered)
-        self.assertIn("rejected: plan.md.rejected", rendered)
-
     def test_elapsed_for_a_running_job(self):
         job = {"id": "a-1", "stage": "implementer", "status": "running", "claimed_at": ws.utcnow()}
         with mock.patch.object(time, "time", return_value=time.time() + 723):
@@ -270,12 +262,6 @@ class TestQuiet(IsolatedCase):
                 self.assertEqual(act["quiet_seconds"], 700)
                 self.assertTrue(act["may_be_stuck"])
                 self.assertNotIn("last_at", act)
-                self.assertNotIn("last_s", act)
-
-    def test_a_file_from_before_t_uses_its_offset(self):
-        act = self.read([{"n": 1, "s": 200.0, "line": "Read a.py", "tokens": None}])
-        assert act is not None
-        self.assertEqual(act["quiet_seconds"], 800)
 
     def test_no_tool_line_yet_is_the_whole_run(self):
         act = self.read([{"s": 5.0, "tokens": 100}])

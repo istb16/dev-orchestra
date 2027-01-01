@@ -596,7 +596,7 @@ class TestWriteBackUnderTheLock(JobCase):
         job_file = jobs_mod.job_path(self.workspace, "a-1")
 
         def stand_in(*args, **kwargs):
-            jobs_mod.finish(job_file, "succeeded", detail={"output_written": True}, workspace=self.workspace)
+            jobs_mod.finish(job_file, "succeeded", detail={"exit_code": 0}, workspace=self.workspace)
             return answer
 
         return stand_in
@@ -604,7 +604,7 @@ class TestWriteBackUnderTheLock(JobCase):
     def assert_succeeded_on_disk(self, job):
         raw = ws.read_json(jobs_mod.job_path(self.workspace, "a-1"))
         self.assertEqual(raw["status"], "succeeded")
-        self.assertTrue(raw["output_written"])
+        self.assertEqual(raw["exit_code"], 0)
         self.assertNotIn("error", raw)
         self.assertEqual(job["status"], "succeeded")
 
@@ -1122,6 +1122,8 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
                 jobs_mod.job_path(elsewhere, job["id"]),
                 dict(job, container=elsewhere.container),
             ),
+            ("no container", job_file, {k: v for k, v in job.items() if k != "container"}),
+            ("no workflow", job_file, {k: v for k, v in job.items() if k != "workflow"}),
             ("workflow ..", job_file, dict(job, workflow="..")),
             ("workflow with a separator", job_file, dict(job, workflow="a/b")),
             ("file in another workflow's jobs directory", in_other_flow, dict(job)),
@@ -1130,30 +1132,6 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         for label, path, record in cases:
             with self.subTest(label):
                 self.assertIsNone(jobs_mod.workspace_of(path, record, root))
-
-    def test_workspace_of_reads_a_record_written_before_the_container_was_kept(self):
-        root = self.workspace.root
-        legacy = {"id": "architect-old", "stage": "architect"}
-        in_flow = ws.Workspace(root, workflow="old-flow")
-        found = jobs_mod.workspace_of(jobs_mod.job_path(in_flow, "architect-old"), dict(legacy), root)
-        assert found is not None
-        self.assertEqual((found.container, found.workflow), (in_flow.container, "old-flow"))
-        plain = ws.Workspace(root)
-        found = jobs_mod.workspace_of(jobs_mod.job_path(plain, "architect-old"), dict(legacy), root)
-        assert found is not None
-        self.assertEqual((found.container, found.workflow), (plain.container, ""))
-
-    def test_a_record_without_a_container_is_found_in_the_configured_one(self):
-        root = self.workspace.root
-        configured = os.path.join(root, "work")
-        legacy = {"id": "architect-old", "stage": "architect"}
-        in_configured = ws.Workspace(root, configured, "old-flow")
-        containers = [ws.Workspace(root).container, configured]
-        job_file = jobs_mod.job_path(in_configured, "architect-old")
-        with mock.patch.object(jobs_mod, "_containers_of", return_value=containers):
-            found = jobs_mod.workspace_of(job_file, dict(legacy), root)
-        assert found is not None
-        self.assertEqual((found.container, found.workflow), (configured, "old-flow"))
 
     def test_the_workflow_directory_a_job_makes_first_carries_the_marker(self):
         fresh = ws.Workspace(self.workspace.root, workflow="made-by-a-job")
