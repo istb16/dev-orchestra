@@ -1638,6 +1638,27 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
 # --------------------------------------------------------------------------- fix
 
 
+class _FixWorktree:
+    """The worktree the fixer runs in: a switch to a fallback replaces it with a fresh one."""
+
+    def __init__(self, workspace: ws.Workspace, name: str) -> None:
+        """Make the first; ``worktrees.WorktreeError`` or ``OSError`` when it cannot be made."""
+        self.workspace = workspace
+        self.name = name
+        self.make()
+
+    def make(self) -> None:
+        #: What :meth:`remove` is given; None once it is gone.
+        self.made: Optional[Dict[str, Any]] = worktrees.create(self.workspace, self.name)
+        self.path = str(self.made["worktree"])
+        self.links = worktrees.links_of(self.made)
+
+    def remove(self) -> None:
+        if self.made is not None:
+            worktrees.remove(self.workspace.root, self.made, self.name)
+            self.made = None
+
+
 def fix(ctx: Context, detach: bool = False) -> int:
     """``fix [--detach]``: run the fixer on the accepted findings in ``fix-r<N>``, then bring the change back.
 
@@ -1683,32 +1704,28 @@ def fix(ctx: Context, detach: bool = False) -> int:
         return _refuse_lines(["refusing to fix: %s" % exc])
     handoffs.write_brief(workspace, brief)
     try:
-        made = worktrees.create(workspace, name)
+        worktree = _FixWorktree(workspace, name)
     except (worktrees.WorktreeError, OSError) as exc:
         return _refuse_lines(["no worktree could be made for the fix: %s" % exc])
-    tree = str(made["worktree"])
-    links = worktrees.links_of(made)
-    problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, tree, _options(seat))
+    problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, worktree.path, _options(seat))
     if problems:
-        worktrees.remove(workspace.root, made, name)
+        worktree.remove()
         return _refuse_lines(["refusing to fix: %s" % p for p in problems])
     spending = _Spending(ctx, "review_fixer")
     spent = spending.spend()
     if spent is not None:
-        worktrees.remove(workspace.root, made, name)
+        worktree.remove()
         return spent
-    # The worktree a run is made in: a switch to a fallback makes a fresh one (``prepare``).
-    held: Dict[str, Any] = {"made": made, "tree": tree, "links": links}
 
     def guard(current: Dict[str, Any], runner: Provider) -> stage_runner.Guarded:
         return stage_runner.guarded(
             workspace,
             store,
             "fix",
-            held["tree"],
-            _launcher(ctx, current, runner, "fixer", prompt, held["tree"], held["links"]),
+            worktree.path,
+            _launcher(ctx, current, runner, "fixer", prompt, worktree.path, worktree.links),
             stage=_FIX.job,
-            links=held["links"],
+            links=worktree.links,
             provider=runner,
             role="fixer",
             options=_options(current),
@@ -1718,31 +1735,24 @@ def fix(ctx: Context, detach: bool = False) -> int:
         )
 
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
-        found_problems = launch_problems(runner, "fixer", MODE_IMPLEMENT, held["tree"], _options(current))
+        found_problems = launch_problems(runner, "fixer", MODE_IMPLEMENT, worktree.path, _options(current))
         if found_problems:
             return found_problems
         # The failed run left its worktree clean: it goes, and the fallback gets a fresh one.
-        worktrees.remove(workspace.root, held["made"], name)
+        worktree.remove()
         try:
-            fresh = worktrees.create(workspace, name)
+            worktree.make()
         except (worktrees.WorktreeError, OSError) as exc:
-            held["made"] = None
             return ["no worktree could be made for the fallback: %s" % exc]
-        held.update(
-            made=fresh,
-            tree=str(fresh["worktree"]),
-            links=worktrees.links_of(fresh),
-        )
         return []
 
     try:
         writing = _run_writing(ctx, cast, "fix", "fixer", seat, provider, prompt, guard, prepare)
     except stage_runner.GuardError as exc:
         spending.give_back()
-        if held["made"] is not None:
-            worktrees.remove(workspace.root, held["made"], name)
+        worktree.remove()
         return _refuse_lines(["not running the fixer: %s" % exc])
-    made, tree, links = held["made"], str(held["tree"]), list(held["links"])
+    tree = worktree.path
     found = writing.found
     if found.stop is not None:
         err("the fixer's worktree is kept as it is: %s" % tree)
@@ -1764,36 +1774,26 @@ def fix(ctx: Context, detach: bool = False) -> int:
         **ran.fields(),
         **writing.chain.fields(),
     }
+
+    def charge(status: str) -> Dict[str, Any]:
+        return stage_runner.charge_writing(
+            workspace, ctx.loaded, "review_fixer", summary, status, fields, cast=cast
+        )
+
     if not ran.ok:
         # A report with no Conflicts, or a run that failed after changing its worktree, keeps it.
         kept = ran.missing or writing.chain.blocked
         if kept:
             fields["worktree_kept"] = tree
-        elif made is not None:
-            worktrees.remove(workspace.root, made, name)
-        stage_runner.charge_writing(
-            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
-        )
+        else:
+            worktree.remove()
+        charge("failed")
         err("the fixer failed: %s" % _run_text(summary))
         if kept:
             err("nothing was applied; the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if found.rejected:
-        record = handoffs.record_rejected(
-            workspace,
-            tree,
-            iteration,
-            brief,
-            found.rejected,
-            found.base_tree,
-            found.result_tree,
-            keep=_keep_rejected_content(ctx),
-        )
-        fields["scope_exceeded"] = {"file": workspace.relative(record), "paths": rejected}
-        err(
-            "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
-            % (len(rejected), ", ".join(plain(path) for path in rejected), workspace.relative(record))
-        )
+        fields["scope_exceeded"] = _record_rejected(ctx, tree, iteration, brief, found, rejected)
     exceeded = os.path.join(handoffs.fix_dir(workspace, iteration), handoffs.SCOPE_EXCEEDED)
     checking = fix_check.Inputs(
         iteration,
@@ -1805,16 +1805,14 @@ def fix(ctx: Context, detach: bool = False) -> int:
     recheck = design_recheck.Recheck(ctx)
     if not recheck.begin():
         fields.update(answered=False, worktree_kept=tree)
-        stage_runner.charge_writing(
-            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
-        )
+        charge("failed")
         err("nothing was applied; the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     applying = [(applied, found.base_tree, found.result_tree)]
     # Owed from here until a check settles it, whatever ends this process first.
     fix_check.owe(workspace, checking)
     try:
-        code, conflicts = _apply_fix(ctx, name, found, links, rejected)
+        code, conflicts = _apply_fix(ctx, name, found, worktree.links, rejected)
     except units_merge.NotPutBack as exc:
         unapproved = recheck.settle(applying)
         if unapproved:
@@ -1830,9 +1828,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         recheck.restore()
         fix_check.clear_owed(workspace)
         fields.update(answered=False, worktree_kept=tree)
-        stage_runner.charge_writing(
-            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
-        )
+        charge("failed")
         err("the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if conflicts:
@@ -1842,11 +1838,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
             brief=workspace.relative(units_merge.brief_path(workspace, name)),
         )
     else:
-        worktrees.remove(workspace.root, made, name)
+        worktree.remove()
     fields[fix_states.CHECK_OWED] = True
-    event = stage_runner.charge_writing(
-        workspace, ctx.loaded, "review_fixer", summary, "ok", fields, cast=cast
-    )
+    event = charge("ok")
     unapproved = recheck.settle(applying)
     # The check before any output: what is printed below only depends on how it is asked for.
     if unapproved:
@@ -1855,21 +1849,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         checked = fix_check.note(ctx, checking, fix_check.CONFLICTS)
     else:
         checked = fix_check.run(ctx, cast, checking)
-    if ctx.as_json:
-        emit_json(dict(event, workflow=workspace.workflow, fix_check=fix_check.view(workspace)))
-    else:
-        named = ", ".join(fields["findings"]) or "no finding"
-        out("fixer ok: %d file(s) changed (%s)" % (len(applied), named))
-        for path in applied:
-            out("  %s" % path)
-    if conflicts:
-        err(
-            "the fix conflicts with the working tree in %d file(s): %s"
-            % (len(conflicts), ", ".join(conflicts))
-        )
-        err("resolve them with the brief %s, then run: test" % fields["brief"])
-        err("the fixer's worktree is kept until then: %s" % tree)
-        err("the fix check waits for them: that test runs it first")
+    _say_fix(ctx, event, fields, conflicts)
     if checked is None:
         return design_recheck.say(unapproved)
     if conflicts:
@@ -1878,6 +1858,55 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if code == EXIT_OK and not ctx.as_json:
         out("next: test")
     return code
+
+
+def _record_rejected(
+    ctx: Context,
+    tree: str,
+    iteration: int,
+    brief: handoffs.Brief,
+    found: stage_runner.Guarded,
+    rejected: Sequence[str],
+) -> Dict[str, Any]:
+    """Keep and say what the fixer changed outside the allowed set; the event's ``scope_exceeded``."""
+    record = handoffs.record_rejected(
+        ctx.workspace,
+        tree,
+        iteration,
+        brief,
+        found.rejected,
+        found.base_tree,
+        found.result_tree,
+        keep=_keep_rejected_content(ctx),
+    )
+    kept = ctx.workspace.relative(record)
+    err(
+        "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
+        % (len(rejected), ", ".join(plain(path) for path in rejected), kept)
+    )
+    return {"file": kept, "paths": list(rejected)}
+
+
+def _say_fix(
+    ctx: Context, event: Dict[str, Any], fields: Mapping[str, Any], conflicts: Sequence[str]
+) -> None:
+    """Print the applied fix, from the ``fields`` charged for it, and how to go on after ``conflicts``."""
+    if ctx.as_json:
+        workflow = ctx.workspace.workflow
+        emit_json(dict(event, workflow=workflow, fix_check=fix_check.view(ctx.workspace)))
+    else:
+        named = ", ".join(fields["findings"]) or "no finding"
+        out("fixer ok: %d file(s) changed (%s)" % (len(fields["changed"]), named))
+        for path in fields["changed"]:
+            out("  %s" % path)
+    if conflicts:
+        err(
+            "the fix conflicts with the working tree in %d file(s): %s"
+            % (len(conflicts), ", ".join(conflicts))
+        )
+        err("resolve them with the brief %s, then run: test" % fields["brief"])
+        err("the fixer's worktree is kept until then: %s" % fields["worktree_kept"])
+        err("the fix check waits for them: that test runs it first")
 
 
 def _say_check(record: fix_check.Record, quiet: bool = False) -> int:
