@@ -21,12 +21,12 @@ CHANGESET_KINDS: Tuple[str, ...] = (
     "outside-plan",
 )
 
-#: The stop ``stages_build.fix`` records when a rollback could not restore every
-#: file; never a change-set kind.
+#: The stop ``stages_build`` records when a fix's or a unit's merge failed part way
+#: and could not be put back; never a change-set kind.
 PARTIAL_APPLY = "partial-apply"
 
 #: The kinds a scope stop records: the three found before the change set is read,
-#: then the change set's own, then the fix's apply-back stop.
+#: then the change set's own, then the merge's own.
 STOP_KINDS: Tuple[str, ...] = ("ref", "workflow", "survivor", *CHANGESET_KINDS, PARTIAL_APPLY)
 
 #: The stop of a fix nobody could check: every run failed, or its budget is spent.

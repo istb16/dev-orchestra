@@ -738,6 +738,15 @@ def _say_stop(stop: Dict[str, Any]) -> int:
     return EXIT_SCOPE_STOP
 
 
+def _partly_applied(ctx: Context, job: str, exc: units_merge.NotPutBack) -> int:
+    """Record the stop of a merge that failed part way and could not be put back; its exit."""
+    return _say_stop(
+        stage_runner.record_scope_stop(
+            ctx.workspace, _store(ctx), home_state.PARTIAL_APPLY, [str(exc)], stage=job
+        )
+    )
+
+
 def _run_text(summary: Dict[str, Any]) -> str:
     return str(summary.get("error") or "exit status not ok")
 
@@ -1533,7 +1542,7 @@ class _UnitsRun:
         return touched
 
     def merge(self, names: Sequence[str]) -> int:
-        """Merge every finished, unmerged unit of ``names`` into the working tree, in order; 0, 1 or 7."""
+        """Merge every finished, unmerged unit of ``names`` into the working tree, in order; 0, 1, 7 or 10."""
         workspace = self.workspace
         for name in names:
             record = self.entries().get(name) or {}
@@ -1544,6 +1553,8 @@ class _UnitsRun:
             try:
                 results = units_merge.plan_merge(workspace.root, name, str(base), str(result), excludes)
                 units_merge.apply(workspace, name, results)
+            except units_merge.NotPutBack as exc:
+                return _partly_applied(self.ctx, _IMPLEMENT.job, exc)
             except (units_merge.MergeError, atomic_file.Raced, OSError) as exc:
                 err("could not merge %s: %s" % (name, exc))
                 return EXIT_FAILED
@@ -1852,10 +1863,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
             design_recheck.say(unapproved)
         fix_check.note(ctx, checking, fix_check.PARTIAL_APPLY)
         err("the fixer's worktree is kept as it is: %s" % tree)
-        stop = stage_runner.record_scope_stop(
-            workspace, store, home_state.PARTIAL_APPLY, [str(exc)], stage=_FIX.job
-        )
-        return _say_stop(stop)
+        return _partly_applied(ctx, _FIX.job, exc)
     if code == EXIT_FAILED:
         # Every file written was put back (``units_merge.apply``): there is nothing to check.
         recheck.restore()

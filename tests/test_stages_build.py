@@ -1487,6 +1487,17 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(after, before)
         self.assertEqual(self.worktree_dirs(), [])
 
+    def test_a_merge_that_could_not_be_put_back_is_a_stop(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "src/b.py": "b = 2\n"})
+        failure = stages_build.units_merge.NotPutBack("could not put back: src/app.py")
+        with mock.patch.object(stages_build.units_merge, "apply", side_effect=failure):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual((stop.get("kind"), stop.get("detail")), ("partial-apply", [str(failure)]))
+        self.assertEqual(self.implement()[0], 10)
+
     def refusing(self, *names: str) -> Any:
         """The guard of each unit in ``names`` refuses its run."""
         real_guarded = stage_runner.guarded
