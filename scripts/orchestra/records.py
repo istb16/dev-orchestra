@@ -204,14 +204,14 @@ def digest_skip(workspace: ws.Workspace) -> List[str]:
 _BOUND: Dict[str, str] = {}
 
 
-def _key(directory: str) -> str:
+def path_key(directory: str) -> str:
     return os.path.normcase(os.path.abspath(directory))
 
 
 def bind(workspace: ws.Workspace) -> None:
     """Remember ``workspace``'s root for its directory, so the write hook finds the same head."""
     if workspace.workflow:
-        _BOUND[_key(workspace.dir)] = workspace.root
+        _BOUND[path_key(workspace.dir)] = workspace.root
 
 
 def dirkey(directory: str) -> str:
@@ -244,7 +244,7 @@ def head_path(workspace: ws.Workspace) -> str:
         workflow = workflow_mod.normalise(workspace.workflow)
     except workflow_mod.WorkflowError as exc:
         raise RecordsError(str(exc)) from None
-    if not workflow_mod._VALID.match(workflow):  # checked again before it names a file
+    if not workflow_mod.VALID_ID.match(workflow):  # checked again before it names a file
         raise RecordsError("invalid workflow id %r" % workflow)
     common = common_dir(workspace)
     bind(workspace)
@@ -368,7 +368,7 @@ _parsed: Dict[str, _Journal] = {}
 def _read_journal(path: str) -> _Journal:
     """The journal at ``path``, parsed; only its new lines when this process parsed the rest before."""
     raw = _read_bytes(path)
-    key = _key(path)
+    key = path_key(path)
     prior = _parsed.get(key)
     usable = prior is not None and raw is not None and prior.raw is not None and raw.startswith(prior.raw)
     journal = _parse_journal(raw, prior if usable else None)
@@ -677,7 +677,7 @@ class Held:
         """
         path = self.workspace.artifacts_path
         value: Optional[Dict[str, Any]] = None
-        memo = _artifacts_memo.get(_key(path))
+        memo = _artifacts_memo.get(path_key(path))
         if added and memo is not None and all(n.get("op") in _INCREMENTAL for n in added):
             sha, previous = memo
             if previous.get("seq") == added[0]["seq"] - 1 and _file_sha(path) == sha:
@@ -686,7 +686,7 @@ class Held:
             value = derived_artifacts(self.workspace.workflow, journal.nodes)
         text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
         ws.write_text(path, text)
-        _artifacts_memo[_key(path)] = (sha256_text(text), value)
+        _artifacts_memo[path_key(path)] = (sha256_text(text), value)
 
     def _pins(self, known: Sequence[str]) -> Dict[str, Any]:
         jsonl = {}
@@ -767,7 +767,7 @@ class Held:
             data = "".join(line + "\n" for line in lines).encode("utf-8")
             hashes = [sha256_text(line) for line in lines]
             self._cached = _Journal(prior.raw + data, [*prior.nodes, *nodes], [*prior.hashes, *hashes], "")
-            _parsed[_key(self.workspace.chain_path)] = self._cached
+            _parsed[path_key(self.workspace.chain_path)] = self._cached
         _step("journal")
         self._write_head(segment, last_seq, last_hash, commit)
         _step("head-open")
@@ -1430,7 +1430,7 @@ def _workflow_of(path: str) -> Optional[Tuple[ws.Workspace, str]]:
             os.path.join(directory, ws.WORKFLOW_MARKER)
         ):
             container = os.path.dirname(parent)
-            root = _BOUND.get(_key(directory)) or os.path.dirname(container)
+            root = _BOUND.get(path_key(directory)) or os.path.dirname(container)
             workspace = ws.Workspace(root, container, os.path.basename(directory))
             relative = os.path.relpath(path, directory).replace(os.sep, "/")
             return workspace, relative
@@ -1493,7 +1493,7 @@ def take_late(workspace: ws.Workspace) -> List[Tuple[str, Optional[str]]]:
     mine: List[Tuple[str, Optional[str]]] = []
     for entry in list(_late):
         _root, container, workflow, relative = entry
-        if _key(container) == _key(workspace.container) and workflow == workspace.workflow:
+        if path_key(container) == path_key(workspace.container) and workflow == workspace.workflow:
             _late.remove(entry)
             mine.append((relative, _file_sha(os.path.join(workspace.dir, *relative.split("/")))))
     return mine

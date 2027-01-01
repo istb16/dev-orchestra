@@ -17,7 +17,7 @@ from .review_common import (
     TRIAGE_STATUSES,
 )
 from .review_fanout import ReviewerRun
-from .review_parsing import _HEADER_MARKER, parse_findings
+from .review_parsing import HEADER_MARKER, parse_findings
 from .review_render import render_consolidation
 from .review_snapshot import ReviewError, nothing_shown, snapshot_stamp
 
@@ -268,7 +268,7 @@ _REPORT_SNAPSHOT_RE = re.compile(r"^-\s*Snapshot:\s*(\S+)\s*$", re.MULTILINE | r
 
 def report_snapshot(text: str) -> str:
     """The snapshot stamp ``run_reviews`` wrote into a report header."""
-    match = _REPORT_SNAPSHOT_RE.search(text.partition(_HEADER_MARKER)[0])
+    match = _REPORT_SNAPSHOT_RE.search(text.partition(HEADER_MARKER)[0])
     return match.group(1) if match else ""
 
 

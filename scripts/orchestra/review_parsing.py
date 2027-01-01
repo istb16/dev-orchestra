@@ -115,11 +115,11 @@ def unparsed_report_warning(text: str, parsed: Sequence[Dict[str, Any]]) -> str:
 
 
 #: Separates the header this skill writes from the reviewer's own body.
-_HEADER_MARKER = "\n---\n"
+HEADER_MARKER = "\n---\n"
 
 
 def _strip_report_header(text: str) -> str:
-    head, sep, tail = text.partition(_HEADER_MARKER)
+    head, sep, tail = text.partition(HEADER_MARKER)
     if sep and head.lstrip().startswith("# Review"):
         return tail
     return text

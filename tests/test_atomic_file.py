@@ -434,7 +434,7 @@ class TestRenameByHandle(AtomicFileCase):
 
         kernel32 = mock.MagicMock()
         kernel32.CreateFileW.side_effect = missing
-        with mock.patch.object(atomic_file, "_kernel32", return_value=kernel32):
+        with mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32):
             with self.assertRaises(FileNotFoundError) as caught:
                 atomic_file._rename_by_handle("temporary", self.path)
         self.assertEqual(getattr(caught.exception, "winerror", None), 2)
@@ -455,7 +455,7 @@ class TestRenameByHandle(AtomicFileCase):
         GENERIC_READ = 0x80000000
         FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004  # read | write | delete
         OPEN_EXISTING = 3
-        handle = atomic_file._kernel32().CreateFileW(
+        handle = atomic_file.load_kernel32().CreateFileW(
             self.path, GENERIC_READ, FILE_SHARE_ALL, None, OPEN_EXISTING, 0x80, None
         )
         self.assertNotIn(handle, (None, ctypes.c_void_p(-1).value))
@@ -496,7 +496,7 @@ class TestRenameByHandle(AtomicFileCase):
                 kernel32 = mock.MagicMock()
                 kernel32.CreateFileW.return_value = 1234
                 kernel32.SetFileInformationByHandle.side_effect = refuse
-                with mock.patch.object(atomic_file, "_kernel32", return_value=kernel32):
+                with mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32):
                     self.assertIs(atomic_file._rename_by_handle("temporary", self.path), False)
                 kernel32.CloseHandle.assert_called_once_with(1234)
 
@@ -511,7 +511,7 @@ class TestRenameByHandle(AtomicFileCase):
         kernel32 = mock.MagicMock()
         kernel32.CreateFileW.return_value = 1234
         kernel32.SetFileInformationByHandle.side_effect = refuse
-        with mock.patch.object(atomic_file, "_kernel32", return_value=kernel32):
+        with mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32):
             with self.assertRaises(PermissionError) as caught:
                 atomic_file._rename_by_handle("temporary", self.path)
         self.assertEqual(getattr(caught.exception, "winerror", None), 32)

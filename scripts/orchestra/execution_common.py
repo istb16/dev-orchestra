@@ -8,6 +8,6 @@ from __future__ import annotations
 
 import sys
 
-_POLL_SECONDS = 0.2
+POLL_SECONDS = 0.2
 
 IS_WINDOWS = sys.platform.startswith("win")

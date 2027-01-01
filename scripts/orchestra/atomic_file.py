@@ -207,7 +207,7 @@ def _volume_of(target: str) -> Optional[int]:
 
 
 @functools.lru_cache(maxsize=1)
-def _kernel32() -> Any:
+def load_kernel32() -> Any:
     """A private kernel32 for ``_rename_by_handle`` and workspace's shared reads, built once.
 
     A private kernel32 with use_last_error keeps the error code safe from
@@ -262,7 +262,7 @@ def _rename_by_handle(temporary: str, target: str) -> bool:
     REPLACE_IF_EXISTS_AND_POSIX = 0x1 | 0x2
     UNSUPPORTED = (1, 50, 87)  # invalid function, not supported, invalid parameter
 
-    kernel32 = _kernel32()
+    kernel32 = load_kernel32()
     handle = kernel32.CreateFileW(
         temporary, DELETE, FILE_SHARE_ALL, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None
     )

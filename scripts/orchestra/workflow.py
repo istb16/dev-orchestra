@@ -67,7 +67,7 @@ POINTER = "current.json"
 #: (`--workflow auth-fix`); nothing that could escape the container is.
 #: The longest workflow id; ``project_store`` builds its ids to fit it.
 ID_MAX = 64
-_VALID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,%d}$" % (ID_MAX - 1))
+VALID_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,%d}$" % (ID_MAX - 1))
 
 
 class WorkflowError(ValueError):
@@ -79,7 +79,7 @@ def normalise(value: str) -> str:
     value = (value or "").strip()
     if not value:
         raise WorkflowError("workflow id is empty")
-    if not _VALID.match(value) or value in (".", ".."):
+    if not VALID_ID.match(value) or value in (".", ".."):
         raise WorkflowError("invalid workflow id %r: use letters, digits, dot, dash or underscore" % value)
     return value
 

@@ -994,7 +994,7 @@ def _read_shared(path: str) -> str:
     INVALID_HANDLE = ctypes.c_void_p(-1).value
     FILE_TYPE_DISK = 1
 
-    kernel32 = atomic_file._kernel32()
+    kernel32 = atomic_file.load_kernel32()
     handle = kernel32.CreateFileW(
         path,
         GENERIC_READ,

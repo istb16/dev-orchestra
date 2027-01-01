@@ -28,7 +28,7 @@ import time
 from typing import IO, Any, Callable, Dict, NamedTuple, Optional, Sequence, Tuple, cast
 
 from . import clocks, execution_drain, execution_launch, execution_tree
-from .execution_common import _POLL_SECONDS, IS_WINDOWS
+from .execution_common import IS_WINDOWS, POLL_SECONDS
 
 #: Exit codes this module reports for its own decisions. Chosen to stay clear
 #: of the 0-127 range a child is likely to use for its own reasons.
@@ -129,7 +129,7 @@ def execute(
     pass ``None`` to disable it. ``on_line`` is called with each line of
     stdout, never stderr, on a thread of its own; what it raises is ignored,
     and a callback that falls far behind misses lines rather than slowing the
-    run (see :class:`_Drain`).
+    run (see :class:`Drain`).
     """
     # Only the charge reads this clock; the deadlines below stay on
     # ``time.monotonic()``.
@@ -142,7 +142,7 @@ def execute(
         return ExecOutcome(EXIT_SPAWN_FAILED, "", str(exc), time.monotonic() - started, started=False)
 
     try:
-        out, err = execution_drain._Drain(on_line), execution_drain._Drain()
+        out, err = execution_drain.Drain(on_line), execution_drain.Drain()
         threads = [
             threading.Thread(target=out.pump, args=(proc.stdout,), daemon=True),
             threading.Thread(target=err.pump, args=(proc.stderr,), daemon=True),
@@ -177,7 +177,7 @@ def execute(
         # with the pipes. Asked only now, so a member that was merely on its
         # way out when the CLI exited does not cost the CLI's own last output.
         left_behind = (
-            not killed and not lingering and not IS_WINDOWS and execution_tree._group_running(proc.pid)
+            not killed and not lingering and not IS_WINDOWS and execution_tree.group_running(proc.pid)
         )
         discarded = 0
         if lingering or left_behind:
@@ -232,10 +232,10 @@ def execute(
     except BaseException:
         # Ctrl-C does not reach the CLI, which runs in a group of its own: left alone it would
         # go on writing after the command has ended.
-        execution_tree.terminate_tree(proc, execution_tree._STOP_GRACE_SECONDS)
+        execution_tree.terminate_tree(proc, execution_tree.STOP_GRACE_SECONDS)
         raise
     finally:
-        execution_tree._stop.active.remove(proc)
+        execution_tree.stop_state.active.remove(proc)
 
 
 def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> subprocess.Popen:
@@ -246,9 +246,9 @@ def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> s
     if execution_tree.interrupted():
         raise OSError("interrupted: no further CLI is started")
     # A SIGTERM that arrives before the CLI is registered is deferred to
-    # _honour_stop() below, so it cannot miss the CLI being started.
+    # honour_stop() below, so it cannot miss the CLI being started.
     starting: Optional[object] = object()
-    execution_tree._stop.spawning.append(starting)
+    execution_tree.stop_state.spawning.append(starting)
     try:
         proc = subprocess.Popen(
             execution_launch.launchable(command),
@@ -259,19 +259,19 @@ def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> s
             env=env,
             **execution_launch.spawn_kwargs(),
         )
-        execution_tree._stop.active.append(proc)
+        execution_tree.stop_state.active.append(proc)
     except OSError:
-        execution_tree._stop.spawning.remove(starting)
+        execution_tree.stop_state.spawning.remove(starting)
         starting = None
-        execution_tree._honour_stop()
+        execution_tree.honour_stop()
         raise
     finally:
         if starting is not None:
-            execution_tree._stop.spawning.remove(starting)
-    execution_tree._honour_stop()
+            execution_tree.stop_state.spawning.remove(starting)
+    execution_tree.honour_stop()
     if execution_tree.interrupted():
         # Interrupted while it was starting: the handler may have looked before it was registered.
-        execution_tree.terminate_tree(proc, execution_tree._STOP_GRACE_SECONDS)
+        execution_tree.terminate_tree(proc, execution_tree.STOP_GRACE_SECONDS)
     return proc
 
 
@@ -288,8 +288,8 @@ def _watch(
     started: float,
     timeout: Optional[float],
     idle_timeout: Optional[float],
-    out: execution_drain._Drain,
-    err: execution_drain._Drain,
+    out: execution_drain.Drain,
+    err: execution_drain.Drain,
 ) -> _Watched:
     """Wait for ``proc`` to exit, or for one of its deadlines to pass."""
     timed_out = stalled = False
@@ -308,14 +308,14 @@ def _watch(
                 break
         try:
             # Returns as soon as the child exits, where a sleep would run its time.
-            proc.wait(_POLL_SECONDS)
+            proc.wait(POLL_SECONDS)
         except subprocess.TimeoutExpired:
             pass
     return _Watched(timed_out, stalled, idle_for)
 
 
 def _settle(
-    readers: Sequence[threading.Thread], out: execution_drain._Drain, err: execution_drain._Drain
+    readers: Sequence[threading.Thread], out: execution_drain.Drain, err: execution_drain.Drain
 ) -> None:
     """After the child exits, let the readers take in what it wrote last.
 
@@ -346,15 +346,15 @@ def _end_leftovers(proc: subprocess.Popen) -> bool:
     it is confirmed gone.
 
     On POSIX the group outlives its leader and can still be signalled: its id
-    cannot be reused while it has members, and ``_stop_group`` checks that it
+    cannot be reused while it has members, and ``stop_group`` checks that it
     still has some before its SIGKILL. A holder that left the group (setsid)
     is out of reach, and so is everything on Windows, where the tree hangs off
     a process that no longer exists for ``taskkill /T`` to start from: both
     answer False.
     """
-    if IS_WINDOWS or not execution_tree._group_alive(proc.pid):
+    if IS_WINDOWS or not execution_tree.group_alive(proc.pid):
         return False
-    return execution_tree._stop_group(proc.pid, execution_tree.KILL_GRACE_SECONDS)
+    return execution_tree.stop_group(proc.pid, execution_tree.KILL_GRACE_SECONDS)
 
 
 def _close_pipes(proc: subprocess.Popen, threads: Sequence[threading.Thread]) -> None:

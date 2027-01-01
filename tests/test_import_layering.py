@@ -51,8 +51,8 @@ _REGISTRY_FREE = (
 #: as written)``. Each needs a reason comment.
 _ALLOWED = {
     # Windows only.
-    ("atomic_file.py", "_kernel32", "ctypes"),
-    ("atomic_file.py", "_kernel32", "ctypes.wintypes"),
+    ("atomic_file.py", "load_kernel32", "ctypes"),
+    ("atomic_file.py", "load_kernel32", "ctypes.wintypes"),
     ("atomic_file.py", "_rename_by_handle", "ctypes"),
     ("clocks.py", "_windows_awake_clock", "ctypes"),
     ("execution_tree.py", "pid_alive", "ctypes"),
