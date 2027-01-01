@@ -30,6 +30,7 @@ from orchestra import (
     config_policy,
     delegated_history,
     delegation,
+    design_recheck,
     drive,
     execution_tree,
     home_state,
@@ -39,7 +40,6 @@ from orchestra import (
     stage_gate,
     stage_runner,
     stages_delegate,
-    stages_design,
     status,
     tasks,
 )
@@ -972,7 +972,7 @@ class TestTheHistory(DelegateCase):
     def set_failed(self) -> None:
         """The re-check of the approval in force as a forbidden path would have left it."""
         value = dict(self.recheck(), status="failed", matched=[{"path": CONFIG, "why": "matches *config*"}])
-        stages_design.write_recheck(self.context(), value)
+        design_recheck.write(self.context(), value)
 
     def test_a_delegated_approval_replaces_another(self):
         self.designed_anew(PLAN)

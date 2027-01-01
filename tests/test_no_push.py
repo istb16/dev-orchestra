@@ -80,6 +80,7 @@ class TestNoPush(unittest.TestCase):
             "host",
             "commands",
             "stages_design",
+            "design_recheck",
             "stage_detach",
             "stages_build",
             "stages_review",

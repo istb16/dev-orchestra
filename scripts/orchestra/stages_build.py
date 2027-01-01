@@ -36,7 +36,7 @@ heading is given one reminder run, then failed. ``implement``'s change set
 is checked against the approval's set (``diffcheck``): a change outside it
 is the scope stop ``outside-plan``. Under a delegated approval, what
 ``implement`` and ``fix`` changed is then held against the never-delegable
-paths (``delegation``, :class:`_Recheck`); a match exits 5 for the human.
+paths (``delegation``, :class:`design_recheck.Recheck`); a match exits 5 for the human.
 
 An in-place ``implement`` run, or a fixer run, that failed for want of a
 credential, a CLI or quota is handed to the seat's next allowed fallback
@@ -98,7 +98,7 @@ from . import (
     atomic_file,
     cast_points,
     changeset,
-    delegation,
+    design_recheck,
     diffcheck,
     execution,
     fix_check,
@@ -143,7 +143,6 @@ from .stage_context import (
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
 from .stage_detach import detach_stage, stage_run_record
-from .stages_design import recheck_value, write_recheck
 from .worker import STAGE_FLAG
 
 EXIT_OK = 0
@@ -843,86 +842,6 @@ def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> 
     return summary
 
 
-# --------------------------------------------------------------------------- the re-check
-
-
-class _Recheck:
-    """The re-check of a delegated approval on what one writing run really changed.
-
-    :meth:`begin` before the run may touch the tree, then :meth:`restore`
-    when nothing ran, or :meth:`settle` on what it changed. Whatever ends the
-    process in between leaves the record pending, which holds the later
-    stages (``stage_gate.recheck_refusal``). Under a human's approval every
-    method does nothing.
-
-    What changed is read from git trees, so a file git ignores (an ignored
-    ``.env``, say) is not checked: it is in no diff and no commit, and
-    matching ignored files would stop nearly every run on its build output.
-    """
-
-    def __init__(self, ctx: Context, paths: Optional[protected_mod.ProtectedSet] = None) -> None:
-        state = ctx.workspace.read_state()
-        approved = state.get(approval_mod.STAGE)
-        self.ctx = ctx
-        self.needed = approval_mod.delegated(approved)
-        self.approval = home_state.digest_of(approved) if self.needed else None
-        self.before = state.get(stop_kinds.RECHECK)
-        #: The protected paths as they were before the run; built by :meth:`begin` when not given.
-        self.paths = paths
-
-    def begin(self) -> bool:
-        """Set the record pending; False, said, when it could not be: nothing may be written then."""
-        if not self.needed:
-            return True
-        root = self.ctx.workspace.root
-        if self.paths is None:
-            hooks = stage_runner.repository_hooks(root)
-            self.paths = protected_mod.ProtectedSet.build(self.ctx.workspace, self.ctx.loaded, hooks)
-        # What the run commits is read from here if it never comes back to be checked.
-        code, found, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
-        head = found.strip() if code == 0 else None
-        try:
-            write_recheck(self.ctx, recheck_value(self.approval, stop_kinds.RECHECK_PENDING, head=head))
-        except home_state.HomeStateError as exc:
-            err("the re-check of the delegated approval could not be pinned in the 2.0 home: %s" % exc)
-            return False
-        return True
-
-    def restore(self) -> None:
-        """Put the record back to what it was: no writer changed anything."""
-        if not self.needed:
-            return
-        try:
-            write_recheck(self.ctx, self.before)
-        except home_state.HomeStateError as exc:
-            err("warning: the re-check of the delegated approval stays pending: %s" % exc)
-
-    def settle(self, runs: Sequence[Tuple[Sequence[str], str, str]]) -> str:
-        """Settle on ``runs``, each (changed paths, base tree, result tree); what to show the human, or ""."""
-        if not self.needed or self.paths is None:
-            return ""
-        patterns = delegation.patterns(self.ctx.loaded)
-        found = [
-            (delegation.match(changed, patterns, self.paths), base, tree) for changed, base, tree in runs
-        ]
-        matched = list(dict.fromkeys(pair for pairs, _, _ in found for pair in pairs))
-        status = stop_kinds.recheck_status(matched)
-        trees = [(base, tree) for pairs, base, tree in found if base and tree and (pairs or not matched)]
-        value = recheck_value(self.approval, status, matched, trees)
-        try:
-            write_recheck(self.ctx, value, settled=True)
-        except home_state.HomeStateError as exc:
-            err("the re-check of the delegated approval could not be recorded and stays pending: %s" % exc)
-            value = dict(value, status=stop_kinds.RECHECK_PENDING)
-        shown = stop_kinds.read_recheck({stop_kinds.RECHECK: value})
-        return stage_gate.recheck_text(self.ctx.workspace, shown) if shown and shown.holds else ""
-
-
-def _say_recheck(text: str) -> int:
-    """Show the human what the re-check found; exit 5."""
-    return _refuse(stage_gate.Refusal(approval_mod.EXIT_APPROVAL_REQUIRED, text))
-
-
 # --------------------------------------------------------------------------- implement
 
 
@@ -1057,7 +976,7 @@ def _implement_in_place(
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
         return launch_problems(runner, "implementer", MODE_IMPLEMENT, workspace.root, _options(current))
 
-    recheck = _Recheck(ctx)
+    recheck = design_recheck.Recheck(ctx)
     if not recheck.begin():
         spending.give_back()
         return EXIT_REFUSED
@@ -1103,7 +1022,7 @@ def _implement_in_place(
         if ran.missing or writing.chain.blocked:
             err("the working tree is left as the implementer left it")
     if held:
-        return _say_recheck(held)
+        return design_recheck.say(held)
     if not ran.ok:
         return EXIT_FAILED
     if not ctx.as_json:
@@ -1334,7 +1253,7 @@ class _UnitsRun:
                     str(record.get("check_tree") or ""),
                 )
             )
-        recheck = _Recheck(self.ctx, paths)
+        recheck = design_recheck.Recheck(self.ctx, paths)
         if not recheck.begin():
             self.abandon(claims)
             return EXIT_REFUSED
@@ -1433,7 +1352,7 @@ class _UnitsRun:
         else:
             held = recheck.settle([(results[p.name][0], p.base_tree, results[p.name][1]) for p in places])
             if held:
-                return _say_recheck(held)
+                return design_recheck.say(held)
         return EXIT_FAILED if failed else EXIT_OK
 
     def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
@@ -1881,7 +1800,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         found.base_tree,
         exceeded if found.rejected else "",
     )
-    recheck = _Recheck(ctx)
+    recheck = design_recheck.Recheck(ctx)
     if not recheck.begin():
         fields.update(answered=False, worktree_kept=tree)
         stage_runner.charge_writing(
@@ -1897,7 +1816,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
     except units_merge.NotPutBack as exc:
         unapproved = recheck.settle(applying)
         if unapproved:
-            _say_recheck(unapproved)
+            design_recheck.say(unapproved)
         fix_check.note(ctx, checking, fix_check.PARTIAL_APPLY)
         err("the fixer's worktree is kept as it is: %s" % tree)
         stop = stage_runner.record_scope_stop(
@@ -1946,7 +1865,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         err("the fixer's worktree is kept until then: %s" % tree)
         err("the fix check waits for them: that test runs it first")
     if checked is None:
-        return _say_recheck(unapproved)
+        return design_recheck.say(unapproved)
     if conflicts:
         return EXIT_CONFLICTS
     code = _say_check(checked, quiet=ctx.as_json)
