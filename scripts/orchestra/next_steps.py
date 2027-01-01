@@ -11,11 +11,16 @@ tested row by row with no workflow on disk, and so ``status`` (which shows
 ``view`` is what ``proposal_view.proposal_view`` built, read for these keys
 (a missing one reads as empty):
 
-* ``questions.open``: the ids of the open questions;
+* ``questions.open``: the ids of the open questions, and ``.round_owed``: whether the first plan waits
+  for a round of the architect's questions (``questions.round_owed``);
 * ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
   design findings still open), and ``.skip`` (``state``, ``reason``):
   ``stage_gate.design_review_skip``. While no review is owed the ``design
   approve`` entry carries the reason (``skipped``);
+* ``design_review.no_round`` and ``code_review.no_round``: whether another round would be refused for
+  certain (``stage_gate.design_round_closed``, ``code_round_capped``). Absent when not;
+* ``design_review.reviewed_current_plan``: whether the last design round saw the plan as it is;
+* ``approval.state``: whether the plan is approved as it is;
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
 * ``delegation.offer``: whether ``design delegate`` may still approve the plan
   (``stage_gate.delegation_open``), and ``.failed``: after its exit 5, the
@@ -23,7 +28,7 @@ tested row by row with no workflow on disk, and so ``status`` (which shows
   the ``design approve`` entry carries;
 * ``whole_change_owed``: ``stage_gate.whole_change_owed``;
 * ``written``: whether the plan's code is in the working tree already
-  (``stage_gate.written``), for the proposal after ``design approve``;
+  (``stage_gate.written``), for the proposal after ``design approve`` and ``questions *``;
 * ``fix_due``: whether, with that code written, the triaged round still has a
   ``fix`` to take (``stage_gate.fix_due``). Absent when not, and under any
   ``gates.level`` but ``A``;
@@ -41,9 +46,8 @@ tested row by row with no workflow on disk, and so ``status`` (which shows
   that exited 5, whether that is why. Absent under any other level;
 * ``review_owed``: after an ``implement`` that exited 5, whether the plan needs a design review it
   never had (``stage_gate.approval_skip``), which comes before the human's approval;
-* ``plan_fixed``: whether code was written in a workflow whose settings skip the design review:
-  ``design`` refuses then, so what stands in its place is the review owed, or the human's approval.
-  Absent when not;
+* ``plan_fixed``: whether code was written: ``design`` refuses then, so what stands in its place is a
+  design review, the human's approval, or the steps of the code. Absent when not;
 * ``round_done``: whether ``review`` would be refused because the tree had its round
   (``stage_gate.round_done``): the steps after that round stand in its place. Absent when not;
 * ``range``: on a range or sweep workflow, alone: what is left to do there;
@@ -224,20 +228,39 @@ def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return steps
 
 
+def _after_late_answer(view: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The steps after an answer given once code is written: no plan follows from it."""
+    design = _section(view, "design_review")
+    if _section(view, "approval").get("state") == "approved":
+        return _after_success(view, "design approve")
+    if _skip(view).get("state") in (SKIPPED, PENDING):
+        return [_human_approval(view)]
+    if not design.get("no_round"):
+        return [entry("design review")]
+    if design.get("reviewed_current_plan") or design.get("final_pass") == "done":
+        return [_human_approval(view)]
+    return [entry("test")]  # neither a review nor an approval is left: the code goes on as it is
+
+
 def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]]:
     if isinstance(view.get("range"), Mapping):
         return _after_range(_section(view, "range"))
     design = _section(view, "design_review")
     code = _section(view, "code_review")
     if command == "start":
-        return [entry("questions ask"), entry("questions record"), entry("design")]
+        first = [entry("questions ask"), entry("questions record")]
+        return first if _section(view, "questions").get("round_owed") else [*first, entry("design")]
     if command in QUESTIONS:
-        if view.get("plan_fixed"):  # an answer changed under the code: no plan follows from it
-            return [entry("design review") if _skip(view).get("state") == OWED else _human_approval(view)]
-        return [entry("design")]
+        if view.get("plan_fixed"):
+            return _after_late_answer(view)
+        return [entry("questions ask" if _section(view, "questions").get("round_owed") else "design")]
     if command == "design":
         if _skip(view).get("state") in (SKIPPED, PENDING):
-            return [_human_approval(view), entry("design review"), entry("design")]
+            review = [] if design.get("no_round") else [entry("design review")]
+            return [_human_approval(view), *review, entry("design")]
+        if design.get("no_round"):
+            revise = [] if design.get("final_pass") == "done" else [entry("design")]
+            return [_approval(view), *revise]
         found = [entry("design review")]
         if design.get("final_pass") == "done":
             found.append(_approval(view))
@@ -273,10 +296,9 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         unsettled = _ids(code, "unsettled")
         if unsettled:  # the next round waits for them
             return [entry("triage", ids=unsettled)]
-        found = [entry("review")]
-        if code.get("final_pass") == "done":
-            found.append(_accept(view))
-        return found
+        if code.get("final_pass") != "done":
+            return [entry("review")]
+        return [_accept(view)] if code.get("no_round") else [entry("review"), _accept(view)]
     if command in ("review", "triage"):
         unsettled = _ids(code, "unsettled")
         if unsettled:

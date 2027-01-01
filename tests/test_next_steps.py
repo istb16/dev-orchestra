@@ -60,6 +60,8 @@ class TestTheTable(unittest.TestCase):
         self.assertEqual(
             names(propose(view(), issued("start", 0))), ["questions ask", "questions record", "design"]
         )
+        owed = view(questions={"round_owed": True})
+        self.assertEqual(names(propose(owed, issued("start", 0))), ["questions ask", "questions record"])
 
     def test_questions_asked_something(self):
         for command in ("questions ask", "questions record", "questions answer"):
@@ -72,13 +74,23 @@ class TestTheTable(unittest.TestCase):
     def test_questions_done(self):
         for command in ("questions ask", "questions record", "questions answer"):
             self.assertEqual(propose(view(), issued(command, 0)), [entry("design")])
+            owed = view(questions={"round_owed": True})
+            self.assertEqual(propose(owed, issued(command, 0)), [entry("questions ask")])
 
     def test_after_design(self):
         self.assertEqual(propose(view(), issued("design", 0)), [entry("design review")])
         done = view(design_review={"final_pass": "done"})
-        self.assertEqual(
-            propose(done, issued("design", 0)), [entry("design review"), entry("design approve", gate=True)]
-        )
+        gate = entry("design approve", gate=True)
+        self.assertEqual(propose(done, issued("design", 0)), [entry("design review"), gate])
+        closed = view(design_review={"final_pass": "done", "no_round": True})
+        self.assertEqual(propose(closed, issued("design", 0)), [gate])
+        closed["delegation"] = {"offer": True}
+        self.assertEqual(propose(closed, issued("design", 0)), [entry("design delegate")])
+        closed = view(design_review={"no_round": True})
+        self.assertEqual(propose(closed, issued("design", 0)), [gate, entry("design")])
+        skip = {"state": "skipped", "reason": "why"}
+        found = propose(view(design_review={"no_round": True, "skip": skip}), issued("design", 0))
+        self.assertEqual(names(found), ["design approve", "design"])
 
     def test_after_design_review_and_its_triage(self):
         for command in ("design review", "triage --design"):
@@ -122,6 +134,21 @@ class TestTheTable(unittest.TestCase):
         found = view(plan_fixed=True, design_review={"skip": {"state": "skipped", "reason": "why"}})
         self.assertEqual(names(propose(found, issued("questions answer", 0))), ["design approve"])
 
+    def test_an_answer_given_once_code_is_written(self):
+        gate = entry("design approve", gate=True)
+        closed = {"no_round": True}
+        for sections, expected in (
+            ({}, entry("design review")),
+            ({"design_review": closed}, entry("test")),
+            ({"design_review": {**closed, "final_pass": "done"}}, gate),
+            ({"design_review": {**closed, "reviewed_current_plan": True}}, gate),
+            ({"approval": {"state": "approved"}}, entry("implement")),
+            ({"approval": {"state": "approved"}, "written": True}, entry("test")),
+        ):
+            with self.subTest(sections=sections):
+                found = view(plan_fixed=True, **sections)
+                self.assertEqual(propose(found, issued("questions answer", 0)), [expected])
+
     def test_implement(self):
         self.assertEqual(propose(view(), issued("implement", 0)), [entry("test")])
         self.assertEqual(propose(view(), issued("implement", 7)), [entry("implement", **{"continue": True})])
@@ -133,6 +160,8 @@ class TestTheTable(unittest.TestCase):
         self.assertEqual(propose(view(), issued("test", 0)), [entry("review")])
         done = view(code_review={"final_pass": "done"})
         self.assertEqual(propose(done, issued("test", 0)), [entry("review"), entry("accept", gate=True)])
+        capped = view(code_review={"final_pass": "done", "no_round": True})
+        self.assertEqual(propose(capped, issued("test", 0)), [entry("accept", gate=True)])
 
     def test_after_review_and_triage(self):
         for command in ("review", "triage"):

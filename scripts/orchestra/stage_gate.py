@@ -862,17 +862,8 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
     return None
 
 
-def _design_review(
-    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], store: home_state.Store
-) -> Union[Refusal, DesignRound]:
-    """The refusal, or the round the row let run -- which the handler then runs (:func:`evaluate`)."""
-    design = _design(workspace, state, level=loaded.gate_level())
-    if not design.plan_text:
-        return Refusal(EXIT_REFUSED, "no plan to review: run `design` first")
-    try:
-        planned = design_round(workspace, state, store, design)
-    except ReviewError as exc:
-        return Refusal(EXIT_REFUSED, str(exc))
+def _design_round_refusal(loaded: LoadedConfig, design: _Design, planned: DesignRound) -> Optional[Refusal]:
+    """Why the plan gets no other round: it had one, or the cap is reached."""
     if design.of_current_plan and not planned.retry:
         if planned.running:
             return Refusal(
@@ -889,6 +880,40 @@ def _design_review(
             "that reached the limit still gets its revision; only the re-review is refused."
             % (planned.iteration, cap),
         )
+    return None
+
+
+def design_round_closed(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    state: Dict[str, Any],
+    store: home_state.Store,
+    design: _Design,
+) -> bool:
+    """Whether ``design review`` would refuse another round of the plan as it is, for the proposal."""
+    if not design.plan_text:
+        return False
+    try:
+        planned = design_round(workspace, state, store, design)
+    except ReviewError:
+        return False
+    return _design_round_refusal(loaded, design, planned) is not None
+
+
+def _design_review(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], store: home_state.Store
+) -> Union[Refusal, DesignRound]:
+    """The refusal, or the round the row let run -- which the handler then runs (:func:`evaluate`)."""
+    design = _design(workspace, state, level=loaded.gate_level())
+    if not design.plan_text:
+        return Refusal(EXIT_REFUSED, "no plan to review: run `design` first")
+    try:
+        planned = design_round(workspace, state, store, design)
+    except ReviewError as exc:
+        return Refusal(EXIT_REFUSED, str(exc))
+    refusal = _design_round_refusal(loaded, design, planned)
+    if refusal:
+        return refusal
     spent = ledger_mod.book_of(workspace, loaded).runtime_refusal()
     if spent:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "refusing to run the design review: %s" % spent)
@@ -1322,6 +1347,12 @@ def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, An
     incremental = bool(loaded.review_settings().get("incremental_rounds", True))
     cap = loaded.code_max_iterations() + (1 if recheck and loaded.whole_change_recheck() else 0)
     return CodeRound(iteration, cap, lineage, tree, recheck, incremental)
+
+
+def code_round_capped(workspace: ws.Workspace, loaded: LoadedConfig) -> bool:
+    """Whether ``review`` would refuse the working tree at the round cap, for the proposal."""
+    planned = code_round(workspace, loaded, code_report(workspace), ws.write_tree(workspace.root) or "")
+    return planned.iteration > planned.cap
 
 
 def review_seats(cast: Mapping[str, Any]) -> str:

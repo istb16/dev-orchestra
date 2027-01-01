@@ -130,8 +130,8 @@ DELEGATED_NOTE = (
     "again at once"
 )
 
-#: The drivable commands, first wins. ``design delegate`` is before ``design review``: after the last
-#: permitted revision both are proposed, and another round would be over the cap.
+#: The drivable commands, first wins. ``design delegate`` is before ``design review`` and ``design``:
+#: where it is proposed beside them, the plan can be approved as it is.
 PRECEDENCE: Tuple[str, ...] = (
     "questions ask",
     DELEGATE,

@@ -523,7 +523,7 @@ class TestLeftToTheHuman(DelegateCase):
         self.triage_design("accepted")
         self.reply("architect", PLAN + "\nThe word is `changed`.\n")
         self.ok("design")
-        self.assertEqual(self.proposed(), ["design review", "design delegate"])
+        self.assertEqual(self.proposed(), ["design delegate"])
         found = drive.choose(ws.read_json(self.workspace().next_path), lambda: [])
         self.assertEqual(found, drive.Pick("design delegate", {}))
         code, said = self.drive()
