@@ -216,12 +216,17 @@ class TestDoctor(DoctorCase):
         self.assertIn("doctor: 1 problem", out)
 
     def test_stale_hooks_are_a_problem(self):
-        for state in (claude_hooks.STATUS_STALE, claude_hooks.STATUS_UNREADABLE):
-            reported = {"status": state}
-            with self.subTest(state=state), mock.patch.object(claude_hooks, "status", return_value=reported):
-                out = self.doctor(1)
-                self.assertIn("problem hooks: the reply-language hooks are %s:" % state, out)
-                self.assertIn("run `hooks install`", out)
+        reported = {"status": claude_hooks.STATUS_STALE}
+        with mock.patch.object(claude_hooks, "status", return_value=reported):
+            out = self.doctor(1)
+        self.assertIn("problem hooks: the reply-language hooks are stale: run `hooks install`", out)
+
+    def test_unreadable_claude_settings_are_a_problem_with_the_reason(self):
+        reported = {"status": claude_hooks.STATUS_UNREADABLE, "error": "settings.json is not valid JSON"}
+        with mock.patch.object(claude_hooks, "status", return_value=reported):
+            out = self.doctor(1)
+        self.assertIn("the reply-language hooks cannot be checked: settings.json is not valid JSON", out)
+        self.assertNotIn("run `hooks install`", out)
 
     def test_a_configuration_file_that_is_not_utf_8_or_cannot_be_opened_is_named(self):
         path = self.write(".dev-orchestra.yaml", "")

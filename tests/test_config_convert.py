@@ -368,6 +368,13 @@ class TestFiles(IsolatedCase):
         self.untouched(original)
         self.assertEqual(sorted(os.listdir(self.project)), before)
 
+    @unittest.skipIf(os.name == "nt", "a file has no such mode on Windows")
+    def test_the_new_global_file_is_no_more_open_than_the_original(self):
+        self.put(self.old_global, self.OLD)
+        os.chmod(self.old_global, 0o600)
+        self.show()
+        self.assertEqual(stat.S_IMODE(os.stat(self.new_global).st_mode), 0o600)
+
     def test_a_project_file_is_converted_over_the_global_one(self):
         """What beat a project's old key in 1.x still does; what it beat there does not."""
         level, interval = "optimization:\n  level: quality\n", "progress:\n  interval_seconds: 60\n"
@@ -457,6 +464,12 @@ class TestFiles(IsolatedCase):
             self.assertEqual(config_convert.before_load(self.project), "")
         self.assertIn("a scope stop is recorded", said.call_args[0][0])
         self.untouched(original)
+        os.remove(self.path)
+        self.put(self.old_global, self.OLD)
+        with stop, mock.patch.object(config_convert, "err") as said:
+            self.assertEqual(config_convert.before_load(self.project), "")
+        self.assertIn("%s is a 1.x configuration file" % self.old_global, said.call_args[0][0])
+        self.assertIsNone(self.read(self.new_global))
 
     def test_the_lock_of_config_set_is_taken(self):
         original = self.put(self.path, self.OLD)

@@ -18,6 +18,7 @@ import copy
 import os
 import re
 import shutil
+import stat
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import atomic_file, config_paths, home_state, miniyaml
@@ -497,6 +498,8 @@ def before_load(start: str) -> str:
                     _not_yet(project, "a scope stop is recorded")
                     + ". To clear the stop first, move the file away until then"
                 )
+            else:
+                err(_not_yet(old_global, "a scope stop is recorded"))
             return ""
         live = home_state.live_markers(store)
         if live:
@@ -544,6 +547,9 @@ def _convert_global(source: str) -> None:
             return
         converted = convert(data, "global")
         config_mod.write_config_text(target, _rendered(target, converted, "global"))
+        # No more open than the original, which may be the user's alone.
+        mode = os.stat(target).st_mode & os.stat(source).st_mode
+        os.chmod(target, stat.S_IMODE(mode) | stat.S_IRUSR | stat.S_IWUSR)
     except (config_mod.ConfigError, OSError) as exc:
         why = str(exc).removeprefix(source + ": ")
         raise _Refused("%s. Going on without it" % why) from None

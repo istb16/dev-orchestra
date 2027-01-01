@@ -68,6 +68,17 @@ class TestTheHooksCommands(IsolatedCase):
             run_cli("hooks", "install")
         self.assertFalse(os.path.exists(self.settings))
 
+    def test_settings_that_cannot_be_written_back_are_refused(self):
+        raw = b'{"a": "\\ud800"}'
+        with open(self.settings, "wb") as handle:
+            handle.write(raw)
+        code, _, err = run_cli("hooks", "install")
+        self.assertEqual(code, 2)
+        self.assertIn("is not valid Unicode", err)
+        with open(self.settings, "rb") as handle:
+            self.assertEqual(handle.read(), raw)
+        self.assertEqual(os.listdir(self.claude_dir), ["settings.json"])
+
     def test_unreadable_settings_exit_2(self):
         with open(self.settings, "w", encoding="utf-8") as handle:
             handle.write("{not json")
