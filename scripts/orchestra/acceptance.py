@@ -38,8 +38,8 @@ ORCHESTRATOR_ONLY = "orchestrator-only"
 CHANGED = "changed"
 UNKNOWN = "unknown"
 
-#: Why the reviewed tree is not known: the last snapshot kept none.
-REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: review.incremental_rounds off)"
+#: Why the reviewed tree is not known: no snapshot on disk names one.
+REVIEWED_UNKNOWN = "unknown (no review snapshot with a tree is recorded)"
 
 #: Why the tested tree is not known: the newest test result carries none.
 TESTED_UNKNOWN = "unknown (the last test result does not say which tree it ran on)"

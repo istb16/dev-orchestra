@@ -191,8 +191,8 @@ def _invocation(job: Dict[str, Any]) -> Optional[interventions.Invocation]:
 
 def _view(
     workspace: ws.Workspace, ctx: Optional[stage_context.Context], command: str, code: int
-) -> Dict[str, Any]:
-    """The view ``next_steps.propose`` reads (``proposal_view``); empty when it cannot be built."""
+) -> Optional[Dict[str, Any]]:
+    """The view ``next_steps.propose`` reads (``proposal_view``); None when it cannot be built."""
     from . import proposal_view as view_mod  # lazy: only a worker that concludes reads it
 
     try:
@@ -203,8 +203,9 @@ def _view(
                 workspace.root, workspace.workflow, container=workspace.container
             )
         return view_mod.proposal_view(ctx, command, code)
-    except Exception:  # a view that cannot be built proposes from nothing
-        return {}
+    except Exception as exc:  # a view that cannot be built proposes nothing
+        err("worker: the next step could not be worked out: %s" % exc)
+        return None
 
 
 def conclude(
@@ -225,16 +226,18 @@ def conclude(
     if invocation is None:
         return
     job_id = os.path.splitext(os.path.basename(job_file))[0]
+    view = _view(workspace, ctx, invocation.command, code)
     try:
         interventions.conclude(
             workspace,
             code,
-            view=_view(workspace, ctx, invocation.command, code),
+            view=view or {},
+            no_view=view is None,
             job=job_id,
             worker=True,
             invocation=invocation,
         )
-    except records.RecordsError as exc:
+    except (records.RecordsError, OSError) as exc:
         err("worker: the stage's records were not written: %s" % exc)
 
 

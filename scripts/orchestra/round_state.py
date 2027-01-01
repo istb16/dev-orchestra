@@ -77,13 +77,17 @@ def _ran_since_last_round(
 
 
 def approved_as_recorded(info: Dict[str, Any]) -> bool:
-    """Whether the recorded approval covers this plan and this design round.
+    """Whether the recorded approval covers this plan, this design round and the answers as they are.
 
     Read from the record rather than from ``state``: with
     approval not required the state is ``not-required`` whatever was
     recorded, and a plan the user did approve is still one they approved.
     """
-    return info.get("matches_current_plan") is True and info.get("reviewed_since_approval") is False
+    return (
+        info.get("matches_current_plan") is True
+        and info.get("reviewed_since_approval") is False
+        and info.get("stale_reason") != approval_mod.DECISIONS_CHANGED
+    )
 
 
 def _design_final_pass(

@@ -94,6 +94,11 @@ class TestDesignFinalPass(unittest.TestCase):
         for info in (
             {"matches_current_plan": True},
             {"matches_current_plan": False, "reviewed_since_approval": False},
+            {
+                "matches_current_plan": True,
+                "reviewed_since_approval": False,
+                "stale_reason": "decisions-changed",
+            },
         ):
             with self.subTest(info=info):
                 self.assertFalse(round_state.approved_as_recorded(info))

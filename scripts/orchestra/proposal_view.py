@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import casting, fix_check, next_steps, pipeline, project_store, stage_gate, stop_kinds, sweep_file
+from . import questions as questions_mod
 from . import status as status_mod
 from . import workspace as ws
 from .stage_context import Context
@@ -78,17 +79,22 @@ def _full_view(ctx: Context, command: str, done: bool) -> Dict[str, Any]:
     view["design_review"]["accepted"] = [str(f.get("id")) for f in accepted]
     needed = (view["design_review"]["skip"] or {}).get("state", stage_gate.OWED)
     view["delegation"] = {"offer": stage_gate.delegation_open(loaded, state, design.digest, needed)}
-    cast = status_mod.cast_section(ctx)[0]
-    # ``design`` refuses to revise a plan code was written under.
-    if cast is not None and casting.recorded_skip(cast) is not None and stage_gate.implement_recorded(state):
+    view["questions"]["round_owed"] = questions_mod.round_owed(loaded, workspace)
+    if stage_gate.implement_recorded(state):  # ``design`` refuses to revise a plan code was written under
         view["plan_fixed"] = True
+    asked = command in next_steps.QUESTIONS
+    if (command == "design" or asked) and ctx.store is not None:
+        if stage_gate.design_round_closed(workspace, loaded, state, ctx.store, design):
+            view["design_review"]["no_round"] = True
+    if command == "test" and stage_gate.code_round_capped(workspace, loaded):
+        view["code_review"]["no_round"] = True
     view["whole_change_owed"] = (
         command in ("review", "triage")
         and bool(stage_gate.code_report(workspace).get("snapshot"))
         and stage_gate.whole_change_owed(workspace, loaded)
     )
     # An approval given again goes back to the step the written code was on.
-    view["written"] = command == "design approve" and stage_gate.written(workspace, state)
+    view["written"] = (command == "design approve" or asked) and stage_gate.written(workspace, state)
     if view["written"]:
         if stage_gate.fix_due(workspace, loaded, state):
             view["fix_due"] = True
