@@ -537,6 +537,17 @@ class TestRunGuards(RoleCase):
         result = self.probing_run(MockProvider(), "fixer", base.MODE_IMPLEMENT, cwd=linked)
         self.assertTrue(result.ok, result.stderr)
 
+    def test_a_git_dir_whose_path_is_not_utf8_is_still_read(self):
+        tree = os.path.join(self.tmp, "tree")
+        os.makedirs(tree)
+        with open(os.path.join(tree, ".git"), "wb") as handle:
+            handle.write(b"gitdir: /repo\xff/.git/worktrees/tree\n")
+        wanted = os.path.normpath(os.path.join(tree, "/repo\udcff/.git/worktrees/tree", "commondir"))
+        real = os.path.isfile
+        with mock.patch("os.path.isfile", side_effect=lambda path: path == wanted or real(path)):
+            self.assertTrue(base.linked_worktree(tree))
+        self.assertFalse(base.linked_worktree(tree))
+
     def test_a_submodule_is_not_a_linked_worktree(self):
         modules = os.path.join(self.tmp, "repo", ".git", "modules", "sub")
         os.makedirs(modules)

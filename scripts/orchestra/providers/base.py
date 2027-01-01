@@ -19,7 +19,7 @@ import sys
 import tempfile
 from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
-from .. import activity, clocks, execution, execution_launch, push_guard, roles, verified
+from .. import activity, clocks, execution, execution_launch, git_pointers, push_guard, roles, verified
 from ..roles import MODE_IMPLEMENT, MODE_PLAN, MODE_REVIEW, READ_ONLY_MODES
 from ..workspace import redact
 
@@ -560,38 +560,17 @@ class AuthProbe(NamedTuple):
     detail: str
 
 
-def _git_marker(cwd: str) -> Optional[str]:
-    """The directory holding the ``.git`` of the work tree ``cwd`` is in, or
-    None. Read from the filesystem: a run is gated before any git call."""
-    return push_guard.work_tree_top(cwd)
-
-
 def linked_worktree(cwd: str) -> bool:
-    """Whether ``cwd`` is inside a linked worktree (``git worktree add``):
-    its ``.git`` is a file naming a git dir with a ``commondir``. A
-    submodule's ``.git`` file names one without, and a main worktree has a
-    ``.git`` directory."""
-    top = _git_marker(cwd)
-    if top is None:
-        return False
-    marker = os.path.join(top, ".git")
-    if not os.path.isfile(marker):
-        return False
-    try:
-        with open(marker, "r", encoding="utf-8", errors="replace") as handle:
-            first = handle.readline().strip()
-    except OSError:
-        return False
-    if not first.startswith("gitdir:"):
-        return False
-    git_dir = os.path.normpath(os.path.join(top, first[len("gitdir:") :].strip()))
-    return os.path.isfile(os.path.join(git_dir, "commondir"))
+    """Whether ``cwd`` is inside a linked worktree (``git worktree add``).
+    Read from the filesystem: a run is gated before any git call."""
+    top = push_guard.work_tree_top(cwd)
+    return top is not None and git_pointers.is_linked(top)
 
 
 def writable_roots(cwd: str) -> List[str]:
     """What a writing role may write: ``cwd`` and the top of its work tree."""
     found = [os.path.abspath(cwd)]
-    top = _git_marker(cwd)
+    top = push_guard.work_tree_top(cwd)
     if top is not None and top not in found:
         found.append(top)
     return found
