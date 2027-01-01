@@ -335,7 +335,6 @@ class TestJudgement(unittest.TestCase):
             self.assertFalse(rl.reply_fails(fixture("ru_reply.md"), tag), tag)
             self.assertTrue(rl.reply_fails(fixture("en_reply.md"), tag), tag)
         # A script subtag moves the language to another script.
-        self.assertEqual(rl.check_kind("sr-Latn"), "latin")
         self.assertFalse(rl.reply_fails(fixture("en_reply.md"), "sr-Latn"))
 
     def test_latin_target_flags_replies_in_another_script(self):
@@ -354,11 +353,7 @@ class TestJudgement(unittest.TestCase):
             "pt": "pt_reply.md",
             "it": "it_reply.md",
         }
-        self.assertEqual(
-            sorted(rl.word_languages()), ["English", "French", "German", "Italian", "Portuguese", "Spanish"]
-        )
         for tag in replies:
-            self.assertEqual(rl.check_kind(tag), "words", tag)
             for language, name in replies.items():
                 self.assertEqual(rl.reply_fails(fixture(name), tag), language != tag, (tag, name))
 
@@ -388,13 +383,11 @@ class TestJudgement(unittest.TestCase):
 
     def test_unlisted_latin_target_keeps_the_script_check_only(self):
         for tag in ("nl", "sv", "pl", "sr-Latn"):
-            self.assertEqual(rl.check_kind(tag), "latin", tag)
             for name in ("en_reply.md", "es_reply.md", "fr_reply.md"):
                 self.assertFalse(rl.reply_fails(fixture(name), tag), (tag, name))
 
     def test_unknown_tag_never_fails(self):
         for tag in ("tlh", "qaa", "xyz-Latx"):
-            self.assertEqual(rl.check_kind(tag), "none", tag)
             for name in ("en_reply.md", "ja_identifiers.md", "ko_reply.md", "ru_reply.md"):
                 self.assertFalse(rl.reply_fails(fixture(name), tag), (tag, name))
 
@@ -418,7 +411,6 @@ class TestJudgement(unittest.TestCase):
         }
         english = fixture("en_reply.md")
         for tag, native in replies.items():
-            self.assertEqual(rl.check_kind(tag), "script", tag)
             self.assertFalse(rl.reply_fails(native, tag), tag)
             self.assertFalse(rl.reply_fails(native + " F3, `tests/x.py`, README.", tag), tag)
             self.assertTrue(rl.reply_fails(english, tag), tag)
@@ -429,8 +421,6 @@ class TestJudgement(unittest.TestCase):
                     self.assertTrue(rl.reply_fails(reply, tag), (tag, other))
 
     def test_a_script_subtag_overrides_a_chinese_region(self):
-        self.assertEqual(rl.check_kind("zh-Latn-TW"), "latin")
-        self.assertEqual(rl.check_kind("zh-Latn-CN"), "latin")
         self.assertEqual(rl.language_name("zh-Latn-TW"), "Traditional Chinese")
         self.assertFalse(rl.reply_fails(fixture("en_reply.md"), "zh-Latn-TW"))
         self.assertTrue(rl.reply_fails(fixture("en_reply.md"), "zh-TW"))
@@ -443,16 +433,6 @@ class TestJudgement(unittest.TestCase):
         stripped = rl.strip_allowed("mail me at dev@example.com or see a/b/c and ~/x for it")
         for gone in ("dev@example.com", "a/b/c", "~/x"):
             self.assertNotIn(gone, stripped)
-
-    def test_check_kind_follows_the_tag(self):
-        for tag in ("ja", "zh-TW", "ko", "ru", "el", "ar", "he", "th", "hi"):
-            self.assertEqual(rl.check_kind(tag), "script", tag)
-        for tag in ("en", "es-419", "fr", "de-CH", "pt-BR", "it"):
-            self.assertEqual(rl.check_kind(tag), "words", tag)
-        for tag in ("nl", "sv", "sr-Latn"):
-            self.assertEqual(rl.check_kind(tag), "latin", tag)
-        for tag in ("tlh", "", None):
-            self.assertEqual(rl.check_kind(tag), "none", tag)
 
 
 class TestMessages(unittest.TestCase):

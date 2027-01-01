@@ -13,7 +13,7 @@ byte-identical, but for ``capped_revision_from`` and
 ``fixed_since_last_round``, which 2.0 adds beside them, and the
 ``rewriting`` argument of ``design_final_pass_from``, which only ``design
 approve`` passes. The design half came with T2 PR 1; the code
-half -- ``code_loop_decision``, ``recheck_next``, ``code_round_cap``,
+half -- ``code_loop_decision``, ``recheck_next``,
 ``_code_final_pass`` and ``code_final_pass_from`` -- with PR 2, which
 ``review``, ``fix`` and ``accept`` read.
 """
@@ -254,18 +254,6 @@ def recheck_next(
         return False
     iteration = int(data.get("iteration", 0) or 0)
     return code_loop_decision(loaded, meta, data, iteration, loaded.code_max_iterations()).recheck_next
-
-
-def code_round_cap(loaded: config_mod.LoadedConfig, meta: Any) -> int:
-    """``review_loop.round_cap`` for the snapshot ``meta``: the highest round it may run.
-
-    ``review run`` passes the snapshot on disk, the round about to run;
-    ``status`` passes the report's ``snapshot``, the round it reports, so
-    retaking a snapshot does not change the cap of a round already reviewed.
-    """
-    return review_loop.round_cap(
-        loaded.whole_change_recheck(), meta if isinstance(meta, dict) else {}, loaded.code_max_iterations()
-    )
 
 
 def _code_final_pass(

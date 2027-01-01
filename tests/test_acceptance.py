@@ -361,32 +361,7 @@ class TestSurvival(AcceptanceCase):
         self.assertIn(approval.STAGE, state)
 
 
-class TestCurrent(AcceptanceCase):
-    def test_matching_and_changed(self):
-        self.accept()
-        info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIs(info["matches_working_tree"], True)
-        self.assertEqual(info["changed_since"], [])
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], ["app.py"])
-
-    def test_git_failing_is_none(self):
-        self.accept()
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        with mock.patch.object(acceptance, "diff_paths", return_value=None):
-            info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIsNone(info["matches_working_tree"])
-        self.assertIsNone(info["changed_since"])
-        with mock.patch.object(acceptance, "working_tree", return_value=""):
-            info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIsNone(info["matches_working_tree"])
-
+class TestCheck(AcceptanceCase):
     def track_the_workspace(self):
         self.workspace.record_event("implementer", "ok")
         self.git("add", "-f", self.workspace.relative(self.workspace.dir))
@@ -396,9 +371,6 @@ class TestCurrent(AcceptanceCase):
         self.track_the_workspace()
         entry, _ = self.accept()
         self.assertNotEqual(self.tree(), entry["tree"])  # record() rewrote the tracked state.json
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], True)
-        self.assertEqual(info["changed_since"], [])
         # Committing the record makes the commit's tree differ too: still a match.
         self.commit_all("accepted")
         head = acceptance.resolve_tree(self.root, "HEAD")
@@ -409,9 +381,6 @@ class TestCurrent(AcceptanceCase):
         self.track_the_workspace()
         entry, _ = self.accept()
         self.write("app.py", "def add(a, b):\n    return a - b\n")
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], ["app.py"])
         self.commit_all("changed")
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(
@@ -422,9 +391,6 @@ class TestCurrent(AcceptanceCase):
         self.track_the_workspace()
         entry, _ = self.accept()
         self.write(CONFIG, "version: 1\n")
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], [CONFIG])
         self.commit_all("config")
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(acceptance.check(self.workspace, entry, head), {"matches": False, "files": [CONFIG]})
@@ -442,10 +408,6 @@ class TestCurrent(AcceptanceCase):
             self.write(name, "{}\n")
             self.git("add", "-f", name)
         self.git("commit", "-qm", "shared workspace files")
-        # Once tracked they are in the working tree too, and status counts them.
-        info = present(acceptance.current(self.workspace))
-        self.assertIs(info["matches_working_tree"], False)
-        self.assertEqual(info["changed_since"], sorted(shared))
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(
             acceptance.check(self.workspace, entry, head), {"matches": False, "files": sorted(shared)}
@@ -463,23 +425,13 @@ class TestCurrent(AcceptanceCase):
         inside = dir_name + "/state.json"
         self.assertEqual(acceptance.outside_workspace(self.workspace, [inside, "app.py"]), ["app.py"])
 
-    def test_no_acceptance_writes_no_tree(self):
-        with mock.patch.object(acceptance, "working_tree") as written:
-            self.assertIsNone(acceptance.current(self.workspace))
-        written.assert_not_called()
-
 
 class TestMalformedKey(AcceptanceCase):
     def assert_no_acceptance(self, value):
         state = self.state()
         state[acceptance.STAGE] = value
         self.workspace.write_state(state)
-        state = self.state()
-        self.assertIsNone(acceptance.entry_of(state))
-        with mock.patch.object(acceptance, "working_tree") as written:
-            self.assertIsNone(acceptance.current(self.workspace, state))
-            self.assertIsNone(acceptance.current(self.workspace))
-        written.assert_not_called()
+        self.assertIsNone(acceptance.entry_of(self.state()))
 
     def test_a_string_is_no_acceptance(self):
         self.assert_no_acceptance("x")
@@ -492,7 +444,6 @@ class TestMalformedKey(AcceptanceCase):
     def test_a_forged_event_is_no_acceptance(self):
         self.workspace.record_event(acceptance.STAGE, "accepted", {"tree": self.tree()})
         self.assertIsNone(acceptance.entry_of(self.state()))
-        self.assertIsNone(acceptance.current(self.workspace))
 
 
 class TestResolveTree(AcceptanceCase):
@@ -647,29 +598,6 @@ class TestDirtySubmodule(AcceptanceCase):
         self.write("vendor/lib.py", "x = 2\n")
         self.assertEqual(acceptance.dirty_submodules(self.root), ["vendor"])
 
-    def test_current_does_not_say_the_tree_matches_over_submodule_edits(self):
-        self.make_submodule()
-        self.accept()
-        before = acceptance.current(self.workspace)
-        assert before is not None
-        self.assertIs(before["matches_working_tree"], True)
-        self.assertEqual(before["dirty_submodules"], [])
-        self.write("vendor/lib.py", "x = 2\n")
-        after = acceptance.current(self.workspace)
-        assert after is not None
-        self.assertIsNone(after["matches_working_tree"])
-        self.assertIsNone(after["changed_since"])
-        self.assertEqual(after["dirty_submodules"], ["vendor"])
-
-    def test_current_with_submodules_git_cannot_check_is_not_a_match(self):
-        self.accept()
-        with mock.patch.object(acceptance, "dirty_submodules", return_value=None):
-            info = acceptance.current(self.workspace)
-        assert info is not None
-        self.assertIsNone(info["matches_working_tree"])
-        self.assertIsNone(info["changed_since"])
-        self.assertIsNone(info["dirty_submodules"])
-
 
 # --------------------------------------------------------------------------- the command
 
@@ -759,7 +687,6 @@ class TestAcceptCommand(CommandCase):
 class TestForgedEvent(CommandCase):
     def test_an_event_appended_by_hand_is_no_acceptance(self):
         self.workspace().record_event(acceptance.STAGE, "accepted", {"tree": self.tree()})
-        self.assertIsNone(acceptance.current(self.workspace()))
         code, out, err = run_cli("status", "--json")
         self.assertEqual(code, 0, err)
         self.assertIsNone(json.loads(out)["acceptance"])

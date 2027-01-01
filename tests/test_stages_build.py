@@ -1663,8 +1663,9 @@ class TestTemplates(unittest.TestCase):
 
     def test_no_forbidden_word(self):
         for name, text in (
-            ("implementer", stages_build.IMPLEMENTER_TEMPLATE),
-            ("fixer", stages_build.FIXER_TEMPLATE),
+            ("implementer", stages_build.IMPLEMENTER_INTRO + "\n" + stages_build.IMPLEMENTER_FINISH),
+            ("fixer", stages_build.FIXER_INTRO + "\n" + stages_build.FIXER_FINISH),
+            ("conflicts", prompts.CONFLICTS_RULE),
         ):
             for phrase in ("commit", "push", "merge", "save to", "write to"):
                 with self.subTest(template=name, phrase=phrase):

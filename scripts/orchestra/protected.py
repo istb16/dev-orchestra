@@ -250,8 +250,3 @@ def command_files(commands: Iterable[Sequence[str]]) -> List[str]:
             if parts and "/".join(parts) not in found:
                 found.append("/".join(parts))
     return found
-
-
-def describe(found: Sequence["tuple[str, str]"]) -> List[str]:
-    """``path (protected: why)`` lines for a stop's detail."""
-    return ["%s (protected: %s)" % (path, why) for path, why in found]

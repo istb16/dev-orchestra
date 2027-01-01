@@ -229,14 +229,6 @@ class TestFencedEvidence(IsolatedCase):
         self.assertEqual([f["file"] for f in findings], ["a.py", "b.py"])
         self.assertEqual(findings[0]["evidence"], "```\nx = 1\n```")
 
-    def test_fix_brief_hands_the_code_over_in_its_shape(self):
-        findings = review_mod.parse_findings(FENCED_FINDING, "r1")
-        data = {"findings": review_consolidation.consolidate_findings(findings)}
-        data["findings"][0]["triage"] = "accepted"
-        brief = review_mod.render_fix_brief(data)
-        code = "\n  # the last row is never added\n  for row in rows[:-1]:\n      total += row\n"
-        self.assertIn(code, brief)
-
     def fence_depths(self, markdown):
         """How deep each fence in ``markdown`` sits, failing on one that never closes.
 
@@ -274,14 +266,6 @@ class TestFencedEvidence(IsolatedCase):
         data["findings"][0]["triage"] = "accepted"
         return data
 
-    def test_fix_brief_keeps_the_fences_inside_the_list_item(self):
-        """At column 0 the code ended the list, and its closing fence was read
-        as opening a new one."""
-        brief = review_mod.render_fix_brief(self.accepted("r1"))
-        self.assertIn("- Evidence:\n  ```python\n", brief)
-        self.assertIn("- Fix:\n  iterate over every row\n  ~~~~\n", brief)
-        self.assertEqual(self.fence_depths(brief), [2, 2])
-
     def test_consolidated_md_keeps_the_fences_inside_the_list_items(self):
         """#259: with one merged report the fences no longer paired up, and
         everything after them read as code."""
@@ -297,7 +281,6 @@ class TestFencedEvidence(IsolatedCase):
         findings = review_mod.parse_findings(FINDING_A, "r1")
         data = {"findings": review_consolidation.consolidate_findings(findings)}
         data["findings"][0]["triage"] = "accepted"
-        self.assertIn("- Evidence: user.profile.name\n", review_mod.render_fix_brief(data))
         self.assertIn("- Evidence: user.profile.name\n", review_mod.render_consolidation(data))
 
 
@@ -440,10 +423,10 @@ class TestTriage(IsolatedCase):
         accepted = review_mod.accepted_findings(data)
         self.assertEqual([f["id"] for f in accepted], ["F1"])
 
-    def test_rejected_findings_are_excluded_from_the_fix_brief(self):
+    def test_rejected_findings_are_not_accepted(self):
         data = self._data()
         review_mod.set_triage(data, "F1", "rejected", "false positive")
-        self.assertIn("Nothing to fix", review_mod.render_fix_brief(data))
+        self.assertEqual(review_mod.accepted_findings(data), [])
 
     def test_unknown_status_is_rejected(self):
         with self.assertRaises(review_mod.ReviewError):
@@ -471,15 +454,6 @@ class TestTriage(IsolatedCase):
 
     def test_an_untriaged_finding_carries_no_stamp(self):
         self.assertNotIn("triage_set_at", self._data()["findings"][0])
-
-    def test_the_brief_heading_can_ask_for_a_revision_instead_of_a_fix(self):
-        data = self._data()
-        review_mod.set_triage(data, "F1", "accepted")
-        brief = review_mod.render_fix_brief(data, "Revise the plan to address these accepted findings")
-        self.assertIn("# Revise the plan to address these accepted findings", brief)
-        self.assertNotIn("Fix these accepted findings", brief)
-        # The items below the heading are the same either way.
-        self.assertIn("F1", brief)
 
 
 class TestDuplicateCandidates(IsolatedCase):
@@ -770,7 +744,7 @@ class TestFanOut(IsolatedCase):
 
     def test_findings_from_reports_are_deduplicated(self):
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1", "r2"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1", "r2"])
         self.assertEqual(len(findings), 2)
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         self.assertEqual(data["counts"]["findings_total"], 1)
@@ -781,12 +755,12 @@ class TestFanOut(IsolatedCase):
         """`os.path.isfile` can miss a report mid-rename (#358)."""
         review_mod.run_reviews([reviewer("r1"), reviewer("r2")], self.workspace)
         with mock.patch("os.path.isfile", return_value=False):
-            findings = review_mod.collect_reports(self.workspace, ["r1", "r2", "absent"])
+            findings, _ = review_mod.read_reports(self.workspace, ["r1", "r2", "absent"])
         self.assertEqual(len(findings), 2)
 
     def test_triage_survives_reconsolidation(self):
         runs = review_mod.run_reviews([reviewer("r1")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1"])
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         review_mod.set_triage(data, "F1", "accepted", "verified")
         ws.write_json(self.workspace.consolidated_json_path, data)
@@ -796,7 +770,7 @@ class TestFanOut(IsolatedCase):
 
     def test_the_decision_stamp_is_carried_with_the_decision(self):
         runs = review_mod.run_reviews([reviewer("r1")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1"])
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         review_mod.set_triage(data, "F1", "accepted")
         stamped = data["findings"][0]["triage_set_at"]
@@ -808,7 +782,7 @@ class TestFanOut(IsolatedCase):
     def test_a_carried_finding_never_decided_gets_no_stamp(self):
         """Its absence is what tells a rebuilt default from a decision."""
         runs = review_mod.run_reviews([reviewer("r1")], self.workspace)
-        findings = review_mod.collect_reports(self.workspace, ["r1"])
+        findings, _ = review_mod.read_reports(self.workspace, ["r1"])
         data = review_mod.build_consolidation(self.workspace, [r.to_dict() for r in runs], findings)
         self.assertNotIn("triage_set_at", data["findings"][0])
         self.assertEqual(data["findings"][0]["triage"], "needs-triage")
@@ -1148,6 +1122,12 @@ Record which channel an order came from.
 """
 
 
+def create_design_snapshot(workspace: ws.Workspace, plan: str, request: str = "") -> dict:
+    """Hash the plan and freeze it, as ``design review`` does."""
+    plan_text, _, digest = review_mod.design_digest(workspace, plan, request)
+    return review_mod.write_design_snapshot(workspace, plan, request, plan_text, digest)
+
+
 class TestDesignSnapshot(IsolatedCase):
     """Freezing the plan. No git: there is no diff to take."""
 
@@ -1160,48 +1140,48 @@ class TestDesignSnapshot(IsolatedCase):
         ws.write_text(self.request, REQUEST)
 
     def test_the_plan_is_frozen_as_markdown(self):
-        meta = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        meta = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(meta["strategy"], "plan")
         self.assertTrue(self.workspace.snapshot_path.endswith("review-target.md"))
         self.assertEqual(ws.read_text(self.workspace.snapshot_path), PLAN)
 
     def test_the_same_plan_and_request_hash_the_same(self):
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
-        second = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
+        second = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(first["sha256"], second["sha256"])
 
     def test_rewriting_the_plan_changes_the_hash(self):
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
         ws.write_text(self.plan, PLAN + "\nBackfill it first.\n")
-        second = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        second = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertNotEqual(first["sha256"], second["sha256"])
 
     def test_a_different_request_is_a_different_review(self):
         """The same plan answering a different question is not the same round."""
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
         ws.write_text(self.request, REQUEST + "\nAnd keep the v1 API.\n")
-        second = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        second = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertNotEqual(first["sha256"], second["sha256"])
 
     def test_previous_sha_is_only_set_once_the_plan_has_moved_on(self):
-        first = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        first = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(first["previous_sha"], "")
         ws.write_json(self.workspace.consolidated_json_path, {"snapshot": {"sha256": first["sha256"]}})
-        same = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        same = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(same["previous_sha"], "")
         ws.write_text(self.plan, PLAN + "\nBackfill it first.\n")
-        revised = review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+        revised = create_design_snapshot(self.workspace, self.plan, self.request)
         self.assertEqual(revised["previous_sha"], first["sha256"])
 
     def test_no_plan_names_the_stage_that_writes_one(self):
         with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.create_design_snapshot(self.workspace, os.path.join(self.tmp, "absent.md"))
+            create_design_snapshot(self.workspace, os.path.join(self.tmp, "absent.md"))
         self.assertIn("run the architect first", str(ctx.exception))
 
     def test_an_empty_plan_is_the_same_failure(self):
         ws.write_text(self.plan, "\n\n")
         with self.assertRaises(review_mod.ReviewError):
-            review_mod.create_design_snapshot(self.workspace, self.plan, self.request)
+            create_design_snapshot(self.workspace, self.plan, self.request)
 
 
 class TestDesignReviewPrompt(IsolatedCase):
@@ -1916,7 +1896,7 @@ class PlanSectionTest(unittest.TestCase):
         self.assertEqual(plan_section(nested, "Risks"), "Main.\n\n### Risks\n\nSub.")
 
     def test_added_in_revision_levels(self):
-        """The levels the former ``ADDED_HEADING_RE`` took (2 and 3), and only those."""
+        """A heading of level 2 or 3, and only those."""
         for hashes, expected in (("#", None), ("##", "- Flag."), ("###", "- Flag."), ("####", None)):
             with self.subTest(level=hashes):
                 plan = "# P\n\n%s Added in this revision\n\n- Flag.\n" % hashes

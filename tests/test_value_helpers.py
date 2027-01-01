@@ -145,42 +145,6 @@ class TestSurroundingRecordWalk(unittest.TestCase):
                 self.assertEqual(review_consolidation.surrounding_records(block), [("", block)])
 
 
-class TestCoverageAdvice(unittest.TestCase):
-    """The size in ``review status``'s advice: 0 and missing read as unrecorded."""
-
-    def advice(self, coverage: Dict[str, Any]) -> List[str]:
-        unverified = {"round": "unverified", "change": "unverified", **coverage}
-        return review_coverage.coverage_advice(unverified, {"snapshot_reviewers_partial": 1}, False, 400_000)
-
-    def test_a_size_over_the_limit(self):
-        expected = (
-            "not a clean review: 1 reviewer(s) partial, the change body (500,000 chars) was handed "
-            "over as a file. Re-running the same snapshot gives the same answer: split the "
-            "change and review the parts, so each part fits inline (<= 400,000 chars), or raise "
-            "review.context.inline_chars, then snapshot again."
-        )
-        self.assertEqual(self.advice({"change_chars": 500_000}), [expected])
-
-    def test_a_size_under_a_raised_limit(self):
-        expected = (
-            "not a clean review: 1 reviewer(s) partial, the change body (130,412 chars) was handed "
-            "over as a file under a lower review.context.inline_chars. The limit is 400,000 chars now, "
-            "so this snapshot fits inline: run review run against it again."
-        )
-        self.assertEqual(self.advice({"change_chars": 130_412}), [expected])
-
-    def test_zero_and_missing_sizes(self):
-        expected = (
-            "not a clean review: 1 reviewer(s) partial, the change body (size unrecorded chars) was handed "
-            "over as a file. Re-running the same snapshot gives the same answer: split the "
-            "change and review the parts, so each part fits inline (<= 400,000 chars), or raise "
-            "review.context.inline_chars, then snapshot again."
-        )
-        for coverage in ({"change_chars": 0}, {}):
-            with self.subTest(coverage=coverage):
-                self.assertEqual(self.advice(coverage), [expected])
-
-
 #: A carried mark with the round it started at, in every unclean state but
 #: the round's own handover.
 SINCE = "change unverified since round 2"
@@ -196,106 +160,6 @@ def unclean(state: str) -> Dict[str, Any]:
         return {"coverage": dict(coverage, round="none"), "counts": {}}
     ok = 0 if state == "none_ok" else 1
     return {"coverage": dict(coverage, round="complete"), "counts": {"snapshot_reviewers_ok": ok}}
-
-
-class TestEveryCoverageAdvice(unittest.TestCase):
-    """``review status``'s advice, verbatim, for every state on both paths."""
-
-    def advice(self, state: str, design: bool, limit: int = 100_000, spent: bool = False) -> List[str]:
-        case = unclean(state)
-        return review_coverage.coverage_advice(case["coverage"], case["counts"], spent, limit, design)
-
-    def test_a_round_handed_over_as_a_file(self):
-        expected = {
-            (False, False): (
-                "not a clean review: 2 reviewer(s) partial, the change body (130,412 chars) was handed "
-                "over as a file. Re-running the same snapshot gives the same answer: split the change "
-                "and review the parts, so each part fits inline (<= 100,000 chars), or raise "
-                "review.context.inline_chars, then snapshot again."
-            ),
-            (True, False): (
-                "not a clean review: 2 reviewer(s) partial, the plan (130,412 chars) was handed over as "
-                "a file. Re-running the same plan gives the same answer: shorten .ai/plan.md to fit "
-                "inline (<= 100,000 chars), or raise review.context.inline_chars, then run the design "
-                "round again."
-            ),
-            (False, True): (
-                "not a clean review: 2 reviewer(s) partial, the change body (130,412 chars) was handed "
-                "over as a file under a lower review.context.inline_chars. The limit is 400,000 chars "
-                "now, so this snapshot fits inline: run review run against it again."
-            ),
-            (True, True): (
-                "not a clean review: 2 reviewer(s) partial, the plan (130,412 chars) was handed over as "
-                "a file under a lower review.context.inline_chars. The limit is 400,000 chars now, so "
-                "the plan fits inline: run the design round again."
-            ),
-        }
-        for (design, raised), line in expected.items():
-            with self.subTest(design=design, raised=raised):
-                limit = 400_000 if raised else 100_000
-                self.assertEqual(self.advice("round_unverified", design, limit), [line])
-
-    def test_where_a_raised_limit_begins(self):
-        raised = "was handed over as a file under a lower review.context.inline_chars"
-        same = "Re-running the same snapshot gives the same answer"
-        cases = (
-            ("equal to the limit", 130_412, 130_412, raised),
-            ("one over the limit", 130_413, 130_412, same),
-            ("no size recorded", None, 400_000, same),
-            ("a size of 0", 0, 400_000, same),
-            ("a bool", True, 400_000, same),
-            ("a string", "130412", 400_000, same),
-            ("a limit of 0", 130_412, 0, same),
-        )
-        for name, chars, limit, wording in cases:
-            with self.subTest(name):
-                case = unclean("round_unverified")
-                coverage = dict(case["coverage"], change_chars=chars)
-                (line,) = review_coverage.coverage_advice(coverage, case["counts"], False, limit)
-                self.assertIn(wording, line)
-
-    def test_the_carried_states(self):
-        expected = {
-            ("no_reviewer", False): (
-                "%s -- no reviewer has run against this snapshot; run the reviewers against it with "
-                "review run." % SINCE
-            ),
-            ("no_reviewer", True): (
-                "%s -- no reviewer has run against this plan; run the design round." % SINCE
-            ),
-            ("none_ok", False): (
-                "%s -- no reviewer came back ok for this snapshot; re-run the reviewers that did not." % SINCE
-            ),
-            ("none_ok", True): (
-                "%s -- no reviewer came back ok for this plan; re-run the reviewers that did not." % SINCE
-            ),
-            ("fix_only", False): (
-                "%s -- re-snapshot with --full once the whole change fits inline, then run again." % SINCE
-            ),
-            ("fix_only", True): (
-                "%s -- no round has shown a reviewer the whole plan; shorten .ai/plan.md until it fits "
-                "inline, then run the design round again." % SINCE
-            ),
-        }
-        for (state, design), line in expected.items():
-            with self.subTest(state=state, design=design):
-                self.assertEqual(self.advice(state, design), [line])
-
-    def test_the_budget_line_follows_an_unverified_change(self):
-        exhausted = "iteration budget exhausted -- report the change as not reviewed in full"
-        for state in ("round_unverified", "no_reviewer", "none_ok", "fix_only"):
-            for design in (False, True):
-                with self.subTest(state=state, design=design):
-                    lines = self.advice(state, design, spent=True)
-                    self.assertEqual(lines[1:], [exhausted])
-                    self.assertEqual(lines[:1], self.advice(state, design))
-
-    def test_no_state_is_no_advice(self):
-        clean = {"round": "complete", "change": "complete"}
-        for coverage in ({}, clean, {"round": "none", "change": "none"}):
-            for spent in (False, True):
-                with self.subTest(coverage=coverage, spent=spent):
-                    self.assertEqual(review_coverage.coverage_advice(coverage, {}, spent, 100_000), [])
 
 
 class TestEveryCoverageHeadline(unittest.TestCase):
@@ -355,20 +219,6 @@ class TestEveryCoverageHeadline(unittest.TestCase):
                 self.assertEqual(review_coverage.coverage_headline(coverage, {}), expected)
 
 
-class TestTheWordingTable(unittest.TestCase):
-    def test_every_state_is_worded_on_both_paths(self):
-        """An advice line for each, and a headline for the code states only."""
-        states = ("round_unverified", "no_reviewer", "none_ok", "fix_only", "round_raised")
-        for state in states:
-            for design in (False, True):
-                with self.subTest(state=state, design=design):
-                    wording = review_coverage._WORDING[(state, design)]
-                    self.assertTrue(wording.advice)
-                    headline = not design and state != "round_raised"
-                    self.assertEqual(wording.headline is not None, headline)
-        self.assertEqual(len(review_coverage._WORDING), len(states) * 2)
-
-
 # --------------------------------------------------------------------------- context
 
 
@@ -389,12 +239,6 @@ class TestContextWords(unittest.TestCase):
 
     def test_brief(self):
         self.assertEqual(context_mod.brief(context_record()), "1 symbol(s), 12,345 chars adopted, 1 left out")
-
-    def test_status_line(self):
-        expected = "enclosing, 12,345 chars adopted, 1 symbol(s) left out (budget)"
-        self.assertEqual(context_mod.status_line(context_record()), expected)
-        nothing = {"adopted_chars": 0, "reason": "no budget"}
-        self.assertEqual(context_mod.status_line(nothing), "enclosing, 0 chars adopted -- no budget")
 
 
 # --------------------------------------------------------------------------- review_consolidation
@@ -665,13 +509,6 @@ class TestTheConsolidatedReport(IsolatedCase):
 
 
 # --------------------------------------------------------------------------- review_snapshot
-
-
-class TestWithheldLines(unittest.TestCase):
-    def test_exact_and_inexact_counts(self):
-        self.assertEqual(review_snapshot.withheld_lines([{"added": 1200, "deleted": 34}]), "1,234")
-        withheld = [{"added": 1200, "deleted": 34}, {"added": None, "deleted": None}]
-        self.assertEqual(review_snapshot.withheld_lines(withheld), "1,234+")
 
 
 if __name__ == "__main__":

@@ -40,9 +40,6 @@ STAGE = "design_approval"
 #: this one means ask the user.
 EXIT_APPROVAL_REQUIRED = 5
 
-#: States in which ``run implementer`` is refused.
-REFUSED = ("pending", "stale", "implemented-unapproved")
-
 #: Who a human gate's record says confirmed it.
 CONFIRMED_BY = "human"
 
@@ -50,7 +47,6 @@ CONFIRMED_BY = "human"
 GATE_BASIS = "attribution; live-run marker"
 
 #: Who approved a plan, in an entry's ``by`` (T8). An entry without one is the human's.
-BY_HUMAN = "human"
 BY_DELEGATED = "delegated"
 
 #: The ``confirmed_by`` and ``gate_basis`` of a delegated entry.

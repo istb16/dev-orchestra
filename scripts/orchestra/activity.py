@@ -410,19 +410,12 @@ class Sink:
     def end(self, text: str) -> None:
         """:meth:`say` ``text`` as the run's last line, and mark the run :attr:`ended`.
 
-        Both under the echo lock, so :meth:`say_if_running` can never echo after it.
+        Both under the echo lock.
         """
         line = clip(text)
         with _ECHO_LOCK:
             self.ended = True
             self._echo_held(line)
-
-    def say_if_running(self, text: str) -> None:
-        """:meth:`say` ``text`` unless the run has :attr:`ended`, checked under the echo lock."""
-        line = clip(text)
-        with _ECHO_LOCK:
-            if not self.ended:
-                self._echo_held(line)
 
     def _echo_line(self, line: str) -> None:
         self._echoed += 1

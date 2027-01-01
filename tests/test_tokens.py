@@ -24,12 +24,18 @@ from helpers import IsolatedCase, present
 
 from orchestra import ledger as ledger_mod
 from orchestra.providers import Usage
-from orchestra.providers.claude import parse_stream_usage
+from orchestra.providers import claude as claude_module
+from orchestra.providers.base import json_lines
 from orchestra.providers.codex import parse_usage_text
 
 
 def stream(*events):
     return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def parse_stream_usage(stdout: str):
+    """The cost of a run that printed ``stdout``."""
+    return claude_module._usage_from_events(json_lines(stdout))
 
 
 def _uninstalled():

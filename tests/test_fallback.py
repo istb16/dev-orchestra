@@ -365,16 +365,16 @@ class TestProviderClassification(unittest.TestCase):
 
     def test_claudes_error_result_reaches_stderr(self):
         """Claude reports a limit as its ``is_error`` result: ``postprocess`` puts that line on stderr."""
-        from orchestra.providers.claude import parse_stream_json
+        from orchestra.providers.claude import _answer_from_events
 
         limit = "Claude AI usage limit reached|1"
         event = {"type": "result", "subtype": "success", "is_error": True, "result": limit}
-        text, note = parse_stream_json(json.dumps(event) + "\n")
+        text, note = _answer_from_events([event])
         self.assertEqual(text, "Claude AI usage limit reached|1")
         self.assertIn("Claude AI usage limit reached", note)
         self.assertEqual(get_provider("claude").classify_failure(failed(note, stdout=str(text))), "quota")
         plain = {"type": "result", "subtype": "success", "is_error": False, "result": "Done: 429 rate limit"}
-        _, quiet = parse_stream_json(json.dumps(plain) + "\n")
+        _, quiet = _answer_from_events([plain])
         self.assertEqual(quiet, "")
 
 

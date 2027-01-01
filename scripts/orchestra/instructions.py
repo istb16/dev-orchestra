@@ -268,15 +268,6 @@ def _values(loaded: LoadedConfig) -> List[Tuple[str, str, Any]]:
     return values
 
 
-def _all_sources(loaded: LoadedConfig) -> List[Source]:
-    sources: List[Source] = []
-    for role, layer, value in _values(loaded):
-        entry = _source(loaded, role, layer, value)
-        if entry is not None:
-            sources.append(entry[1])
-    return sources
-
-
 def _relative(root: str, path: str) -> Optional[str]:
     """``path`` relative to ``root`` with forward slashes; None when it is outside."""
     try:
@@ -310,11 +301,6 @@ def watched_paths(loaded: LoadedConfig) -> List[str]:
             if path not in paths:
                 paths.append(path)
     return paths
-
-
-def describe(loaded: LoadedConfig) -> List[Dict[str, Any]]:
-    """One row per role or seat text in force, for ``status``, ``summary``, ``config show`` and ``doctor``."""
-    return [source._asdict() for source in _all_sources(loaded)]
 
 
 def _notice_what(role: str) -> str:
@@ -391,11 +377,6 @@ def _text_sha(text: str) -> str:
 def freeze_pairs(loaded: LoadedConfig) -> Dict[str, List[Tuple[str, Source]]]:
     """Each writing role's ``(text, source)`` pairs, read once now (``_read``'s checks included)."""
     return {role: resolve_pairs(loaded, role) for role in WRITE_ROLES}
-
-
-def freeze(loaded: LoadedConfig) -> Dict[str, Resolved]:
-    """Each writing role's instructions, read now through :func:`resolve` (``_read``'s checks included)."""
-    return {role: _joined(pairs) for role, pairs in freeze_pairs(loaded).items()}
 
 
 def write_frozen(workspace: ws.Workspace, loaded: LoadedConfig, start_tree: str) -> "tuple[str, List[str]]":

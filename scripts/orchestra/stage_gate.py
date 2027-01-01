@@ -114,8 +114,6 @@ EXIT_SCOPE_STOP = 10
 #: The stages this module gates (``pipeline.TABLE``'s gate rows).
 STAGES = pipeline.GATES
 
-#: The human gates: refused while a role run is live, or from a role's environment.
-HUMAN_GATES = ("design_approve", "triage_confirm", "accept", "stop_clear")
 
 #: The only stages a range or sweep workflow has after its round: it ends with triage.
 RANGE_STAGES = ("triage",)
@@ -1243,7 +1241,7 @@ class CodeRound(NamedTuple):
     """The code round ``review`` would run now, as its row and its handler both count it."""
 
     iteration: int
-    #: The highest round this one may be (``review_loop.round_cap``).
+    #: The highest round this one may be.
     cap: int
     lineage: str
     #: The working tree as a git tree: the one the tests passed on.

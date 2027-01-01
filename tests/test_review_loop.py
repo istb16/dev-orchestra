@@ -154,12 +154,6 @@ class TestSpareRoundOnlyOnce(unittest.TestCase):
         self.assertTrue(decision.wanted)
         self.assertFalse(decision.budget_left)
 
-    def test_the_cap(self):
-        self.assertEqual(review_loop.round_cap(True, {"recheck": True}, 2), 3)
-        self.assertEqual(review_loop.round_cap(True, {"recheck": False}, 2), 2)
-        self.assertEqual(review_loop.round_cap(True, {}, 2), 2)
-        self.assertEqual(review_loop.round_cap(False, {"recheck": True}, 2), 2)
-
 
 class TestLegacyScope(unittest.TestCase):
     def legacy(self) -> Dict[str, Any]:

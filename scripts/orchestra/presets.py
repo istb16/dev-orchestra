@@ -3,7 +3,7 @@
 A preset is one choice on the spend axis -- ``quality``, ``standard``,
 ``fast`` -- expressed as values of keys that already exist: the four roles,
 the code and design reviewer panels, ``review.design.enabled``,
-``review.whole_change_recheck`` and ``review.max_findings`` (``GOVERNED``).
+``review.whole_change_recheck`` and ``review.max_findings``.
 The global file stores only ``preset: <name>``; the values are worked out at
 load time against what is on PATH, so a machine without Codex
 never carries a Codex reviewer that fails every round.
@@ -50,7 +50,6 @@ raises its judging seats to opus.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -102,16 +101,6 @@ _AGY_UNHELD = "agy cannot be held to reading"
 #: Why a Codex seat is not added where nothing but Claude can take it.
 _SECOND_VENDOR = "it is a second vendor's opinion and nothing installed stands in for one"
 
-#: The keys a preset sets. ``config setup --preset`` and the wizard's preset
-#: path replace these in an existing file and keep everything else.
-GOVERNED = (
-    *FITTED_ROLES,
-    "reviewers",
-    "review.design.enabled",
-    "review.design.reviewers",
-    "review.whole_change_recheck",
-    "review.max_findings",
-)
 
 #: The preset in force when the global file names none.
 DEFAULT = "standard"
@@ -357,84 +346,14 @@ def installed_providers() -> List[str]:
     return found
 
 
-def suggestion_provider(installed: Sequence[str]) -> Optional[str]:
-    """The provider ``config suggest-roles`` puts its reviewers on, or None.
-
-    The first seat provider installed, else the first installed user adapter
-    that may take a reviewer seat and is not warned about. Never agy: the
-    reviewers go to the project file, which may not hold one on it.
-    """
-    for name in SEAT_PROVIDERS:
-        if name in installed:
-            return name
-    for name in installed:
-        if name in FITTED_PROVIDERS:
-            continue
-        # lazy: importing the registry runs the user adapters, and presets must be complete first
-        from .providers import warned_provider
-
-        if _named_fit(name).seats and not warned_provider(name):
-            return name
-    return None
-
-
-def cheap_family(provider: str) -> str:
-    """The family a suggested reviewer on ``provider`` takes: its cheap one where
-    it has one, else the family a preset would give it."""
-    if provider in _CHEAP_FAMILY:
-        return _CHEAP_FAMILY[provider]
-    if provider in _OFFLINE_FAMILY:
-        return _OFFLINE_FAMILY[provider]
-    return _named_fit(provider).family or config_mod.default_reviewer_family(provider)
-
-
 def light_family(provider: str) -> Optional[str]:
-    """The named light family of ``provider``, or None where there is none (:func:`cheap_family` answers
-    for every provider, so it cannot tell)."""
+    """The named light family of ``provider``, or None where there is none."""
     return _CHEAP_FAMILY.get(provider)
 
 
 def describe_installed(installed: Sequence[str]) -> str:
     """``claude, codex``, or what to say when neither is there."""
     return ", ".join(installed) if installed else "no installed CLI"
-
-
-def describe(name: Optional[str], source: str, installed: Sequence[str]) -> str:
-    """``quality (global; fitted to claude, codex)``, as ``config show`` and ``doctor`` say it."""
-    if name is None:
-        return "none (the global file names an unknown preset; nothing fitted)"
-    return "%s (%s; fitted to %s)" % (name, source, describe_installed(installed))
-
-
-def with_preset(layer: Optional[Dict[str, Any]], name: str) -> Dict[str, Any]:
-    """``layer`` naming ``name``, minus every ``GOVERNED`` key it set.
-
-    What the file already held beside those stays: choosing a preset is not a
-    reason to lose ``review.parallel: false``. A mapping emptied by the removal
-    goes too, as ``prune_layer`` drops one.
-
-    A preset sets a role's ``provider`` and ``model`` and nothing else, so only
-    those go: a role that still holds ``options`` stays set, and ``compose``
-    notes that it was not fitted. The fix checker's 1.x block and the old
-    keys of a governed one go the same way, since they would still be read.
-    """
-    rest = copy.deepcopy(layer or {})
-    for role in (config_mod.OLD_FIX_CHECKER, *config_mod.KNOWN_ROLES):
-        spec = rest.get(role)
-        if not isinstance(spec, dict):
-            rest.pop(role, None)
-            continue
-        spec.pop("provider", None)
-        spec.pop("model", None)
-        if not spec:
-            rest.pop(role)
-    old = [old for old, new in config_mod.MOVED_KEYS if new in GOVERNED]
-    for dotted in (*GOVERNED, *old):
-        if dotted not in config_mod.KNOWN_ROLES:
-            config_mod.pop_path(rest, dotted)
-    version = rest.pop("version", config_mod.CONFIG_VERSION)
-    rest.pop("preset", None)
-    return {"version": version, "preset": name, **rest}
 
 
 def _family(provider: str, claude_family: str, families: Dict[str, str]) -> str:
@@ -671,8 +590,3 @@ def _fit_panel(
                 note += _AGY_SEAT_OPT_OUT % panel_key
             seat_notes.append(note)
     return panel["reviewers"], seat_notes
-
-
-def render_notes(fit: Fit) -> str:
-    """The notes, one ``note:`` line each; empty when there are none."""
-    return "\n".join("note: %s" % note for note in fit.notes)

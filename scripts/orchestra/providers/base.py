@@ -557,15 +557,6 @@ FAILURE_TIMEOUT = "timeout"
 FAILURE_STALL = "stall"
 FAILURE_UNPARSED = "unparsed"
 FAILURE_CRASH = "crash"
-FAILURE_CLASSES = (
-    FAILURE_MISSING,
-    FAILURE_AUTH,
-    FAILURE_QUOTA,
-    FAILURE_TIMEOUT,
-    FAILURE_STALL,
-    FAILURE_UNPARSED,
-    FAILURE_CRASH,
-)
 
 #: The exit a run gives when its CLI is not there (:meth:`Provider._preflight`).
 MISSING_EXIT = 127
@@ -905,12 +896,6 @@ class Provider:
                 "rename the method to resolve_latest" % self.name
             )
         raise ResolveLatestMissing("%s: the adapter must define resolve_latest(family)" % self.name)
-
-    def config_families(self) -> List["tuple[str, str]"]:
-        """``(family, what it resolves to now)`` for the families to put in a
-        config, when the listed models are dated ids that go stale. Empty
-        when the listed families are those; ``model list`` shows these apart."""
-        return []
 
     # -- execution ---------------------------------------------------------
 

@@ -517,7 +517,7 @@ class ReviewerRun:
         #: What the adapter said about the run whatever its outcome, as
         #: ``RunResult.warnings`` carries it.
         self.warnings = list(warnings or ())
-        #: The run's failure class (``providers.base.FAILURE_CLASSES``), what
+        #: The run's failure class (``providers.base``'s ``FAILURE_*``), what
         #: ``FanoutOptions.on_failure`` decides on; "" for a run that did not
         #: fail, or one refused before it ran (a refusal, a raise), which no
         #: other run would answer differently.

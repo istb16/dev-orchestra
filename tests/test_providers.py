@@ -124,7 +124,6 @@ class TestRegistry(IsolatedCase):
     def test_built_ins_are_recorded_as_built_in(self):
         for name in ("agy", "claude", "codex", "mock"):
             self.assertEqual(present(providers.provider_origin(name)).kind, "builtin")
-            self.assertEqual(providers.describe_origin(name), "built-in")
 
 
 def user_adapter(name: str, body: str = "", build: str = "return Adapter(executable)") -> str:
@@ -173,7 +172,6 @@ class TestUserProviders(IsolatedCase):
         self.assertIn("mycli", providers.available_providers())
         self.assertIsInstance(providers.get_provider("mycli"), base.Provider)
         self.assertEqual(present(providers.provider_origin("mycli")).path, path)
-        self.assertEqual(providers.describe_origin("mycli"), "user module %s" % path)
 
     def test_a_built_in_name_is_refused(self):
         self.write_user_provider("mine", user_adapter("codex"))

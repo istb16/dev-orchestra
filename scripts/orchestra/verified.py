@@ -372,30 +372,6 @@ def record_smoke(
     return path
 
 
-def smoke_status(provider: str, version: str, root: str) -> Dict[str, Any]:
-    """``status`` is ``passed``, ``failed`` or ``absent`` for this version.
-
-    ``passed`` allows skipped checks: nothing was shown to fail. ``last_passed``
-    is the most recent passing entry of any version, or None.
-    """
-    data, problem = _load(smoke_record_path(provider), root, SMOKE_RECORD)
-    versions = (data or {}).get("versions")
-    versions = versions if isinstance(versions, dict) else {}
-    last_passed: Optional[Dict[str, Any]] = None
-    for name, entry in versions.items():
-        if not isinstance(entry, dict) or entry.get("ok") is not True:
-            continue
-        checked_at = entry.get("checked_at")
-        if isinstance(checked_at, str) and (last_passed is None or checked_at > last_passed["checked_at"]):
-            last_passed = {"version": name, "checked_at": checked_at}
-    entry = versions.get(version)
-    if not isinstance(entry, dict):
-        status, entry = "absent", None
-    else:
-        status = "passed" if entry.get("ok") is True else "failed"
-    return {"status": status, "entry": entry, "last_passed": last_passed, "problem": problem}
-
-
 # -- clearance of the writing roles (T1 plan section 6) -----------------------
 
 ROLES_RECORD = "role clearance record"
@@ -607,23 +583,3 @@ def record_roles_clearance(
             entries[role] = dict(result, checked_at=ws.utcnow(), dev_orchestra=__version__)
         ws.write_json(path, {"schema": SCHEMA, "provider": provider, **identity, "roles": entries})
     return path
-
-
-def invalidate_roles_clearance(provider: str, roles: Optional[Iterable[str]] = None) -> bool:
-    """Drop the clearance of ``roles`` (all of them when None); True when
-    something was dropped. Allowed outside :func:`probing`: taking a
-    clearance away never widens anything."""
-    path = roles_record_path(provider)
-    if not os.path.isfile(path):
-        return False
-    with ws.file_lock(path):
-        data = ws.read_json(path)
-        entries = data.get("roles") if isinstance(data, dict) else None
-        if not isinstance(data, dict) or not isinstance(entries, dict):
-            return False
-        names = list(entries) if roles is None else [name for name in roles if name in entries]
-        for name in names:
-            del entries[name]
-        if names:
-            ws.write_json(path, data)
-    return bool(names)

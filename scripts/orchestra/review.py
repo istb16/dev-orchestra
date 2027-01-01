@@ -41,10 +41,8 @@ from .review_consolidation import (
     NO_FINDINGS_SIGNATURE,
     apply_tests_rule,
     are_duplicates,
-    brief_findings,
     build_consolidation,
     code_tokens,
-    collect_reports,
     consolidate_findings,
     consolidation_from,
     coverage_lineage,
@@ -55,23 +53,18 @@ from .review_consolidation import (
     next_iteration,
     read_reports,
     recorded_rounds,
-    render_brief,
     render_consolidation,
-    render_findings,
-    render_fix_brief,
     report_snapshot,
     review_lineage,
     round_key,
     save_consolidation,
     set_triage,
-    shown_duplicate_candidates,
     summarise_runs,
     surrounding_records,
     unresolved_blocking,
     update_consolidation,
 )
 from .review_coverage import (
-    coverage_advice,
     coverage_headline,
     coverage_state,
     snapshot_reviewers,
@@ -99,8 +92,6 @@ from .review_parsing import (
     unparsed_report_warning,
 )
 from .review_plan import (
-    ADDED_HEADING_RE,
-    HEADING_RE,
     NONE_ADDED_RE,
     PlanScan,
     PlanToken,
@@ -115,7 +106,6 @@ from .review_round_context import (
 from .review_snapshot import (
     ReviewError,
     ScopeRequest,
-    create_design_snapshot,
     create_snapshot,
     current_snapshot_stamp,
     design_digest,
@@ -123,6 +113,5 @@ from .review_snapshot import (
     render_withheld,
     same_base,
     snapshot_stamp,
-    withheld_lines,
     write_design_snapshot,
 )

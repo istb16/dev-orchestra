@@ -96,8 +96,6 @@ READ_ONLY_ROLES = ("architect",)
 #: The write roles, which ``project_write_refusals`` looks at.
 WRITE_ROLES = tuple(role for role in KNOWN_ROLES if role not in READ_ONLY_ROLES)
 
-#: The roles whose run prompt carries their ``instructions``.
-PROMPTED_ROLES = KNOWN_ROLES
 
 #: The keys of ``instructions``: the run roles, then the two review panels.
 INSTRUCTION_ROLES = (*KNOWN_ROLES, "reviewers", "design_reviewers")
@@ -117,16 +115,6 @@ RUN_TIMEOUT_DEFAULTS = {
 #: deadline at all, a wedged implementer would run until its total one (#273).
 WRITE_RUN_IDLE_TIMEOUT_SECONDS = 1200
 
-BUILTIN_ROLES = (
-    "general",
-    "security",
-    "performance",
-    "test",
-    "architecture",
-    "database",
-    "frontend",
-    "backend",
-)
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 

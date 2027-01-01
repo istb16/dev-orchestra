@@ -104,14 +104,6 @@ ROLE_SPELLINGS: Tuple[Tuple[str, str], ...] = (
 )
 
 
-def current_name(dotted: str) -> str:
-    """``dotted``, or the name it was renamed to."""
-    for old, new in RENAMED_KEYS:
-        if dotted == old:
-            return new
-    return dotted
-
-
 def renamed_in(layer: Dict[str, Any]) -> List[Tuple[str, str, bool]]:
     """``(old, new, both_set)`` for each old name ``layer`` still uses.
 

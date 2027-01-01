@@ -30,7 +30,6 @@ from .stage_context import Context, redaction_refused, refuse, store_of
 EXIT_OK = 0
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
-SCOPES = ("global", "project")
 
 _MISSING = object()
 

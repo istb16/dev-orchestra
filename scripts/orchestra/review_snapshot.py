@@ -9,7 +9,6 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Seq
 
 from . import approval as approval_mod
 from . import context as context_mod
-from . import questions as questions_mod
 from . import review_scope, units_run
 from . import units as units_mod
 from . import workspace as ws
@@ -934,20 +933,6 @@ def _withheld_entry(path: str, pattern: str, added: Optional[int], deleted: Opti
     return {"path": path, "pattern": pattern, "added": added, "deleted": deleted}
 
 
-def withheld_lines(withheld: Sequence[Dict[str, Any]]) -> str:
-    """How many changed lines were withheld, or ``"?"`` where git said ``-``."""
-    total = 0
-    exact = True
-    for entry in withheld:
-        for key in ("added", "deleted"):
-            value = entry.get(key)
-            if ws.is_int(value):
-                total += value
-            elif value is None:
-                exact = False  # a binary file, which git does not count
-    return ws.fmt_int(total) + ("" if exact else "+")
-
-
 def partition_withheld(
     withheld: Sequence[Dict[str, Any]],
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -1550,17 +1535,6 @@ def write_design_snapshot(
         ws.remove_file(workspace.snapshot_decisions_path)
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
-
-
-def create_design_snapshot(
-    workspace: ws.Workspace,
-    plan_path: str,
-    request_path: str = "",
-) -> Dict[str, Any]:
-    """Hash the plan and freeze it in one step, for a caller with no gate."""
-    decisions = questions_mod.decisions_text(workspace.read_state())
-    plan_text, _, digest = design_digest(workspace, plan_path, request_path, decisions)
-    return write_design_snapshot(workspace, plan_path, request_path, plan_text, digest, decisions)
 
 
 def current_snapshot_stamp(workspace: ws.Workspace) -> str:

@@ -473,40 +473,12 @@ class TestRecordingAndAnswering(IsolatedCase):
         self.assertEqual((info["state"], info["open"]), ("open", ["Q1"]))
         self.assertTrue(questions_mod.refused(info, resume=False))
         self.assertTrue(questions_mod.refused(info, resume=True))
-        self.assertTrue(any("Q1" in line for line in questions_mod.refusal_lines(info)))
         questions_mod.answer(self.workspace, ["Q1"], "delegated")
         info = questions_mod.current(self.workspace, True, 2)
         self.assertEqual(info["state"], "answered")
         self.assertFalse(questions_mod.refused(info, resume=False))
         # Turning the setting off stops the gate at once.
         self.assertEqual(questions_mod.current(self.workspace, False, 2)["state"], "off")
-
-    def test_open_questions_left_to_the_architect_are_known_as_such(self):
-        self.record("architect", ARCHITECT_QUESTION + SECOND_QUESTION)
-        questions_mod.answer(self.workspace, ["Q1"], "option", option="A")
-        self.assertEqual(questions_mod.delegate_unattended(self.workspace), ["Q2"])
-        state = self.workspace.read_state()
-        self.assertEqual(questions_mod.unattended_ids(state), ["Q2"])
-        self.assertEqual(questions_mod.delegate_unattended(self.workspace), [])
-        self.assertTrue(os.path.isfile(self.workspace.decisions_path))
-
-
-class TestUnattendedIds(unittest.TestCase):
-    def state(self, answer):
-        return {questions_mod.STAGE: {"questions": [{"id": "Q1", "text": "Which?", "answer": answer}]}}
-
-    def test_known_by_the_marker_whatever_the_words(self):
-        answer = {"kind": "delegated", "text": "reworded", "answered_at": "x", "unattended": True}
-        self.assertEqual(questions_mod.unattended_ids(self.state(answer)), ["Q1"])
-
-    def test_an_answer_from_before_the_marker_is_known_by_its_words(self):
-        old = "left to the architect: nobody was there to answer (design.require_approval is false)"
-        answer = {"kind": "delegated", "text": old, "answered_at": "x"}
-        self.assertEqual(questions_mod.unattended_ids(self.state(answer)), ["Q1"])
-
-    def test_a_delegation_by_the_user_is_not_one(self):
-        answer = {"kind": "delegated", "text": questions_mod.DELEGATED, "answered_at": "x"}
-        self.assertEqual(questions_mod.unattended_ids(self.state(answer)), [])
 
 
 if __name__ == "__main__":

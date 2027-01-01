@@ -187,7 +187,7 @@ class TestCodeFinalPass(unittest.TestCase):
 
 
 class TestCodeLoop(IsolatedCase):
-    """``code_loop_decision``, ``code_round_cap`` and ``recheck_next`` read the configuration's loop."""
+    """``code_loop_decision`` and ``recheck_next`` read the configuration's loop."""
 
     def loaded(self, **review: Any):
         from orchestra import config as config_mod
@@ -195,11 +195,6 @@ class TestCodeLoop(IsolatedCase):
         data: Dict[str, Any] = {"version": 2, "review": dict({"max_iterations": 3}, **review)}
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
         return config_mod.load(self.project, validate_result=False)
-
-    def test_the_round_cap_is_the_configured_one(self):
-        loaded = self.loaded()
-        self.assertEqual(round_state.code_round_cap(loaded, {}), loaded.code_max_iterations())
-        self.assertEqual(round_state.code_round_cap(loaded, "not a dict"), loaded.code_max_iterations())
 
     def test_the_loop_decision_is_review_loops_on_the_configured_settings(self):
         loaded = self.loaded()

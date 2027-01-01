@@ -15,7 +15,6 @@ from helpers import IsolatedCase, make_dir_link, present, remove_link
 from orchestra import config as config_mod
 from orchestra import (
     config_keys,
-    config_layers,
     config_paths,
     config_reviewers,
     config_seats,
@@ -474,12 +473,6 @@ class TestValidation(IsolatedCase):
         disabled = "(disabled by DEV_ORCHESTRA2_NO_USER_PROVIDERS)"
         self.assertTrue(any(disabled in p for p in problems), problems)
 
-    def test_referenced_providers_covers_roles_and_reviewers(self):
-        data = config_mod.default_config()
-        data["implementer"]["provider"] = "mock"
-        data["reviewers"] = [config_mod.make_reviewer("mycli-general", "mycli", "default")]
-        self.assertEqual(config_mod.referenced_providers(data), ["claude", "mock", "mycli"])
-
     def test_duplicate_reviewer_id_is_rejected(self):
         data = config_mod.default_config()
         data["reviewers"].append(dict(data["reviewers"][0]))
@@ -876,8 +869,6 @@ class TestCodeMaxIterationsRename(IsolatedCase):
         layer = {"review": {"max_review_iterations": 3}}
         self.assertEqual(config_mod.with_current_names(layer), {"review": {"code": {"max_iterations": 3}}})
         self.assertEqual(layer, {"review": {"max_review_iterations": 3}})
-        self.assertEqual(config_mod.current_name(self.OLD), self.NEW)
-        self.assertEqual(config_mod.current_name("review.parallel"), "review.parallel")
 
 
 class TestProjectGateTurnOff(IsolatedCase):
@@ -1481,7 +1472,7 @@ class TestHighRiskPatterns(IsolatedCase):
             'version: 1\noptimization:\n  extra_high_risk_paths: ["*/providers/*"]\n',
         )
         loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.optimization_settings()["extra_high_risk_paths"], ["*/providers/*"])
+        self.assertEqual(loaded.data["optimization"]["extra_high_risk_paths"], ["*/providers/*"])
 
 
 class TestRoleOptions(IsolatedCase):
@@ -1529,46 +1520,10 @@ class TestRoleOptions(IsolatedCase):
 
 
 class TestReviewerManagement(IsolatedCase):
-    def test_add_reviewer(self):
-        data = config_mod.default_config()
-        reviewer = config_mod.make_reviewer("codex-security", "codex", "recommended-coding", "security")
-        config_mod.add_reviewer(data, reviewer)
-        self.assertEqual([r["id"] for r in data["reviewers"]][-1], "codex-security")
-        self.assertEqual(config_mod.validate(data), [])
-
-    def test_add_duplicate_reviewer_id_raises(self):
-        data = config_mod.default_config()
-        with self.assertRaises(config_mod.ConfigError):
-            config_mod.add_reviewer(data, config_mod.make_reviewer("claude-general", "claude", "opus"))
-
-    def test_remove_reviewer_by_id_role_and_position(self):
-        data = config_mod.default_config()
-        config_mod.add_reviewer(data, config_mod.make_reviewer("codex-security", "codex", None, "security"))
-
-        _, removed = config_mod.remove_reviewer(data, "codex-security")
-        self.assertEqual(removed["id"], "codex-security")
-
-        _, removed = config_mod.remove_reviewer(data, "2")
-        self.assertEqual(removed["id"], "codex-general")
-
-        _, removed = config_mod.remove_reviewer(data, "general")
-        self.assertEqual(removed["id"], "claude-general")
-        self.assertEqual([r["id"] for r in data["reviewers"]], ["claude-security", "claude-test"])
-
-    def test_remove_ambiguous_role_raises_with_guidance(self):
-        data = config_mod.default_config()
-        with self.assertRaises(config_mod.ConfigError) as ctx:
-            config_mod.remove_reviewer(data, "general")
-        self.assertIn("remove by id instead", str(ctx.exception))
-
-    def test_remove_missing_reviewer_raises(self):
-        with self.assertRaises(config_mod.ConfigError):
-            config_mod.remove_reviewer(config_mod.default_config(), "ghost")
-
     def test_suggested_ids_do_not_collide(self):
         data = config_mod.default_config()
         first = config_mod.suggest_reviewer_id(data, "codex", "security")
-        config_mod.add_reviewer(data, config_mod.make_reviewer(first, "codex", None, "security"))
+        data["reviewers"].append(config_mod.make_reviewer(first, "codex", None, "security"))
         second = config_mod.suggest_reviewer_id(data, "codex", "security")
         self.assertNotEqual(first, second)
         self.assertEqual(second, "codex-security-2")
@@ -1643,7 +1598,7 @@ class TestLanguage(IsolatedCase):
         self.assertEqual(settings({"language": {"reply": "ko", "rewrite": False}})["rewrite"], False)
         # Only an explicit false turns the check off; an invalid value does not.
         self.assertEqual(settings({"language": {"rewrite": "false"}})["rewrite"], True)
-        self.assertEqual(config_mod.load(self.project).language_settings(), {"reply": None, "rewrite": True})
+        self.assertEqual(settings(config_mod.load(self.project).data), {"reply": None, "rewrite": True})
 
     def test_a_project_null_undoes_a_global_reply_language(self):
         global_path = config_mod.global_config_path()
@@ -1651,7 +1606,7 @@ class TestLanguage(IsolatedCase):
         config_mod.write_config_file(global_path, {"version": 1, "language": {"reply": "ja"}}, "global")
         self.write(".dev-orchestra.yaml", "version: 1\nlanguage:\n  reply: null\n")
         loaded = config_mod.load(self.project)
-        self.assertIsNone(loaded.language_settings()["reply"])
+        self.assertIsNone(config_mod.language_settings_of(loaded.data)["reply"])
         self.assertEqual(loaded.layer_of("language.reply"), "project")
         # Only that key: any other null still keeps the value below.
         merged = config_mod.deep_merge(
@@ -1836,71 +1791,12 @@ class TestRunTimeout(IsolatedCase):
 class TestTheJudge(IsolatedCase):
     """``roles.judge_cast``: the one judge a file may seat, and its budget."""
 
-    def test_a_provider_only_the_judge_uses_is_referenced(self):
-        data = {"roles": {"judge_cast": {"provider": "judge-cli", "model": {"family": "small"}}}}
-        self.assertEqual(config_mod.referenced_providers(data), ["judge-cli"])
-
     def test_ledger_budget_is_shown_only_once_used(self):
         self.assertIn("cast_judge", ledger_mod.BUDGETED_STAGES)
         book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
         self.assertNotIn("cast_judge", book.summary()["budgets"])
         book.consume("cast_judge")
         self.assertEqual(book.summary()["budgets"]["cast_judge"], {"used": 1, "limit": 8, "remaining": 7})
-
-
-class TestPruneLayer(IsolatedCase):
-    """`prune_layer` drops what a layer's base already says: the setup wizard
-    saves only what differs from the preset's fit."""
-
-    def test_a_leaf_equal_to_the_base_is_dropped(self):
-        base = {"review": {"timeout_seconds": 1800, "max_findings": 6}}
-        layer = {"version": 1, "review": {"timeout_seconds": 1800, "max_findings": 3}}
-        pruned, dropped = config_mod.prune_layer(layer, base)
-        self.assertEqual(pruned, {"version": 1, "review": {"max_findings": 3}})
-        self.assertEqual(dropped, [{"setting": "review.timeout_seconds", "value": 1800}])
-
-    def test_a_list_is_dropped_only_when_it_matches_whole(self):
-        base = {"review": {"exclude": ["a", "b"]}}
-        same, _ = config_mod.prune_layer({"version": 1, "review": {"exclude": ["a", "b"]}}, base)
-        self.assertEqual(same, {"version": 1})
-        edited, _ = config_mod.prune_layer({"version": 1, "review": {"exclude": ["a", "c"]}}, base)
-        self.assertEqual(edited, {"version": 1, "review": {"exclude": ["a", "c"]}})
-
-    def test_a_mapping_emptied_by_its_children_goes_with_them(self):
-        base = {"review": {"design": {"enabled": False}}}
-        pruned, _ = config_mod.prune_layer({"version": 1, "review": {"design": {"enabled": False}}}, base)
-        self.assertEqual(pruned, {"version": 1})
-
-    def test_an_explicit_design_switch_off_is_kept_over_the_default(self):
-        """`false` used to equal the default and be pruned; it is now a choice."""
-        base = config_mod.default_config()
-        layer = {"version": 1, "review": {"design": {"enabled": False}}}
-        pruned, _ = config_mod.prune_layer(layer, base)
-        self.assertEqual(pruned, layer)
-        same, _ = config_mod.prune_layer({"version": 1, "review": {"design": {"enabled": True}}}, base)
-        self.assertEqual(same, {"version": 1})
-
-    def test_a_key_the_base_does_not_mention_is_kept(self):
-        base = config_mod.default_config()
-        layer = dict(config_mod.default_config())
-        layer["implementer"] = dict(layer["implementer"], options={"permission_mode": "acceptEdits"})
-        pruned, _ = config_mod.prune_layer(layer, base)
-        self.assertEqual(pruned["implementer"], {"options": {"permission_mode": "acceptEdits"}})
-
-    def test_the_default_panel_is_dropped_like_any_other_list(self):
-        pruned, _ = config_mod.prune_layer(config_mod.default_config(), config_mod.default_config())
-        self.assertEqual(pruned, {"version": config_mod.CONFIG_VERSION})
-
-    def test_version_survives_and_is_supplied(self):
-        kept, _ = config_mod.prune_layer({"version": 0}, config_mod.default_config())
-        self.assertEqual(kept, {"version": 0})
-        kept, _ = config_mod.prune_layer({"version": 1}, config_mod.default_config())
-        self.assertEqual(kept, {"version": 1}, "an existing file keeps its own version")
-        supplied, _ = config_mod.prune_layer({}, config_mod.default_config())
-        self.assertEqual(supplied, {"version": 1}, "no v2 mark on a file that does not need one (R6)")
-        roles_block = {"architect": {"provider": "mock"}}
-        with_roles, _ = config_mod.prune_layer({"roles": roles_block}, config_mod.default_config())
-        self.assertEqual(with_roles, {"roles": roles_block, "version": 2})
 
 
 class TestPaths(IsolatedCase):
@@ -1928,33 +1824,6 @@ class TestPaths(IsolatedCase):
         data = config_mod.default_config()
         config_mod.write_config_file(path, data)
         self.assertEqual(config_mod.read_config_file(path), data)
-
-
-class TestTheWizardsBase(IsolatedCase):
-    """Moved from test_wizard.py, which left with 1.x (#461)."""
-
-    def test_the_global_base_reads_the_preset_name_as_load_does(self):
-        """No name, or `null`, means `standard`; an unknown one -- `""`
-        included -- fits nothing, and the wizard's base must not read it as
-        `standard`."""
-        self.addCleanup(setattr, presets_mod, "installed_providers", presets_mod.installed_providers)
-        setattr(presets_mod, "installed_providers", lambda: ["codex"])
-        self.addCleanup(setattr, config_layers, "global_file", config_layers.global_file)
-        default = config_mod.default_config()["implementer"]["provider"]
-        standard = presets_mod.expand("standard", ["codex"]).values["implementer"]["provider"]
-        self.assertNotEqual(default, standard)
-        for layer, expected in (
-            ({"version": 1}, standard),
-            ({"version": 1, "preset": None}, standard),
-            ({"version": 1, "preset": "standard"}, standard),
-            ({"version": 1, "preset": ""}, default),
-            ({"version": 1, "preset": "nope"}, default),
-        ):
-            with self.subTest(layer=layer):
-                setattr(config_layers, "global_file", lambda layer=layer: layer)
-                base = config_layers.fitted_base("global")
-                self.assertEqual(base, config_mod.compose({"preset": layer.get("preset")}, {}, ["codex"])[0])
-                self.assertEqual(base["implementer"]["provider"], expected)
 
 
 class TestWithin(unittest.TestCase):
@@ -1990,11 +1859,8 @@ class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
         self.assertEqual(config_mod.WRITE_ROLES, ("implementer", "review_fixer"))
 
     def test_the_reviewer_helpers_live_in_config_reviewers(self):
-        family = config_reviewers.default_reviewer_family
-        self.assertEqual(family.__module__, "orchestra.config_reviewers")
-        self.assertIs(config_mod.default_reviewer_family, family)
+        self.assertEqual(config_reviewers.make_reviewer.__module__, "orchestra.config_reviewers")
         self.assertIs(config_mod.make_reviewer, config_reviewers.make_reviewer)
-        self.assertFalse(hasattr(policy_mod, "default_reviewer_family"))
 
     def test_dotted_paths_live_in_config_keys(self):
         data: Dict[str, Any] = {}
@@ -2004,9 +1870,6 @@ class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
         config_keys.pop_path(data, "review.code.max_iterations")
         self.assertEqual(data, {})
         self.assertEqual(config_keys.split_path("reviewers[0].role"), ["reviewers", 0, "role"])
-        self.assertEqual(
-            config_keys.current_name("review.max_review_iterations"), "review.code.max_iterations"
-        )
         for name, value in (
             ("set_path", config_keys.set_path),
             ("get_path", config_keys.get_path),
@@ -2220,7 +2083,6 @@ class TestPresetLayering(IsolatedCase):
         )
         self.assertEqual(loaded.review_settings()["max_findings"], 10)
         self.assertIs(loaded.design_review_settings()["enabled"], True)
-        self.assertEqual(loaded.design_panel_source, "fit")
 
     def test_design_skip_names_where_false_was_written(self):
         """The key, the origin and the file; a null or a value above it sets nothing or wins."""

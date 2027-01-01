@@ -6,10 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
-
-from .config_common import ConfigError
-from .config_keys import get_path, set_path
+from typing import Any, Dict, NamedTuple, Optional
 
 
 class PanelKeys(NamedTuple):
@@ -63,11 +60,6 @@ class ReviewerOrigin(NamedTuple):
         return "fit" if self.layer == "default" else self.layer
 
 
-def default_reviewer_family(provider: str) -> str:
-    """The family a new reviewer on ``provider`` gets when none is named."""
-    return {"claude": "opus", "agy": "default"}.get(provider, "recommended-coding")
-
-
 def make_reviewer(
     reviewer_id: str,
     provider: str,
@@ -89,83 +81,6 @@ def make_reviewer(
     reviewer["model"] = model
     reviewer["role"] = role
     return reviewer
-
-
-def add_reviewer(
-    data: Dict[str, Any], reviewer: Dict[str, Any], panel_keys: PanelKeys = CODE_PANEL
-) -> Dict[str, Any]:
-    reviewers = get_path(data, panel_keys.reviewers)
-    if reviewers is None:
-        reviewers = []
-        set_path(data, panel_keys.reviewers, reviewers)
-    if not isinstance(reviewers, list):
-        raise ConfigError("%s: must be a list" % panel_keys.reviewers)
-    if any(isinstance(item, dict) and item.get("id") == reviewer.get("id") for item in reviewers):
-        raise ConfigError("reviewer id %r already exists" % reviewer.get("id"))
-    reviewers.append(reviewer)
-    return data
-
-
-def add_extra_reviewer(
-    data: Dict[str, Any], reviewer: Dict[str, Any], panel_keys: PanelKeys = CODE_PANEL
-) -> Dict[str, Any]:
-    """``add_reviewer`` for a panel's extras: beside the inherited panel, not instead of it."""
-    extras = get_path(data, panel_keys.extras)
-    if extras is None:
-        extras = []
-        set_path(data, panel_keys.extras, extras)
-    if not isinstance(extras, list):
-        raise ConfigError("%s: must be a list" % panel_keys.extras)
-    if any(isinstance(item, dict) and item.get("id") == reviewer.get("id") for item in extras):
-        raise ConfigError("reviewer id %r already exists" % reviewer.get("id"))
-    extras.append(reviewer)
-    return data
-
-
-def remove_reviewer(
-    data: Dict[str, Any], selector: str, panel_keys: PanelKeys = CODE_PANEL
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Remove a reviewer by id, by ``role`` name, or by 1-based position."""
-    reviewers = get_path(data, panel_keys.reviewers) or []
-    if not isinstance(reviewers, list):
-        raise ConfigError("%s: must be a list" % panel_keys.reviewers)
-
-    index = _find_reviewer_index(reviewers, selector)
-    removed = reviewers.pop(index)
-    set_path(data, panel_keys.reviewers, reviewers)
-    return data, removed
-
-
-def find_reviewer(
-    data: Dict[str, Any], selector: str, panel_keys: PanelKeys = CODE_PANEL
-) -> Tuple[int, Dict[str, Any]]:
-    reviewers = get_path(data, panel_keys.reviewers) or []
-    index = _find_reviewer_index(reviewers, selector)
-    return index, reviewers[index]
-
-
-def _find_reviewer_index(reviewers: List[Any], selector: str) -> int:
-    for index, reviewer in enumerate(reviewers):
-        if isinstance(reviewer, dict) and reviewer.get("id") == selector:
-            return index
-    if selector.isdigit():
-        position = int(selector)
-        if 1 <= position <= len(reviewers):
-            return position - 1
-        raise ConfigError("reviewer position %s is out of range (1-%d)" % (selector, len(reviewers)))
-    matches = [
-        index
-        for index, reviewer in enumerate(reviewers)
-        if isinstance(reviewer, dict) and reviewer.get("role") == selector
-    ]
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        raise ConfigError(
-            "%d reviewers have role %r; remove by id instead (%s)"
-            % (len(matches), selector, ", ".join(str(reviewers[i].get("id")) for i in matches))
-        )
-    raise ConfigError("no reviewer matches %r" % selector)
 
 
 def suggest_reviewer_id(data: Dict[str, Any], provider: str, role: str) -> str:

@@ -31,9 +31,6 @@ from .approval import CONFIRMED_BY, GATE_BASIS
 #: The state key the acceptance is kept under, and the stage of its run-log event.
 STAGE = "workflow_acceptance"
 
-#: ``workflow check-accepted`` found no acceptance: ask the user. Apart from 1
-#: (the trees differ) and 2 (a usage or git error), in the style of 5 and 6.
-EXIT_NOT_ACCEPTED = 8
 
 #: Paths printed in text before ``and N more``; ``--json`` lists them all.
 LIST_CAP = 20
@@ -270,41 +267,6 @@ def entry_of(state: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(entry, dict) or not is_tree_id(entry.get("tree")):
         return None
     return entry
-
-
-def current(workspace: ws.Workspace, state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """The acceptance with how the working tree compares with it, or None.
-
-    With no acceptance nothing is written: no tree, no git call. With one,
-    ``matches_working_tree`` is True or False, or None when git could not
-    write or compare the tree, and ``changed_since`` the shown paths or None.
-    Paths under this workflow's folder are left out (``outside_workspace``):
-    ``record`` itself rewrites ``state.json`` there, so a tracked workspace
-    differs right after the acceptance. ``dirty_submodules`` lists the
-    submodules with edits inside (None when git could not check): those edits
-    are in no tree, so a match is then unknown (None), while a difference that
-    is certain stays False with its files.
-    """
-    if state is None:
-        state = workspace.read_state()
-    entry = entry_of(state)
-    if entry is None:
-        return None
-    accepted = str(entry["tree"])
-    tree = working_tree(workspace.root)
-    dirty = dirty_submodules(workspace.root)
-    matches: Optional[bool] = None
-    changed: Optional[List[str]] = None
-    if tree == accepted:
-        matches, changed = True, []
-    elif tree:
-        paths = diff_paths(workspace.root, accepted, tree)
-        if paths is not None:
-            outside = outside_workspace(workspace, paths)
-            matches, changed = not outside, shown(outside)
-    if matches is True and (dirty is None or dirty):
-        matches, changed = None, None  # edits inside a submodule are in no tree
-    return dict(entry, matches_working_tree=matches, changed_since=changed, dirty_submodules=dirty)
 
 
 def record(

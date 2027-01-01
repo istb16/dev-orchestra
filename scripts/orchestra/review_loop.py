@@ -124,10 +124,3 @@ def decide(
         budget_left=budget_left,
         finish=False,
     )
-
-
-def round_cap(enabled: bool, meta: Dict[str, Any], max_iterations: int) -> int:
-    """The highest round ``review run`` may run on the snapshot ``meta`` describes."""
-    if enabled and meta.get("recheck"):
-        return max_iterations + 1
-    return max_iterations

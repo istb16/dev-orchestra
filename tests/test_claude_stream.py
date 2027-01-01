@@ -23,17 +23,21 @@ from orchestra.providers import agy as agy_module
 from orchestra.providers import base
 from orchestra.providers import claude as claude_module
 from orchestra.providers import codex as codex_module
-from orchestra.providers.claude import (
-    ClaudeProvider,
-    parse_stream_json,
-    parse_stream_tools,
-    parse_stream_usage,
-)
+from orchestra.providers.claude import ClaudeProvider
 
 
 def fixture(name: str) -> str:
     """``tests/fixtures/claude/<name>``, read as UTF-8."""
     return fixture_text("claude", name)
+
+
+def parse_stream_json(stdout: str):
+    """The answer and the note of a run that printed ``stdout``."""
+    return claude_module._answer_from_events(base.json_lines(stdout))
+
+
+def parse_stream_tools(stdout: str):
+    return claude_module._tools_from_events(base.json_lines(stdout))
 
 
 def stream(*events):
@@ -448,7 +452,9 @@ class TestParseSession(IsolatedCase):
         outcome = ExecOutcome(0, stdout, "", 1.0)
         self.assertFalse(self.provider.resume_rejected(outcome, base.MODE_PLAN, {}, MISSING))
         self.assertEqual(present(parse_stream_tools(stdout))["tool_uses"], 0)
-        self.assertEqual(present(parse_stream_usage(stdout)).cost_usd, 0.037491)
+        self.assertEqual(
+            present(claude_module._usage_from_events(base.json_lines(stdout))).cost_usd, 0.037491
+        )
 
     def test_the_fixture_carries_nothing_from_the_machine_it_was_recorded_on(self):
         stdout = fixture("resume-write-probe.jsonl")

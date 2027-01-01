@@ -132,17 +132,6 @@ class TestTheRecord(ClearanceCase):
         self.assert_refused(self.clearance(version=newer), "role implementer was not probed")
         self.assertTrue(self.clearance(role="fixer", version=newer).cleared)
 
-    def test_invalidation(self):
-        self.record(role="implementer")
-        self.record(role="fixer")
-        self.assertTrue(verified.invalidate_roles_clearance("claude", ["fixer"]))
-        self.assert_refused(self.clearance(role="fixer"), "role fixer was not probed")
-        self.assertTrue(self.clearance().cleared)
-        self.assertTrue(verified.invalidate_roles_clearance("claude"))
-        self.assert_refused(self.clearance(), "was not probed")
-        self.assertFalse(verified.invalidate_roles_clearance("claude"))
-        self.assertFalse(verified.invalidate_roles_clearance("codex"))
-
 
 class TestEachRefusal(ClearanceCase):
     """N10: each of these refuses, and says why."""

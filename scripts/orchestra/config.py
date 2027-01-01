@@ -27,13 +27,11 @@ from . import atomic_file, miniyaml
 from .config_common import (  # noqa: F401 - re-exported
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_MODES,
-    BUILTIN_ROLES,
     CONFIG_VERSION,
     FIX_CHECKER_KEY,
     KNOWN_ROLES,
     PROGRESS_WAIT_MAX,
     PROGRESS_WAIT_MIN,
-    PROMPTED_ROLES,
     READ_ONLY_ROLES,
     ROLES_KEY,
     ROLES_VERSION,
@@ -78,7 +76,6 @@ from .config_keys import (  # noqa: F401 - re-exported
     ROLE_SPELLINGS,
     FixCheckerOptions,
     coerce_scalar,
-    current_name,
     drop_old_names,
     fix_checker_options,
     get_parts,
@@ -115,12 +112,7 @@ from .config_reviewers import (  # noqa: F401 - re-exported
     DESIGN_PANEL,
     PanelKeys,
     ReviewerOrigin,
-    add_extra_reviewer,
-    add_reviewer,
-    default_reviewer_family,
-    find_reviewer,
     make_reviewer,
-    remove_reviewer,
     suggest_reviewer_id,
 )
 from .config_seats import (  # noqa: F401 - re-exported
@@ -550,11 +542,6 @@ def design_panel_follows_fit(global_layer: Dict[str, Any], project_layer: Dict[s
     )
 
 
-def design_panel_is_fit(origins: Sequence["ReviewerOrigin"]) -> bool:
-    """Whether a composed design panel's ``origins`` say its base is the preset's fit."""
-    return any(origin.layer == "default" and origin.key == DESIGN_PANEL.reviewers for origin in origins)
-
-
 def compose_design_panel(
     data: Dict[str, Any],
     code_origins: Sequence[ReviewerOrigin],
@@ -743,21 +730,6 @@ class LoadedConfig:
             return self.design_reviewer_origins[index]
         return ReviewerOrigin(self.layer_of(DESIGN_PANEL.reviewers), DESIGN_PANEL.reviewers, index)
 
-    @property
-    def design_panel_source(self) -> str:
-        """Where the design panel's base comes from: ``project``, ``global``, ``fit`` or ``code``.
-
-        ``fit`` is the preset's design panel, when no file lists either panel.
-        ``code`` is a copy of the code panel: the case with no design panel at
-        all, and the one where a file adds design extras only.
-        """
-        layer = self.layer_of(DESIGN_PANEL.reviewers)
-        if layer in ("project", "global"):
-            return layer
-        if design_panel_is_fit(self.design_reviewer_origins):
-            return "fit"
-        return "code"
-
     def review_settings(self) -> Dict[str, Any]:
         settings = default_config()["review"]
         settings.update(self.data.get("review") or {})
@@ -896,15 +868,6 @@ class LoadedConfig:
             found = default_config()["review"]["exclude"]
         return [str(pattern) for pattern in found]
 
-    def language_settings(self) -> Dict[str, Any]:
-        """The ``language`` block, with anything absent filled in; see ``language_settings_of``."""
-        return language_settings_of(self.data)
-
-    def optimization_settings(self) -> Dict[str, Any]:
-        settings = default_config()["optimization"]
-        settings.update(self.data.get("optimization") or {})
-        return settings
-
     def casting_patterns(self) -> Dict[str, Any]:
         """The path lists the casting rules match (``casting``), as ``optimization`` settings.
 
@@ -951,11 +914,6 @@ class LoadedConfig:
         root = self.root if root is None else root
         workspace = workspace_dir_in(root, self.data, self.global_layer, self.project_layer)
         return join_workspace_dir(root, workspace)
-
-    def workspace_origin(self, root: Optional[str] = None) -> str:
-        """Which file ``workspace_dir(root)`` came from: ``project``, ``global`` or ``default``."""
-        root = self.root if root is None else root
-        return workspace_dir_origin(root, self.data, self.global_layer, self.project_layer)
 
     def workspace_setting(self, root: Optional[str] = None) -> Tuple[str, str]:
         """``(workspace.dir as it is used in root, its origin)``, before it is joined to ``root``."""
@@ -1086,65 +1044,6 @@ def _timeout_at(loaded: LoadedConfig, key: List[str], fallback: int) -> RunTimeo
         if get_parts(layer, key, None) is not None:
             return RunTimeout(value, name)
     return RunTimeout(value, "default")
-
-
-def referenced_providers(data: Dict[str, Any]) -> List[str]:
-    """Every provider name a configuration refers to: roles, in either spelling, and both reviewer panels."""
-    names = set()
-    specs: List[Any] = [data.get(role) for role in KNOWN_ROLES]
-    named = data.get(ROLES_KEY)
-    if isinstance(named, dict):
-        specs.extend(named.values())
-    for key in (CODE_PANEL.reviewers, DESIGN_PANEL.reviewers):
-        reviewers = get_path(data, key)
-        if isinstance(reviewers, list):
-            specs.extend(reviewers)
-    for spec in specs:
-        provider = spec.get("provider") if isinstance(spec, dict) else None
-        if isinstance(provider, str) and provider:
-            names.add(provider)
-    return sorted(names)
-
-
-def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """``layer`` with everything ``base`` already says dropped from it.
-
-    What an adjusted preset setup saves is what differs from the fit, so the
-    setup wizard drops the governed values the fit already holds.
-
-    ``base`` is what would be in force without this layer. Lists are dropped
-    only when equal whole, because that is the unit ``deep_merge`` replaces.
-    ``version`` identifies the file format rather than configuring anything,
-    so it survives -- and is decided on the pruned layer (``finish_layer``).
-    """
-    dropped: List[Dict[str, Any]] = []
-
-    def walk(current: Dict[str, Any], reference: Dict[str, Any], path: str) -> Dict[str, Any]:
-        kept: Dict[str, Any] = {}
-        for key, value in current.items():
-            name = ("%s.%s" % (path, key)) if path else str(key)
-            if not path and key == "version":
-                kept[key] = value
-                continue
-            if key not in reference:
-                kept[key] = value
-                continue
-            inherited = reference[key]
-            if isinstance(value, dict) and isinstance(inherited, dict):
-                remaining = walk(value, inherited, name)
-                # A mapping emptied by its children is itself inherited, and an
-                # empty one in the file would only read as "set to nothing".
-                if remaining:
-                    kept[key] = remaining
-                continue
-            if value == inherited:
-                dropped.append({"setting": name, "value": value})
-                continue
-            kept[key] = value
-        return kept
-
-    pruned = walk(layer, base if isinstance(base, dict) else {}, "")
-    return finish_layer(pruned), dropped
 
 
 def compose(

@@ -290,11 +290,6 @@ class TestExpansion(unittest.TestCase):
             presets.PRESETS["quality"].seats[5], Seat("test", "opus", "always", held=True, vendor="claude")
         )
 
-    def test_the_governed_keys_are_what_an_expansion_sets(self):
-        values = presets.expand("quality", BOTH).values
-        for dotted in presets.GOVERNED:
-            self.assertIsNot(config_mod.get_path(values, dotted, None), None, dotted)
-
 
 class TestNotes(unittest.TestCase):
     def test_two_clis_and_none_need_no_notes(self):
@@ -389,11 +384,6 @@ class TestNotes(unittest.TestCase):
             fit.notes,
         )
 
-    def test_render_notes(self):
-        self.assertEqual(presets.render_notes(presets.expand("standard", BOTH)), "")
-        rendered = presets.render_notes(presets.expand("fast", ["claude"]))
-        self.assertTrue(rendered.startswith("note: codex not found on PATH: reviewer seat 1 (general)"))
-
 
 class TestEveryExpansionWorks(IsolatedCase):
     def setUp(self):
@@ -433,31 +423,9 @@ class TestInstalledProviders(IsolatedCase):
         setattr(cls, "which", lambda self: "mycli")
         self.assertEqual(presets.installed_providers(), [])
         loaded = config_mod.load(self.project, validate_result=False)
-        self.assertNotIn("mycli", config_mod.referenced_providers(loaded.data))
-
-
-class TestPresetHelpers(IsolatedCase):
-    """From test_suggest_roles.py, which left with 1.x (#461): the helpers are presets'."""
-
-    def test_suggestion_provider(self):
-        self.assertEqual(presets.suggestion_provider(["claude", "codex"]), "claude")
-        self.assertEqual(presets.suggestion_provider(["codex"]), "codex")
-        self.assertIsNone(presets.suggestion_provider(["agy"]))
-        self.assertIsNone(presets.suggestion_provider([]))
-
-    def test_a_user_adapter_that_may_take_a_seat(self):
-        declared = 'preset_family = "big"'
-        self.write_user_provider("seated", user_adapter_source("seated", declared, "verified"))
-        self.write_user_provider("writer", user_adapter_source("writer", declared))
-        self.load_user_providers()
-        self.assertEqual(presets.suggestion_provider(["agy", "writer", "seated"]), "seated")
-        self.assertIsNone(presets.suggestion_provider(["writer"]))
-        self.assertEqual(presets.cheap_family("seated"), "big")
-
-    def test_cheap_family(self):
-        self.assertEqual(presets.cheap_family("claude"), "sonnet")
-        self.assertEqual(presets.cheap_family("codex"), "sol")
-        self.assertEqual(presets.cheap_family("nobody"), config_mod.default_reviewer_family("nobody"))
+        roles = [config_mod.get_path(loaded.data, role) for role in presets.FITTED_ROLES]
+        seats = [*roles, *loaded.reviewers(), *loaded.design_reviewers()]
+        self.assertNotIn("mycli", [seat["provider"] for seat in seats])
 
 
 #: A declaration that opts in, with the family the minimal adapter resolves.
@@ -826,68 +794,6 @@ class TestUserAdaptersInPresets(IsolatedCase):
                     self.assertEqual(presets.expand(preset, [*installed, "mycli"]), without)
 
 
-class TestWithPreset(unittest.TestCase):
-    def test_a_fresh_layer_is_only_the_name(self):
-        # A new file is stamped with the version writers write (2 from T1 PR 2).
-        self.assertEqual(presets.with_preset(None, "fast"), {"version": 2, "preset": "fast"})
-
-    def test_what_a_preset_governs_goes_and_the_rest_stays(self):
-        layer = {
-            "version": 1,
-            "preset": "quality",
-            "implementer": {"provider": "claude"},
-            "reviewers": [],
-            "review": {"parallel": False, "design": {"enabled": False}},
-            "optimization": {"level": "quality"},
-        }
-        self.assertEqual(
-            presets.with_preset(layer, "fast"),
-            {"version": 1, "preset": "fast", "review": {"parallel": False}},
-        )
-        self.assertEqual(layer["preset"], "quality")
-
-    def test_the_fix_checker_and_the_cap_go_in_either_spelling(self):
-        """Its 1.x block keeps the options, which the new key cannot hold."""
-        seat = {"provider": "claude", "model": {"family": "opus"}}
-        fresh = {"version": 2, "preset": "fast"}
-        for layer, left in (
-            ({"roles": {"fix_checker": seat}, "review": {"max_findings": 9}}, {}),
-            ({"orchestrator": seat, "optimization": {"level": "quality"}}, {}),
-            (
-                {"orchestrator": {**seat, "options": {"args": ["--x"]}}},
-                {"orchestrator": {"options": {"args": ["--x"]}}},
-            ),
-        ):
-            with self.subTest(layer=layer):
-                self.assertEqual(presets.with_preset({"version": 2, **layer}, "fast"), {**fresh, **left})
-
-    def test_a_roles_options_stay_and_only_its_provider_and_model_go(self):
-        options = {"permission_mode": "acceptEdits"}
-        layer = {
-            "version": 1,
-            "implementer": {"provider": "claude", "model": {"family": "opus"}, "options": options},
-        }
-        self.assertEqual(
-            presets.with_preset(layer, "fast"),
-            {"version": 1, "preset": "fast", "implementer": {"options": options}},
-        )
-
-    def test_with_preset_strips_design_list_keeps_design_extras(self):
-        extra = config_mod.make_reviewer("x", "claude", "opus", "security")
-        layer = {
-            "version": 1,
-            "review": {"design": {"reviewers": [extra], "reviewers_extra": [extra], "max_iterations": 3}},
-        }
-        self.assertEqual(
-            presets.with_preset(layer, "quality"),
-            {
-                "version": 1,
-                "preset": "quality",
-                "review": {"design": {"reviewers_extra": [extra], "max_iterations": 3}},
-            },
-        )
-
-
 class TestComposingTheFitDesignPanel(unittest.TestCase):
     def test_file_reviewers_drop_fit_design_panel_and_notes(self):
         reviewers = [config_mod.make_reviewer("m1", "mock", None)]
@@ -945,12 +851,11 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
     def test_a_project_design_list_over_a_global_preset(self):
         listed = [config_mod.make_reviewer("d1", "codex", "recommended-coding")]
         project = {"review": {"design": {"reviewers": listed}}}
-        data, fit, loaded = self.loaded({}, project, ["codex"])
+        data, fit, _ = self.loaded({}, project, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
         self.assertNotIn("review.design.reviewers", fit.subjects)
         self.assertIn("reviewers", fit.subjects)
         self.assertEqual([o.label() for o in fit.design_origins], ["project design"])
-        self.assertEqual(loaded.design_panel_source, "project")
         # What the fit contributed: its design list went, as for a listed code panel.
         self.assertIsNone(config_mod.get_path(fit.values, config_mod.DESIGN_PANEL.reviewers))
 
@@ -958,13 +863,12 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         listed = [config_mod.make_reviewer("d1", "codex", "recommended-coding")]
         reviewers = [config_mod.make_reviewer("m1", "mock", None)]
         global_layer = {"review": {"design": {"reviewers": listed}}}
-        data, fit, loaded = self.loaded(global_layer, {"reviewers": reviewers}, ["codex"])
+        data, fit, _ = self.loaded(global_layer, {"reviewers": reviewers}, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
         self.assertEqual(data["reviewers"], reviewers)
         self.assertNotIn("review.design.reviewers", fit.subjects)
         self.assertNotIn("reviewers", fit.subjects)
         self.assertEqual([o.label() for o in fit.design_origins], ["global design"])
-        self.assertEqual(loaded.design_panel_source, "global")
 
     def test_the_one_rule_for_following_the_fit(self):
         reviewers = [config_mod.make_reviewer("m1", "mock", None)]
