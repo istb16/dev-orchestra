@@ -110,7 +110,7 @@ class TestCollisions(ExtrasCase):
         self.assertEqual(self.ids(loaded.reviewers()), [*FITTED, "mock-general"])
         self.assertIn(
             "reviewers_extra[0] in the global file: id claude-general is taken by the fitted panel; it runs "
-            "as mock-general (reviewer set mock-general --id <name> keeps a name)",
+            "as mock-general (change its id there to name it yourself)",
             loaded.preset_notes,
         )
         # What `--only claude-general` selects: the fitted seat, and only it.
@@ -123,7 +123,7 @@ class TestCollisions(ExtrasCase):
         self.assertEqual(self.ids(), [*FITTED, "dup", "mock-security"])
         self.assertIn(
             "reviewers_extra[0] in the project file: id dup is taken by reviewers_extra[0] in the global "
-            "file; it runs as mock-security (reviewer set mock-security --id <name> keeps a name)",
+            "file; it runs as mock-security (change its id there to name it yourself)",
             self.loaded().preset_notes,
         )
 

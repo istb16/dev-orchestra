@@ -456,8 +456,8 @@ def fold_extras(
                 entry["id"] = renamed
                 notes.append(
                     "%s[%d] in the %s file: id %s is taken by %s; it runs as %s "
-                    "(reviewer set %s --id <name> keeps a name)"
-                    % (panel_keys.extras, index, layer_name, taken, _owner(owners[taken]), renamed, renamed)
+                    "(change its id there to name it yourself)"
+                    % (panel_keys.extras, index, layer_name, taken, _owner(owners[taken]), renamed)
                 )
             if isinstance(entry.get("id"), str):
                 owners.setdefault(entry["id"], origin)

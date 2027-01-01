@@ -112,7 +112,7 @@ def _project_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
         (
             entry,
             "%s: options.args is set in the project config (%s); read-only roles take raw "
-            "arguments only from the global config or from --extra" % (entry.display, name),
+            "arguments only from the global config" % (entry.display, name),
         )
         for entry in read_only_raw_args(loaded)
         if entry.layer == "project" and entry.args
@@ -249,8 +249,7 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
         keys = " / ".join(["options.%s" % key for key in local_only] + ["options.args"])
         refused[seat.label] = (
             "%s: %s is set in the project config (%s); on %s the permission bypass and raw "
-            "arguments are taken only from the global config or from --extra"
-            % (seat.display, keys, name, provider)
+            "arguments are taken only from the global config" % (seat.display, keys, name, provider)
         )
     return refused
 
@@ -452,7 +451,7 @@ def _global_only_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) 
 
 
 def project_ignored_warnings(loaded: LoadedConfig) -> List[str]:
-    """``project_ignored`` as lines: what ``config validate`` and ``review run`` warn about."""
+    """``project_ignored`` as lines: what ``start``, ``doctor`` and ``config show`` say."""
     return [entry.line for entry in project_ignored(loaded)]
 
 

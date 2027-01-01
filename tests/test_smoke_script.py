@@ -402,7 +402,7 @@ class TestTheToolActivityCheck(IsolatedCase):
 #: What agy's adapter warns when the CLI denied an action.
 AGY_DENIED_COMMAND = (
     "agy denied 1 action(s): RunCommand (command); set options.skip_permissions: true in the global "
-    "config, or pass --extra --dangerously-skip-permissions, for the implementer to run commands"
+    "config, for the implementer to run commands"
 )
 
 
@@ -540,7 +540,7 @@ class TestTheDeniedCommandCheck(IsolatedCase):
     def test_another_denied_action_fails(self):
         warning = (
             "agy denied 1 action(s): WriteFile (write); set options.skip_permissions: true in the global "
-            "config, or pass --extra --dangerously-skip-permissions, for the implementer to run commands"
+            "config, for the implementer to run commands"
         )
         check, _ = self.denied_check([warning])
         self.assertFalse(check.ok)

@@ -543,7 +543,7 @@ def default_config() -> Dict[str, Any]:
         # Who approves a plan is `gates.level`'s to say, not this block's.
         #
         # ``ask_questions`` puts the user's answers in front of the plan: the
-        # orchestrator asks its own questions, then `run architect --questions`
+        # orchestrator asks its own questions, then `questions ask`
         # asks the architect's, and the run that writes the plan is refused
         # until every one is answered. Off by default, so a workflow runs as it
         # did before; `auto` asks when the orchestrator finds something worth

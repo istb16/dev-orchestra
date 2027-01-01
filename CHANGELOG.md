@@ -301,6 +301,8 @@ authors can find it.
   `review.max_findings`; `progress.interval_seconds` and `progress.updates` are
   `progress.wait_seconds`. Only the new names are read: an old one is refused
   as a key 2.0 does not know.
+- **Messages name only what 2.0 has** (#470): a clash of reviewer ids no longer
+  sends the user to `reviewer set`, nor a refused option to `--extra`.
 - **2.0 no longer resumes a CLI session** (#470): every role starts a fresh one.
   The `verified/<provider>-resume.json` records are neither read nor written and
   can be deleted. `smoke_live.py` checks on fresh runs that a CLI ignores the

@@ -90,7 +90,7 @@ SEAT_WALK_PROJECT = (
 )
 PROJECT_ARGS = (
     "%s: options.args is set in the project config (.dev-orchestra.yaml); read-only roles take raw "
-    "arguments only from the global config or from --extra"
+    "arguments only from the global config"
 )
 SEAT_WALK_REFUSALS = [
     ("reviewers[1]", PROJECT_ARGS % "reviewer r-args"),
@@ -201,7 +201,7 @@ class TestProjectWriteRefusals(_GateCase):
         )
         refusals = policy_mod.project_write_refusals(config_mod.load(self.project))
         self.assertEqual(list(refusals), ["roles.implementer"])
-        self.assertIn("taken only from the global config or from --extra", refusals["roles.implementer"])
+        self.assertIn("taken only from the global config", refusals["roles.implementer"])
 
     def test_raw_arguments_from_the_project_are_refused_on_agy(self):
         self.write_project("roles:\n  fixer:\n" + AGY_ROLE + '    options:\n      args: ["--x"]\n')

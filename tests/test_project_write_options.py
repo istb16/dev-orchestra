@@ -52,9 +52,7 @@ class TestClaude(_Case):
                 refusals = self.refusals()
                 self.assertEqual(list(refusals), ["roles.implementer"])
                 self.assertIn("options.permission_mode", refusals["roles.implementer"])
-                self.assertIn(
-                    "taken only from the global config or from --extra", refusals["roles.implementer"]
-                )
+                self.assertIn("taken only from the global config", refusals["roles.implementer"])
 
     def test_project_raw_arguments_on_a_claude_write_role_are_refused(self):
         for role in ("implementer", "fixer"):
@@ -97,7 +95,7 @@ class TestClaude(_Case):
         )
         refusal = (
             "%s is set in the project config (.dev-orchestra.yaml); on %s the permission bypass and raw "
-            "arguments are taken only from the global config or from --extra"
+            "arguments are taken only from the global config"
         )
         claude = "role implementer: options.permission_mode / options.tools / options.args"
         codex = "role fixer: options.sandbox / options.approve / options.args"
