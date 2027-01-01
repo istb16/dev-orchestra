@@ -26,6 +26,7 @@ from test_stages_build import NOTE, units_plan
 from orchestra import (
     approval,
     approver,
+    cast_judge,
     casting,
     config_policy,
     delegated_history,
@@ -168,7 +169,7 @@ class TestTheAnswer(unittest.TestCase):
     """``approver.parse``: strict, and nothing is filled in, dropped or converted."""
 
     def refused(self, text: str, said: str) -> None:
-        with self.assertRaises(approver.AnswerError) as caught:
+        with self.assertRaises(cast_judge.ReplyError) as caught:
             approver.parse(text)
         self.assertIn(said, str(caught.exception))
 

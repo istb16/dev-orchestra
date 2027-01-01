@@ -31,8 +31,10 @@ from orchestra import (
     perspective_stats,
     plan_text,
     questions,
+    stage_context,
 )
 from orchestra import config as config_mod
+from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.providers import get_provider
 
@@ -184,7 +186,7 @@ class TestTheAnswer(JudgeCase):
         for opening in ("```json", "```"):
             with self.subTest(opening=opening):
                 self.assertEqual(cast_judge.parse("%s\n%s\n```\n" % (opening, bare), []), expected)
-        with self.assertRaises(cast_judge.JudgeError):
+        with self.assertRaises(cast_judge.ReplyError):
             cast_judge.parse("Here it is:\n```json\n%s\n```" % bare, [])
 
     def test_text_that_is_not_utf8_fails_the_point_and_not_the_design(self):
@@ -459,6 +461,21 @@ class TestTheSeat(JudgeCase):
         self.apply(casting.PRE)
         self.assertEqual(self.point("pre")["error"], refused)
         self.assertEqual((self.judged(), self.events()), ([], []))
+
+    def test_a_seat_with_no_provider_spends_nothing(self):
+        for seat, why in (
+            ({"model": {"family": "x"}}, "the cast holds no judge_cast"),
+            ({"refused": "r"}, "r"),
+        ):
+            with self.subTest(seat=seat):
+                ctx = stage_context.open_context(self.project)
+                spent = ledger_mod.book_of(ctx.workspace, ctx.loaded).remaining("cast_judge")
+                with mock.patch.object(cast_judge.cast_mod, "judge_seat", return_value=seat):
+                    found = cast_judge.judge(ctx, self.cast(), casting.PRE, ("r", "", ""), [])
+                self.assertEqual((found.status, found.error), ("failed", why))
+                left = ledger_mod.book_of(ctx.workspace, ctx.loaded).remaining("cast_judge")
+                self.assertEqual(left, spent)
+                self.assertEqual((self.judged(), self.events()), ([], []))
 
     def test_a_refused_or_unheld_judge_seat_launches_nothing(self):
         install_othermock(self)
