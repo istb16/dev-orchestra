@@ -828,7 +828,6 @@
   "test_tokens.TestTheAccountSurvivesAReset": 0.72,
   "test_tokens.TestUsageArithmetic": 0.0,
   "test_units.TestCheck": 0.38,
-  "test_units.TestClean": 0.08,
   "test_units.TestInPlace": 0.03,
   "test_units.TestParse": 0.09,
   "test_units.TestPassKey": 0.03,

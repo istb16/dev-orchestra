@@ -9,7 +9,7 @@ from unittest import mock
 from helpers import IsolatedCase, has_git
 
 from orchestra import config as config_mod
-from orchestra import config_common, units_run
+from orchestra import config_common
 from orchestra import units as units_mod
 from orchestra import workspace as ws
 
@@ -406,15 +406,6 @@ class TestPassKey(UnitsCase):
         state["design_approval"] = {"sha256": key}
         self.workspace.write_state(state)
         self.assertEqual(units_mod.pass_key(self.workspace, "architect"), key)
-
-
-class TestClean(UnitsCase):
-    def test_units_clean_names_an_unknown_unit_by_its_own_error(self):
-        """Not ``KeyError``: one raised by a bug in the loop is not taken for a unit with no record."""
-        with self.assertRaises(units_run.NoSuchUnit) as raised:
-            units_run.clean(self.workspace, "ghost")
-        self.assertNotIsInstance(raised.exception, KeyError)
-        self.assertEqual(str(raised.exception), "no unit named ghost has a record")
 
 
 class TestScope(unittest.TestCase):

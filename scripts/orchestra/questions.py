@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -460,9 +461,11 @@ def current(workspace: ws.Workspace, setting: Any, max_rounds: Any) -> Dict[str,
     }
 
 
-def refused(info: Dict[str, Any], resume: bool) -> bool:
-    """Whether the run that writes the plan is refused; a ``--resume`` revision needs no round."""
-    return info["state"] == "open" or (info["state"] == "round-required" and not resume)
+def round_owed(loaded: LoadedConfig, workspace: ws.Workspace) -> bool:
+    """Whether the first plan waits for an architect question round; a revision needs none."""
+    return current_for(loaded, workspace)["state"] == "round-required" and not os.path.isfile(
+        workspace.plan_path
+    )
 
 
 def approval_refusal_lines(ids: List[str]) -> List[str]:

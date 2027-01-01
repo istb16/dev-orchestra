@@ -929,14 +929,22 @@ def _say_recheck(text: str) -> int:
 # --------------------------------------------------------------------------- implement
 
 
-def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, resume: bool = False) -> int:
-    """``implement [--unit NAME] [--continue] [--detach]``: run the implementer on the approved plan.
+def implement(
+    ctx: Context,
+    detach: bool = False,
+    unit: Optional[str] = None,
+    resume: bool = False,
+    keep: Sequence[str] = (),
+) -> int:
+    """``implement [--unit NAME] [--continue [--keep PATH]] [--detach]``: run the implementer on the plan.
+
+    ``keep`` names the conflicts without markers whose working version stays.
 
     Exit 0; 1 when a run failed; 2 refused; 3 a budget spent; 5 the plan not
     approved, or the re-check of a delegated approval not passed; 7 merge
     conflicts; 10 a scope stop. See the module docstring.
     """
-    args = {"unit": unit or None, "continue": bool(resume)}
+    args: Dict[str, Any] = {"unit": unit or None, "continue": bool(resume), "keep": list(keep)}
     cast = cast_and_gate(ctx, "implement", args)
     if isinstance(cast, int):
         return cast
@@ -1981,7 +1989,13 @@ def _apply_fix(
 
 def _implement_job(ctx: Context, detach: bool = False, **args: Any) -> int:
     """``implement`` as a stage worker runs it: ``continue`` is the job's key, and no Python name."""
-    return implement(ctx, detach, unit=args.get("unit") or None, resume=bool(args.get("continue")))
+    return implement(
+        ctx,
+        detach,
+        unit=args.get("unit") or None,
+        resume=bool(args.get("continue")),
+        keep=args.get("keep") or (),
+    )
 
 
 #: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.

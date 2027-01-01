@@ -70,7 +70,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
 | `design delegate [--detach]` | 0, 2, 5, 6, 10 | Under `gates.level: C` only: the rules decide, and one approver run can still leave it to the human. Run it when `next` proposes it. 0: tell the human that the approver, not they, approved it, with its reason and scores; then `implement`. 5: ask the human for approval, with each condition it names. 6: as in `questions ask`. |
 | `design approve --note 'WORDS'` | 0, 2, 5, 6, 10 | Rule (b). Under `gates.level: A` show the human the plan and the cast `status` prints: one yes covers both, and a later `cast set` needs a new one. 0: `implement`, or what `next` says when the plan's code is written already: `test`, or the `fix` still to run. 2 naming `design review`: the plan needs that review after all; run it, then ask the human again. 5, under A only: the cast changed to fit the plan and nothing is recorded; show the human the cast it prints and ask again. |
-| `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now, or run `design review` first when `next` says so. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
+| `implement [--unit NAME] [--continue [--keep PATH]] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now, or run `design review` first when `next` says so. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
 | `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded; after a fix that left conflicts, the check of that fix first (10 as in `fix`). 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
 | `review [--detach]` | 0, 1, 2, 3, 5, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 5: the cast changed since the approval; `design approve` again. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
 | `triage ID… --status S [--note T \| --note-file F] [--scope P]… [--not T]…` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted (`triage --confirm` first when `next` says so), else ask the human whether to accept. |
@@ -147,7 +147,8 @@ human the report it names; once they decide, `stop clear`, then `test`. Before `
 branch nothing in it, until it ends.
 
 **(e)** Exit 7 is for the human: show the conflicted paths and the brief the
-CLI wrote. Do not resolve the conflicts yourself.
+CLI wrote. Do not resolve the conflicts yourself. `--keep PATH` is for a file
+without markers (binary, deleted) whose present version they choose to keep.
 
 **(f)** `implement` and `fix` run only under WSL, Linux or macOS; on native
 Windows they refuse. Run the whole workflow under **one** 2.0 home

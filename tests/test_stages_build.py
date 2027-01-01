@@ -1233,6 +1233,39 @@ class TestImplementUnits(ImplementCase):
         with mock_writing():
             self.assertIn("nothing to continue", self.refused_untouched(2, "implement", "--continue"))
 
+    def test_a_conflict_without_markers_is_resolved_or_kept(self):
+        """A binary conflict leaves the merged version in place, with no marker to look for."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        edits = {
+            "alpha": {"files": {"src/app.py": "\0alpha"}},
+            "beta": {"files": {"src/app.py": "\0beta", "src/b.py": "b = 2\n"}},
+        }
+        with self.by_place("implementer", edits):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 7, out + err)
+        with mock_writing():
+            self.assertIn("without the unit's change", self.refused_untouched(7, "implement", "--continue"))
+            self.assertIn(
+                "not among", self.refused_untouched(2, "implement", "--continue", "--keep", "src/b.py")
+            )
+            self.assertIn("goes with", self.refused_untouched(2, "implement", "--keep", "src/app.py"))
+        code, out, err, _ = self.implement("--continue", "--keep", "src/app.py")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+
+    def test_a_unit_whose_worktree_was_left_runs_again(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        with failing, mock.patch.object(worktrees, "remove", return_value=False):
+            self.assertEqual(self.implement()[0], 1)
+        left = self.units()["beta"]["worktree"]
+        self.assertTrue(os.path.isdir(left))
+        code, out, err, _ = self.implement("--unit", "beta")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.statuses()["beta"], "merged")
+        self.assertFalse(os.path.exists(left))
+
     def test_a_unit_that_commits_stops_the_batch(self):
         """A unit's stop: exit 10, no worktree removed, nothing merged, no git call after it."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))

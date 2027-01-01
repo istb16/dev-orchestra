@@ -699,6 +699,15 @@ class TestQuestionsCommands(DesignCase):
             handle.write(text)
         return run_cli("questions", "record", "--file", path, *extra)
 
+    def test_the_first_plan_waits_for_the_round_the_setting_asks_for(self):
+        for mode in (True, "grill"):
+            with self.subTest(mode=mode):
+                self.configure(design={"ask_questions": mode, "max_question_rounds": 2})
+                self.assertIn("run `questions ask` first", self.refused_untouched(2, "design"))
+        self.assertEqual(run_cli("questions", "ask")[0], 0)
+        code, out, err = run_cli("design")
+        self.assertEqual(code, 0, out + err)
+
     def test_each_refused_answer(self):
         self.assertEqual(self.record(self.TWO)[0], 6)
         rows = (

@@ -269,6 +269,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="go on once the merge conflicts are resolved",
     )
+    implement.add_argument(
+        "--keep",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="with --continue: a conflict without markers whose working version stays",
+    )
     implement.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
     test = _sub(commands, "test", "run the frozen test commands, guarded")
@@ -794,7 +801,7 @@ def _build(ctx: Any, args: argparse.Namespace) -> int:
     from . import stages_build
 
     if args.command == "implement":
-        return stages_build.implement(ctx, args.detach, args.unit, args.continue_run)
+        return stages_build.implement(ctx, args.detach, args.unit, args.continue_run, args.keep or ())
     if args.command == "test":
         return stages_build.test(ctx, args.detach)
     if args.command == "fix":

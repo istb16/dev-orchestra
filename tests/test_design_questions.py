@@ -471,12 +471,9 @@ class TestRecordingAndAnswering(IsolatedCase):
         self.record("architect", ARCHITECT_QUESTION)
         info = questions_mod.current(self.workspace, True, 2)
         self.assertEqual((info["state"], info["open"]), ("open", ["Q1"]))
-        self.assertTrue(questions_mod.refused(info, resume=False))
-        self.assertTrue(questions_mod.refused(info, resume=True))
         questions_mod.answer(self.workspace, ["Q1"], "delegated")
         info = questions_mod.current(self.workspace, True, 2)
         self.assertEqual(info["state"], "answered")
-        self.assertFalse(questions_mod.refused(info, resume=False))
         # Turning the setting off stops the gate at once.
         self.assertEqual(questions_mod.current(self.workspace, False, 2)["state"], "off")
 

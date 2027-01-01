@@ -832,6 +832,12 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
     refusal = _questions_refusal(state, "refusing to run the architect")
     if refusal:
         return refusal
+    if questions_mod.round_owed(loaded, workspace):
+        return Refusal(
+            EXIT_REFUSED,
+            "design.ask_questions asks for the architect's questions before the first plan: run "
+            "`questions ask` first",
+        )
     design = _design(workspace, state, level=loaded.gate_level())
     unsettled = _unsettled(design.data)
     if unsettled:
@@ -1190,6 +1196,8 @@ def _implement_run(
     if refusal:
         return refusal
     unit = args.get("unit")
+    if args.get("keep") and not args.get("continue"):
+        return Refusal(EXIT_REFUSED, "--keep goes with --continue")
     if not unit and not args.get("continue"):
         return None
     digest, found, problem = _plan_units(workspace)
@@ -1201,12 +1209,33 @@ def _implement_run(
         conflicted = conflicted_units(workspace, digest)
         if not conflicted:
             return Refusal(EXIT_REFUSED, "nothing to continue: no unit of this plan has merge conflicts")
+        named = [path for record in conflicted.values() for path in record.get("conflicts") or []]
+        keep = [units_mod.normalise(str(path)) for path in args.get("keep") or []]
+        strays = [path for path in keep if path not in named]
+        if strays:
+            return Refusal(
+                EXIT_REFUSED,
+                "--keep %s: not among the conflicts (%s)" % (", ".join(strays), ", ".join(named)),
+            )
         left = [path for name, record in conflicted.items() for path in markers_left(workspace, name, record)]
         if left:
             return Refusal(
                 units_mod.EXIT_CONFLICTS,
                 "conflict markers are still in %s: resolve them, then `implement --continue`"
                 % ", ".join(left),
+            )
+        # A binary, deleted or mode conflict leaves no marker: the merge kept the working version.
+        untouched = [
+            path
+            for record in conflicted.values()
+            for path in units_merge.untouched(workspace.root, record.get("conflict_files"))
+            if path not in keep
+        ]
+        if untouched:
+            return Refusal(
+                units_mod.EXIT_CONFLICTS,
+                "%s still hold the version the merge kept, without the unit's change: resolve them, or keep "
+                "that version with `implement --continue --keep PATH`" % ", ".join(untouched),
             )
     return None
 
