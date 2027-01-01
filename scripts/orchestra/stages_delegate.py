@@ -8,11 +8,10 @@ test checks it).
 
 from __future__ import annotations
 
-import os
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import approval as approval_mod
-from . import approver, delegation, home_state, host, pipeline, stage_gate, stage_runner, worktrees
+from . import approver, delegation, home_state, host, stage_gate, stage_runner, worktrees
 from . import cast as cast_mod
 from . import config as config_mod
 from . import questions as questions_mod
@@ -20,7 +19,7 @@ from . import workspace as ws
 from .console import emit_json, err, out, plain
 from .stage_context import Context, cast_and_gate, mirror_approval
 from .stage_context import store_of as _store
-from .stage_detach import detach_stage
+from .stage_detach import detach_stage, detachable
 from .stages_design import finding_line, plan_checks
 
 EXIT_OK = 0
@@ -319,7 +318,6 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
         return to_human(
             [*rows, delegation.Condition("record", False, why)], run, answer=answered, approver=who
         )
-    has_decisions = os.path.isfile(workspace.decisions_path)
     mirror_approval(
         ctx,
         "design_approve",
@@ -328,7 +326,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
         confirmed_by=approval_mod.DELEGATED_CONFIRMED_BY,
         gate_basis=approval_mod.DELEGATED_GATE_BASIS,
         plan_sha256=digest,
-        decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
+        decisions_sha256=home_state.file_sha256(workspace.decisions_path),
         approver=who,
         approver_answer=answered,
         conditions=conditions,
@@ -337,11 +335,5 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     return _delegate_result(ctx, digest, rows, seat, run)
 
 
-_HANDLERS: Dict[str, Callable[[Context, bool], int]] = {"design_delegate": design_delegate}
-
-#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
-DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
+#: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
+DETACHABLE = detachable({"design_delegate": design_delegate})

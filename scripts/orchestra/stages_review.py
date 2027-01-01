@@ -48,11 +48,11 @@ from . import (
     host,
     instructions,
     peers,
-    pipeline,
     project_store,
     review,
     review_base,
     review_scope,
+    round_output,
     stage_gate,
     stage_runner,
 )
@@ -76,7 +76,7 @@ from .stage_context import (
     redaction_refused,
 )
 from .stage_context import store_of as _store
-from .stage_detach import detach_stage
+from .stage_detach import detach_stage, detachable
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -120,44 +120,6 @@ def panel(cast: Dict[str, Any], meta: Dict[str, Any]) -> "tuple[List[Dict[str, A
             continue
         running.append(reviewer)
     return running, skipped
-
-
-def _consolidate(
-    workspace: ws.Workspace,
-    runs: Sequence[review.ReviewerRun],
-    reviewers: Sequence[Dict[str, Any]],
-    iteration: int,
-    lineage: str,
-    round_id: Optional[str],
-    blocking: Sequence[str],
-) -> "tuple[Dict[str, Any], List[str]]":
-    """The round's report from the seats that ran, saved under its lock.
-
-    Every seat that runs runs every round on a fresh snapshot, so the round's
-    own runs are the whole reviewer table: there is nothing of an earlier one
-    to keep. A seat left out reads no report, so an old one is not rebuilt in.
-    """
-    ids = [str(r.get("id")) for r in reviewers]
-    findings, stale = review.read_reports(workspace, ids, review.current_snapshot_stamp(workspace))
-    run_dicts = [run.to_dict() for run in runs]
-
-    def rebuilt(_previous: Dict[str, Any]) -> Dict[str, Any]:
-        return review.build_consolidation(
-            workspace, run_dicts, findings, iteration, lineage, completed_round=round_id, blocking=blocking
-        )
-
-    return review.update_consolidation(workspace, rebuilt) or {}, stale
-
-
-def _reviewer_line(run: review.ReviewerRun) -> str:
-    mark = "ok" if run.status == "ok" else ("PARTIAL" if run.status == "partial" else "FAILED")
-    return "%-7s %-24s %-8s %-18s %s" % (
-        mark,
-        run.reviewer.get("id"),
-        run.reviewer.get("provider"),
-        run.model_display or "?",
-        run.error or "%d finding(s)" % run.findings,
-    )
 
 
 class RoundInfo(NamedTuple):
@@ -350,7 +312,69 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage), high_risk=risky)
     if result.refused is not None:
         return result.refused
-    return _print_round(ctx, result.runs, result.data, planned.iteration, planned.cap, result.skipped)
+    return round_output.print_round(
+        ctx, workspace, result.runs, result.data, planned.iteration, planned.cap, "triage", result.skipped
+    )
+
+
+class _Sized(NamedTuple):
+    """How a round hands the change over, measured against ``review.context``."""
+
+    inline_chars: int
+    delivery: str
+    #: The surrounding context that fits.
+    adoption: context_mod.Adoption
+    #: The change and its surrounding context: what ``max_chars`` measures.
+    budget_chars: int
+    #: What is left of ``max_chars`` for the callers scope; None for no limit.
+    left: Optional[int]
+
+
+def _sized(ctx: Context, meta: Dict[str, Any], oversized: bool) -> Optional[_Sized]:
+    """The sizes of the round over the snapshot on disk; None, said, when it is over ``max_chars``.
+
+    ``oversized`` as :func:`run_round` takes it.
+    """
+    settings = dict(ctx.loaded.context_settings())
+    max_chars = int(settings.get("max_chars") or 0)
+    inline_chars = int(settings.get("inline_chars") or 0)
+    change_chars = review.snapshot_chars(ctx.workspace)
+    large = oversized and review.over_context(change_chars, max_chars)
+    if large:
+        inline_chars = min(inline_chars, max_chars) if inline_chars > 0 else max_chars
+    delivery = review.delivery_of(change_chars, inline_chars)
+    adoption = context_mod.adopt(
+        ctx.workspace,
+        meta,
+        settings.get("surrounding"),
+        settings.get("surrounding_chars"),
+        change_chars,
+        max_chars,
+        inline_chars,
+        delivery,
+    )
+    budget_chars = change_chars + adoption.context_chars
+    if review.over_context(budget_chars, max_chars) and not large:
+        for line in review.over_budget_note(budget_chars, max_chars):
+            err(line)
+        return None
+    left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
+    return _Sized(inline_chars, delivery, adoption, budget_chars, left)
+
+
+def _high_risk_fields(meta: Dict[str, Any], high_risk: Sequence[str]) -> Dict[str, Any]:
+    """The event's high-risk paths, and those of them no reviewer got the diff of."""
+    # A withheld file is in the change, so it seats its reviewer all the same.
+    withheld = {
+        str(entry[key])
+        for entry in meta.get("withheld") or []
+        for key in ("path", "previous")
+        if entry.get(key)
+    }
+    return {
+        "high_risk": list(high_risk),
+        "high_risk_withheld": [path for path in high_risk if path in withheld],
+    }
 
 
 def run_round(
@@ -375,31 +399,10 @@ def run_round(
     """
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
-    context_settings = dict(loaded.context_settings())
     book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
-    max_chars = int(context_settings.get("max_chars") or 0)
-    inline_chars = int(context_settings.get("inline_chars") or 0)
-    change_chars = review.snapshot_chars(workspace)
-    large = oversized and review.over_context(change_chars, max_chars)
-    if large:
-        inline_chars = min(inline_chars, max_chars) if inline_chars > 0 else max_chars
-    delivery = review.delivery_of(change_chars, inline_chars)
-    adoption = context_mod.adopt(
-        workspace,
-        meta,
-        context_settings.get("surrounding"),
-        context_settings.get("surrounding_chars"),
-        change_chars,
-        max_chars,
-        inline_chars,
-        delivery,
-    )
-    budget_chars = change_chars + adoption.context_chars
-    if review.over_context(budget_chars, max_chars) and not large:
-        for line in review.over_budget_note(budget_chars, max_chars):
-            err(line)
+    sized = _sized(ctx, meta, oversized)
+    if sized is None:
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
-    left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
     handed: Optional[_Handed] = None
     if root is not None:
         try:
@@ -407,7 +410,7 @@ def run_round(
         except OSError as exc:
             err("the frozen change could not be copied for the reviewers: %s" % exc)
             return RoundResult(EXIT_REFUSED, (), {}, ())
-    scope, callers_scope = _callers_scope(ctx, meta, left, delivery, handed)
+    scope, callers_scope = _callers_scope(ctx, meta, sized.left, sized.delivery, handed)
     reviewers, skipped = panel(cast, meta)
     iteration, lineage = round_info
     max_findings = opt_mod.findings_cap(settings)
@@ -427,13 +430,6 @@ def run_round(
         timeout,
         cast=cast,
     )
-    # A withheld file is in the change, so it seats its reviewer, but no reviewer got its diff.
-    withheld = {
-        str(entry[key])
-        for entry in meta.get("withheld") or []
-        for key in ("path", "previous")
-        if entry.get(key)
-    }
     fallbacks = fallback_mod.ReviewerFallbacks(
         workspace,
         cast,
@@ -447,9 +443,9 @@ def run_round(
         timeout=timeout,
         idle_timeout=config_mod.idle_timeout(loaded, MODE_REVIEW).seconds,
         max_findings=max_findings,
-        budget_chars=budget_chars,
-        inline_chars=inline_chars,
-        surrounding=adoption,
+        budget_chars=sized.budget_chars,
+        inline_chars=sized.inline_chars,
+        surrounding=sized.adoption,
         instructions_for=instructions_for,
         # Once per round: every seat is handed the same premises.
         decisions=render_code_decisions(workspace, lineage, meta),
@@ -465,8 +461,14 @@ def run_round(
         err(str(exc))
         return RoundResult(EXIT_REFUSED, (), {}, ())
     round_id = meta.get("round_id")
-    data, stale = _consolidate(
-        workspace, runs, reviewers, iteration, lineage, round_id, loaded.blocking_severities()
+    data, stale = round_output.consolidate(
+        workspace,
+        reviewers,
+        runs,
+        iteration,
+        lineage,
+        completed_round=round_id,
+        blocking=loaded.blocking_severities(),
     )
     signature = review.findings_signature(data)
     # With review.whole_change_recheck on, a clean whole-change round after a
@@ -489,78 +491,18 @@ def run_round(
             "scope": meta.get("scope"),
             "seats": stage_gate.review_seats(cast),
             "callers_scope": callers_scope,
-            **(
-                {}
-                if high_risk is None
-                else {
-                    "high_risk": list(high_risk),
-                    "high_risk_withheld": [path for path in high_risk if path in withheld],
-                }
-            ),
+            **({} if high_risk is None else _high_risk_fields(meta, high_risk)),
             **fallbacks.fields(),
         },
         token=token,
         cast=cast,
     )
-    for run in runs:
-        for warning in run.warnings:
-            err("warning: reviewer %s: %s" % (run.reviewer.get("id"), warning))
-    for entry in skipped:
-        err("note: %s sat this round out (%s): %s" % (entry["id"], entry["skipped"], entry["reason"]))
-    for reviewer_id in stale:
-        err("note: %s has no report for this snapshot; its earlier report was ignored" % reviewer_id)
-    if repeats > 1:
-        err(
-            "note: round %d produced the same findings as the previous round -- the last fix changed "
-            "nothing that the reviewers can see." % iteration
-        )
+    repeated = (
+        "round %d produced the same findings as the previous round -- the last fix changed "
+        "nothing that the reviewers can see." % iteration
+    )
+    round_output.say_notes(runs, skipped, stale, "snapshot", repeated if repeats > 1 else "")
     return RoundResult(None, runs, data, skipped)
-
-
-def _print_round(
-    ctx: Context,
-    runs: Sequence[review.ReviewerRun],
-    data: Dict[str, Any],
-    iteration: int,
-    cap: int,
-    skipped: Sequence[Dict[str, Any]],
-) -> int:
-    ok, failed, partial = review.summarise_runs(runs)
-    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-    workspace = ctx.workspace
-    if ctx.as_json:
-        emit_json(
-            {
-                "ok": ok,
-                "failed": failed,
-                "partial": partial,
-                "iteration": iteration,
-                "max_iterations": cap,
-                "reviewers": [run.to_dict() for run in runs],
-                "skipped": list(skipped),
-                "findings": [f.get("id") for f in findings],
-                "counts": data.get("counts"),
-                "workflow": workspace.workflow,
-            }
-        )
-    else:
-        for run in runs:
-            out(_reviewer_line(run))
-        out("")
-        line = "%d successful, %d failed" % (ok, failed)
-        if partial:
-            line += ", %d partial (change handed over as a file)" % partial
-        out(line)
-        out(
-            "round %d of %d; findings: %s"
-            % (iteration, cap, ", ".join(str(f.get("id")) for f in findings) or "none")
-        )
-        out("Consolidated: %s" % workspace.relative(workspace.consolidated_md_path))
-        if findings:
-            out("next: triage <ID> --status accepted|rejected|duplicate|needs-investigation [--note T]")
-    if ok == 0 and (failed or partial):
-        return EXIT_FAILED
-    return EXIT_OK
 
 
 def triage(
@@ -712,7 +654,7 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
         entry, previous = acceptance_mod.record(
             workspace,
             view.tree,
-            acceptance_mod.head_commit(workspace.root),
+            ws.head_commit(workspace.root),
             note,
             view.reviewed,
             view.tested,
@@ -736,12 +678,29 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
             err("the workflow's acceptance is recorded, but not the task's: %s" % exc)
             err("run `task accept` again with the same words: it completes the record")
             return EXIT_REFUSED
+    skip = stage_gate.design_review_skip(workspace, workspace.read_state(), cast)
+    _print_acceptance(ctx, cast, view, entry, previous, skip, extra, lines)
+    _accept_notes(ctx, cast, view, skip)
+    return EXIT_OK
+
+
+def _print_acceptance(
+    ctx: Context,
+    cast: Dict[str, Any],
+    view: stage_gate.AcceptView,
+    entry: Dict[str, Any],
+    previous: Optional[Dict[str, Any]],
+    skip: stage_gate.DesignSkip,
+    extra: Dict[str, Any],
+    lines: Sequence[str],
+) -> None:
+    """What ``accept`` recorded; ``extra`` and ``lines`` are what a ``task`` record adds to it."""
+    workspace = ctx.workspace
     # What was replaced, then the two relations.
     replaced = (
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )
-    delegated = delegated_history.of_task(workspace, store)
-    skip = stage_gate.design_review_skip(workspace, workspace.read_state(), cast)
+    delegated = delegated_history.of_task(workspace, _store(ctx))
     if ctx.as_json:
         emit_json(
             dict(
@@ -779,6 +738,13 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
             out(line)
         for line in lines:
             out(line)
+
+
+def _accept_notes(
+    ctx: Context, cast: Dict[str, Any], view: stage_gate.AcceptView, skip: stage_gate.DesignSkip
+) -> None:
+    """What the report must say of an acceptance: what was not reviewed, not shown or not checked."""
+    workspace = ctx.workspace
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("warning: %s" % plain(line))
     # The approval's own record too: an answer revised after the code was written makes the review owed.
@@ -806,17 +772,9 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
         err("note: %s" % line)
     if fix_check.tree_matches(workspace) is False:
         err("note: %s" % fix_check.ANOTHER_TREE)
-    return EXIT_OK
 
 
 # --------------------------------------------------------------------------- detaching
 
 #: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
-_HANDLERS: Dict[str, Callable[..., int]] = {"review": review_round}
-
-#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
-DETACHABLE: Dict[str, Tuple[str, Callable[..., int]]] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
+DETACHABLE = detachable({"review": review_round})

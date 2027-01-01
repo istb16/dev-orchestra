@@ -48,6 +48,7 @@ NEVER: Dict[str, Tuple[str, ...]] = {
         "units_merge.py",
         "worktrees.py",
         "recheck.py",
+        "design_recheck.py",
         "delegation.py",
         "approver.py",
         "push_guard.py",

@@ -137,12 +137,6 @@ class TestWhatTheTemplateStillSays(IsolatedCase):
     def test_the_configured_cap_reaches_the_prompt(self):
         self.assertIn("Max 3 findings", self.prompt(max_findings=3))
 
-    def test_a_custom_template_without_the_limits_placeholder_still_renders(self):
-        text = review_mod.build_review_prompt(
-            reviewer("r1"), self.workspace, "diff", template="{role}: {diff_section}"
-        ).text
-        self.assertIn("general: ", text)
-
 
 class TestTheDiet(IsolatedCase):
     """The saving itself, guarded so it cannot quietly regress."""

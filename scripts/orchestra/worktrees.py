@@ -27,7 +27,7 @@ import stat
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence
 
 from . import protected, push_guard
 from . import workspace as ws
@@ -63,6 +63,11 @@ def excludes(workspace: ws.Workspace, links: Sequence[str] = ()) -> List[str]:
     if container and container != "." and not container.startswith(".."):
         found.append(container)
     return found + [name for name in links if name not in found]
+
+
+def links_of(record: Mapping[str, Any]) -> List[str]:
+    """The names linked into the worktree a unit's ``record`` names, as :func:`create` recorded them."""
+    return [str(link) for link in (record.get("links") or [])]
 
 
 def units_dir(root: str) -> str:
@@ -247,8 +252,8 @@ def create(
     base_tree, tree_error = ws.write_tree_or_error(root, excludes(workspace, wanted))
     if not base_tree:
         raise WorktreeError("git could not record the working tree (%s)" % (tree_error or "no reason given"))
-    code, head, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
-    parents = ["-p", head.strip()] if code == 0 and head.strip() else []
+    head = ws.head_commit(root)
+    parents = ["-p", head] if head else []
     code, out, err = ws.git(
         ["commit-tree", "--no-gpg-sign", base_tree, *parents, "-m", _commit_message(name)],
         root,
@@ -339,7 +344,7 @@ def _commit_message(name: str) -> str:
 
 def _unit_commit(root: str, base_commit: Any, name: str) -> bool:
     """Whether ``base_commit`` is the full id of a commit ``create`` made for unit ``name``."""
-    if not isinstance(base_commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base_commit):
+    if not ws.is_tree_id(base_commit):
         return False
     code, out, _ = ws.git(["cat-file", "commit", base_commit], root)
     if code != 0:

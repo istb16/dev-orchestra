@@ -59,7 +59,7 @@ class AcceptanceCase(IsolatedCase):
         tree = self.tree()
         unknown = acceptance.relation(self.workspace, tree, "")
         return acceptance.record(
-            self.workspace, tree, acceptance.head_commit(self.root), note, unknown, unknown, **fields
+            self.workspace, tree, ws.head_commit(self.root), note, unknown, unknown, **fields
         )
 
     def snapshot(self, *extra):
@@ -495,7 +495,7 @@ class TestDiffPaths(AcceptanceCase):
             other = acceptance.working_tree(self.root)
             self.assertTrue(other)
             self.assertTrue(acceptance.resolve_tree(self.root, "HEAD"))
-            self.assertTrue(acceptance.head_commit(self.root))
+            self.assertTrue(ws.head_commit(self.root))
             self.assertEqual(acceptance.diff_paths(self.root, accepted, other), ["app.py"])
         calls = git.call_args_list + git_bytes.call_args_list
         self.assertTrue(git_bytes.call_args_list)
@@ -619,7 +619,7 @@ class TestAcceptCommand(CommandCase):
         beside = {"workflow", "replaced", "casting", "delegated_approvals", "design_review"}
         self.assertEqual(set(payload), set(entry) | beside)
         self.assertEqual(payload["tree"], self.tree())
-        self.assertEqual(payload["head"], acceptance.head_commit(self.project))
+        self.assertEqual(payload["head"], ws.head_commit(self.project))
         self.assertEqual(payload["note"], "ok")
         self.assertEqual(payload["workflow"], self.workspace().workflow)
         self.assertIsNone(payload["replaced"])

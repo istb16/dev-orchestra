@@ -36,7 +36,7 @@ heading is given one reminder run, then failed. ``implement``'s change set
 is checked against the approval's set (``diffcheck``): a change outside it
 is the scope stop ``outside-plan``. Under a delegated approval, what
 ``implement`` and ``fix`` changed is then held against the never-delegable
-paths (``delegation``, :class:`_Recheck`); a match exits 5 for the human.
+paths (``delegation``, :class:`design_recheck.Recheck`); a match exits 5 for the human.
 
 An in-place ``implement`` run, or a fixer run, that failed for want of a
 credential, a CLI or quota is handed to the seat's next allowed fallback
@@ -87,18 +87,17 @@ a role run is live -- and it is the one command a stop does not refuse.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 from collections import Counter
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from . import approval as approval_mod
 from . import (
-    WORKER_COMMAND,
     atomic_file,
     cast_points,
     changeset,
-    delegation,
+    design_recheck,
     diffcheck,
     execution,
     fix_check,
@@ -119,7 +118,6 @@ from . import (
     units_run,
     worktrees,
 )
-from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
 from . import fallback as fallback_mod
@@ -133,6 +131,7 @@ from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch
 from .providers.base import platform_refusal, static_writing_problems
 from .stage_context import (
     Context,
+    budget_spent,
     cast_and_gate,
     mirror_approval,
     observe_records,
@@ -142,9 +141,7 @@ from .stage_context import (
 )
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
-from .stage_detach import detach_stage, stage_run_record
-from .stages_design import recheck_value, write_recheck
-from .worker import STAGE_FLAG
+from .stage_detach import detach_stage, detachable, stage_run_record, worker_call
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -420,11 +417,8 @@ def _record_test(
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
         ws.append_event(state, event)
-        try:
-            name = stage_gate.TEST_EVENTS
-            home_state.record_gate(store, workspace.workflow, name, stage_gate.gate_value(state, name))
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
+        pin, _ = home_state.gate_pin(store, workspace.workflow, stage_gate.TEST_EVENTS)
+        pin(stage_gate.gate_value(state, stage_gate.TEST_EVENTS))
         workspace.write_state(state)
     return event
 
@@ -501,9 +495,7 @@ class _Spending:
         try:
             receipt = self.book.take(self.stage, piece=piece, key=key)
         except ledger_mod.BudgetExhausted as exc:
-            err("budget spent: %s" % exc)
-            err("Report what is still open to the human instead of retrying. Exit 3.")
-            return ledger_mod.EXIT_BUDGET_EXHAUSTED
+            return budget_spent(exc)
         self.receipts.append(receipt)
         return None
 
@@ -555,10 +547,9 @@ def _decisions_text(ctx: Context, extra: str = "") -> str:
     """``## Human decisions``: the design answers, the approval note, then ``extra`` (the fix brief)."""
     workspace = ctx.workspace
     parts: List[str] = []
-    if os.path.isfile(workspace.decisions_path):
-        answers = ws.read_text(workspace.decisions_path).strip()
-        if answers:
-            parts.append(answers)
+    answers = ws.read_text(workspace.decisions_path).strip()
+    if answers:
+        parts.append(answers)
     approved = workspace.read_state().get(approval_mod.STAGE)
     note = approved.get("note") if isinstance(approved, dict) else None
     if isinstance(note, str) and note.strip() and not approval_mod.delegated(approved):
@@ -569,8 +560,7 @@ def _decisions_text(ctx: Context, extra: str = "") -> str:
 
 
 def _request_text(ctx: Context) -> str:
-    path = stage_gate.request_path(ctx.workspace)
-    return ws.read_text(path) if os.path.isfile(path) else ""
+    return ws.read_text(stage_gate.request_path(ctx.workspace))
 
 
 def implementer_prompt(ctx: Context, plan_text: str, header: str = "") -> str:
@@ -718,15 +708,11 @@ def _usage_sum(usages: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             continue
         for key, value in usage.items():
             before = total.get(key)
-            if _number(value) and _number(before):
+            if ws.is_number(value, finite=False) and ws.is_number(before, finite=False):
                 total[key] = before + value
             elif value is not None or key not in total:
                 total[key] = value
     return total
-
-
-def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _say_stop(stop: Dict[str, Any]) -> int:
@@ -841,86 +827,6 @@ def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> 
             before.get("suspended_seconds") or 0.0
         )
     return summary
-
-
-# --------------------------------------------------------------------------- the re-check
-
-
-class _Recheck:
-    """The re-check of a delegated approval on what one writing run really changed.
-
-    :meth:`begin` before the run may touch the tree, then :meth:`restore`
-    when nothing ran, or :meth:`settle` on what it changed. Whatever ends the
-    process in between leaves the record pending, which holds the later
-    stages (``stage_gate.recheck_refusal``). Under a human's approval every
-    method does nothing.
-
-    What changed is read from git trees, so a file git ignores (an ignored
-    ``.env``, say) is not checked: it is in no diff and no commit, and
-    matching ignored files would stop nearly every run on its build output.
-    """
-
-    def __init__(self, ctx: Context, paths: Optional[protected_mod.ProtectedSet] = None) -> None:
-        state = ctx.workspace.read_state()
-        approved = state.get(approval_mod.STAGE)
-        self.ctx = ctx
-        self.needed = approval_mod.delegated(approved)
-        self.approval = home_state.digest_of(approved) if self.needed else None
-        self.before = state.get(stop_kinds.RECHECK)
-        #: The protected paths as they were before the run; built by :meth:`begin` when not given.
-        self.paths = paths
-
-    def begin(self) -> bool:
-        """Set the record pending; False, said, when it could not be: nothing may be written then."""
-        if not self.needed:
-            return True
-        root = self.ctx.workspace.root
-        if self.paths is None:
-            hooks = stage_runner.repository_hooks(root)
-            self.paths = protected_mod.ProtectedSet.build(self.ctx.workspace, self.ctx.loaded, hooks)
-        # What the run commits is read from here if it never comes back to be checked.
-        code, found, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
-        head = found.strip() if code == 0 else None
-        try:
-            write_recheck(self.ctx, recheck_value(self.approval, stop_kinds.RECHECK_PENDING, head=head))
-        except home_state.HomeStateError as exc:
-            err("the re-check of the delegated approval could not be pinned in the 2.0 home: %s" % exc)
-            return False
-        return True
-
-    def restore(self) -> None:
-        """Put the record back to what it was: no writer changed anything."""
-        if not self.needed:
-            return
-        try:
-            write_recheck(self.ctx, self.before)
-        except home_state.HomeStateError as exc:
-            err("warning: the re-check of the delegated approval stays pending: %s" % exc)
-
-    def settle(self, runs: Sequence[Tuple[Sequence[str], str, str]]) -> str:
-        """Settle on ``runs``, each (changed paths, base tree, result tree); what to show the human, or ""."""
-        if not self.needed or self.paths is None:
-            return ""
-        patterns = delegation.patterns(self.ctx.loaded)
-        found = [
-            (delegation.match(changed, patterns, self.paths), base, tree) for changed, base, tree in runs
-        ]
-        matched = list(dict.fromkeys(pair for pairs, _, _ in found for pair in pairs))
-        status = stop_kinds.recheck_status(matched)
-        trees = [(base, tree) for pairs, base, tree in found if base and tree and (pairs or not matched)]
-        value = recheck_value(self.approval, status, matched, trees)
-        try:
-            write_recheck(self.ctx, value, settled=True)
-        except home_state.HomeStateError as exc:
-            err("the re-check of the delegated approval could not be recorded and stays pending: %s" % exc)
-            value = dict(value, status=stop_kinds.RECHECK_PENDING)
-        shown = stop_kinds.read_recheck({stop_kinds.RECHECK: value})
-        return stage_gate.recheck_text(self.ctx.workspace, shown) if shown and shown.holds else ""
-
-
-def _say_recheck(text: str) -> int:
-    """Show the human what the re-check found; exit 5."""
-    return _refuse(stage_gate.Refusal(approval_mod.EXIT_APPROVAL_REQUIRED, text))
 
 
 # --------------------------------------------------------------------------- implement
@@ -1057,7 +963,7 @@ def _implement_in_place(
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
         return launch_problems(runner, "implementer", MODE_IMPLEMENT, workspace.root, _options(current))
 
-    recheck = _Recheck(ctx)
+    recheck = design_recheck.Recheck(ctx)
     if not recheck.begin():
         spending.give_back()
         return EXIT_REFUSED
@@ -1103,12 +1009,16 @@ def _implement_in_place(
         if ran.missing or writing.chain.blocked:
             err("the working tree is left as the implementer left it")
     if held:
-        return _say_recheck(held)
+        return design_recheck.say(held)
     if not ran.ok:
         return EXIT_FAILED
     if not ctx.as_json:
         out("next: test")
     return EXIT_OK
+
+
+#: A checked unit's changed paths and result tree, as ``stage_runner.check_units`` gives them.
+_Result = Tuple[Tuple[str, ...], str]
 
 
 class _UnitsRun:
@@ -1130,7 +1040,7 @@ class _UnitsRun:
         self.cast = cast
         #: The approval's set, every unit's change set is checked against.
         self.approved = approved
-        #: Set by :meth:`batch` when a unit's report had no ``## Conflicts``: no unit of it is merged.
+        #: Set by :meth:`_finish_units` when a unit's report had no ``## Conflicts``: no unit of it is merged.
         self.held = False
         self.workspace = ctx.workspace
         self.store = _store(ctx)
@@ -1221,7 +1131,7 @@ class _UnitsRun:
         return code
 
     def brief(self, name: str) -> str:
-        return self.workspace.relative(os.path.join(self.workspace.units_dir, "%s-conflicts.md" % name))
+        return self.workspace.relative(units_merge.brief_path(self.workspace, name))
 
     def resolved(self) -> None:
         """``--continue``: the conflicted units whose markers are gone (``stage_gate`` checked) are merged."""
@@ -1278,7 +1188,7 @@ class _UnitsRun:
                     "note: %s: %s not copied into its worktree (%s)"
                     % (name, skipped.get("path"), skipped.get("reason"))
                 )
-        # 4d step 3, against each unit's own directory; a refusal removes every worktree just made.
+        # Against each unit's own directory; a refusal removes every worktree just made.
         for claimed in claims:
             problems = launch_problems(
                 self.provider, "implementer", MODE_IMPLEMENT, claimed.cwd, _options(self.seat)
@@ -1308,33 +1218,17 @@ class _UnitsRun:
         code, claims = self.claim(names)
         if code is not None:
             return code
-        records = self.entries()
         refs = push_guard.RefState.capture(workspace.root)
         beside = peers.eligible(store, workspace.root, refs)
         hooks = stage_runner.repository_hooks(workspace.root, refs)
         # Built once for the batch, with the configuration in force: each unit's
         # baseline and the coordinator's check after the batch read this object.
         paths = protected_mod.ProtectedSet.build(workspace, self.ctx.loaded, hooks)
-        places: List[stage_runner.UnitPlace] = []
-        for claimed in claims:
-            record = records.get(claimed.name) or {}
-            if not record.get("base_tree"):
-                self.abandon(claims)
-                return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
-            links = [str(link) for link in (record.get("links") or [])]
-            places.append(
-                stage_runner.unit_place(
-                    workspace,
-                    claimed.name,
-                    claimed.cwd,
-                    str(record["base_tree"]),
-                    links,
-                    hooks,
-                    paths,
-                    str(record.get("check_tree") or ""),
-                )
-            )
-        recheck = _Recheck(self.ctx, paths)
+        places = self._places(claims, hooks, paths)
+        if places is None:
+            self.abandon(claims)
+            return EXIT_REFUSED
+        recheck = design_recheck.Recheck(self.ctx, paths)
         if not recheck.begin():
             self.abandon(claims)
             return EXIT_REFUSED
@@ -1350,91 +1244,127 @@ class _UnitsRun:
             list(job_ids.values()),
             coordinator_job=self.ctx.job_id or "",
         )
-        started = self.start(batch, claims, job_ids)
-        one = (
-            config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
-            + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
-        )
-        timeout = one * LAUNCH_RUNS + BATCH_WAIT_SLACK
-        ended = (
-            jobs_mod.wait_many(
-                workspace,
-                list(started.values()),
-                timeout=timeout,
-                until=lambda _job: home_state.batch_stopped(store, batch) is not None,
-            )
-            if started
-            else []
-        )
+        ended = self._wait(batch, self.start(batch, claims, job_ids))
         # Once, before the batch's outcome: what follows on a failing exit stays the last event.
         moved = self.report_moves(batch, claims)
-        stopped = self.stopped(batch, claims)
-        if stopped is not None:
-            self.ended_after_moves(moved, batch, "stopped")
-            return _say_stop(stopped)
+        stop = self.stopped(batch, claims)
+        results: Dict[str, _Result] = {}
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
-        if late:
+        if stop is None and late:
             stage_runner.cancel_batch(workspace, store, batch)
             # A worker that was ended checked nothing. The refs and git's files first, then the trees.
             stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
-            results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
-            if stop is None:
-                stop, results = stage_runner.check_units(
-                    workspace, store, batch, places, hooks, self.approved
-                )
-            if stop is not None:
-                self.ended_after_moves(moved, batch, "stopped")
-                return _say_stop(stop)
-            if not any(claimed.in_place for claimed in claims):
-                recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
-            err(
-                "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
-                % ", ".join(late)
-            )
-            for claimed in claims:
-                # A unit that ended before the cancel is run again all the same; what it cost is not lost.
-                outcome = home_state.read_unit_outcome(store, batch, claimed.name)
-                if outcome and claimed.name in results:
-                    outcome = {"error": "its batch did not end in time", **outcome, "status": "cancelled"}
-                    self.charge(claimed, batch, outcome, units_mod.CANCELLED, *results[claimed.name])
-            self.ended_after_moves(moved, batch, "units did not end in time")
-            return EXIT_FAILED
-        stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
+        if stop is None:
+            stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
             self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
-        failed = False
         outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
-        self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
-        for claimed in claims:
-            outcome = outcomes[claimed.name]
-            ok = outcome.get("status") == "ok"
-            failed = failed or not ok
-            changed, result_tree = results[claimed.name]
-            if outcome.get("conflicts_missing"):
-                # Failed, and its worktree kept with the edits it made: nothing of it is merged.
-                units_mod.update(
-                    workspace,
-                    claimed.name,
-                    {
-                        "status": units_mod.FAILED,
-                        "error": CONFLICTS_MISSING,
-                        "result_tree": result_tree,
-                        "finished_at": ws.utcnow(),
-                    },
-                )
-                self.charge(claimed, batch, outcome, units_mod.FAILED, changed, result_tree)
-                continue
-            status = units_run.finish(workspace, claimed.name, ok, result_tree)
-            self.charge(claimed, batch, outcome, status, changed, result_tree)
+        if late:
+            if not any(claimed.in_place for claimed in claims):
+                recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
+            self._ended_late(batch, claims, late, outcomes, results)
+            self.ended_after_moves(moved, batch, "units did not end in time")
+            return EXIT_FAILED
+        self._finish_units(batch, claims, outcomes, results)
         # Only now: approved again, the finished units are merged with no second run or charge.
         if all(outcome.get("status") == "refused" for outcome in outcomes.values()):
             recheck.restore()
         else:
             held = recheck.settle([(results[p.name][0], p.base_tree, results[p.name][1]) for p in places])
             if held:
-                return _say_recheck(held)
-        return EXIT_FAILED if failed else EXIT_OK
+                return design_recheck.say(held)
+        return EXIT_OK if all(outcome.get("status") == "ok" for outcome in outcomes.values()) else EXIT_FAILED
+
+    def _places(
+        self, claims: Sequence[units_run.Claimed], hooks: Tuple[str, ...], paths: protected_mod.ProtectedSet
+    ) -> Optional[List[stage_runner.UnitPlace]]:
+        """Each claimed unit's place and its baseline; None, said, when a base tree was not recorded."""
+        records = self.entries()
+        places: List[stage_runner.UnitPlace] = []
+        for claimed in claims:
+            record = records.get(claimed.name) or {}
+            if not record.get("base_tree"):
+                err("unit %s: its base tree could not be recorded" % claimed.name)
+                return None
+            places.append(
+                stage_runner.unit_place(
+                    self.workspace,
+                    claimed.name,
+                    claimed.cwd,
+                    str(record["base_tree"]),
+                    worktrees.links_of(record),
+                    hooks,
+                    paths,
+                    str(record.get("check_tree") or ""),
+                )
+            )
+        return places
+
+    def _wait(self, batch: str, started: Mapping[str, str]) -> List[Dict[str, Any]]:
+        """The ``started`` jobs' records once each has ended, the batch has stopped or the time is up."""
+        if not started:
+            return []
+        one = (
+            config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
+            + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
+        )
+        return jobs_mod.wait_many(
+            self.workspace,
+            list(started.values()),
+            timeout=one * LAUNCH_RUNS + BATCH_WAIT_SLACK,
+            until=lambda _job: home_state.batch_stopped(self.store, batch) is not None,
+        )
+
+    def _ended_late(
+        self,
+        batch: str,
+        claims: Sequence[units_run.Claimed],
+        late: Sequence[str],
+        outcomes: Mapping[str, Dict[str, Any]],
+        results: Mapping[str, _Result],
+    ) -> None:
+        """Say that the ``late`` jobs were cancelled, and charge the units that ended before that."""
+        err(
+            "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
+            % ", ".join(late)
+        )
+        for claimed in claims:
+            # A unit that ended before the cancel is run again all the same; what it cost is not lost.
+            outcome = outcomes[claimed.name]
+            if outcome and claimed.name in results:
+                outcome = {"error": "its batch did not end in time", **outcome, "status": "cancelled"}
+                self.charge(claimed, batch, outcome, units_mod.CANCELLED, *results[claimed.name])
+
+    def _finish_units(
+        self,
+        batch: str,
+        claims: Sequence[units_run.Claimed],
+        outcomes: Mapping[str, Dict[str, Any]],
+        results: Mapping[str, _Result],
+    ) -> None:
+        """Record how each checked unit ended, then charge it, one after another; sets ``held``."""
+        self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
+        for claimed in claims:
+            outcome = outcomes[claimed.name]
+            changed, result_tree = results[claimed.name]
+            if outcome.get("conflicts_missing"):
+                # Failed, and its worktree kept with the edits it made: nothing of it is merged.
+                status = units_mod.FAILED
+                units_mod.update(
+                    self.workspace,
+                    claimed.name,
+                    {
+                        "status": status,
+                        "error": CONFLICTS_MISSING,
+                        "result_tree": result_tree,
+                        "finished_at": ws.utcnow(),
+                    },
+                )
+            else:
+                ok = outcome.get("status") == "ok"
+                status = units_run.finish(self.workspace, claimed.name, ok, result_tree)
+            self.charge(claimed, batch, outcome, status, changed, result_tree)
 
     def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
         """Say and keep what other tasks moved while the units that finished ran (``peers.report``)."""
@@ -1454,21 +1384,12 @@ class _UnitsRun:
         self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]
     ) -> Dict[str, str]:
         """One ``--stage unit`` job per claim; unit name -> job id (one that could not start is left out)."""
-        argv = [
-            WORKER_COMMAND,
-            STAGE_FLAG,
-            _UNIT.command,
-            "--prompt-file",
-            jobs_mod.PROMPT_FILE,
-            "--job-file",
-            jobs_mod.JOB_FILE,
-        ]
         started: Dict[str, str] = {}
         for claimed in claims:
             args = {"unit": claimed.name, "batch": batch}
             stage_run = stage_run_record(self.ctx, _UNIT.command, args, self.cast)
             record = {"stage_run": dict(stage_run, batch=batch)}
-            prompt = json.dumps({"stage": _UNIT.command, "args": args}, sort_keys=True)
+            argv, prompt = worker_call(_UNIT.command, args)
             try:
                 job = jobs_mod.start(
                     self.workspace,
@@ -1568,7 +1489,7 @@ class _UnitsRun:
             base, result = entry.get("base_tree"), entry.get("result_tree")
             if unit.name == name or entry.get("status") != units_mod.MERGED or not base or not result:
                 continue
-            excludes = worktrees.excludes(self.workspace, [str(link) for link in (entry.get("links") or [])])
+            excludes = worktrees.excludes(self.workspace, worktrees.links_of(entry))
             try:
                 changed = units_merge.changed_paths(self.workspace.root, str(base), str(result), excludes)
             except units_merge.MergeError:
@@ -1586,7 +1507,7 @@ class _UnitsRun:
             if record.get("status") != units_mod.SUCCEEDED:
                 continue
             base, result = record.get("base_tree"), record.get("result_tree")
-            excludes = worktrees.excludes(workspace, [str(link) for link in (record.get("links") or [])])
+            excludes = worktrees.excludes(workspace, worktrees.links_of(record))
             try:
                 results = units_merge.plan_merge(workspace.root, name, str(base), str(result), excludes)
                 units_merge.apply(workspace, name, results)
@@ -1665,7 +1586,7 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
         return ended({"status": "refused", "error": message}, EXIT_REFUSED)
     in_place = bool(record.get("in_place"))
     cwd = workspace.root if in_place else str(record.get("worktree") or "")
-    links = [str(link) for link in (record.get("links") or [])]
+    links = worktrees.links_of(record)
     seat, provider = _seat(cast, "implement")
     settings = ctx.loaded.implementation_settings()
     header = units_mod.header(spec, plan_text, bool(record.get("checks_skipped")), settings.unit_tests)
@@ -1717,6 +1638,27 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
 # --------------------------------------------------------------------------- fix
 
 
+class _FixWorktree:
+    """The worktree the fixer runs in: a switch to a fallback replaces it with a fresh one."""
+
+    def __init__(self, workspace: ws.Workspace, name: str) -> None:
+        """Make the first; ``worktrees.WorktreeError`` or ``OSError`` when it cannot be made."""
+        self.workspace = workspace
+        self.name = name
+        self.make()
+
+    def make(self) -> None:
+        #: What :meth:`remove` is given; None once it is gone.
+        self.made: Optional[Dict[str, Any]] = worktrees.create(self.workspace, self.name)
+        self.path = str(self.made["worktree"])
+        self.links = worktrees.links_of(self.made)
+
+    def remove(self) -> None:
+        if self.made is not None:
+            worktrees.remove(self.workspace.root, self.made, self.name)
+            self.made = None
+
+
 def fix(ctx: Context, detach: bool = False) -> int:
     """``fix [--detach]``: run the fixer on the accepted findings in ``fix-r<N>``, then bring the change back.
 
@@ -1762,32 +1704,28 @@ def fix(ctx: Context, detach: bool = False) -> int:
         return _refuse_lines(["refusing to fix: %s" % exc])
     handoffs.write_brief(workspace, brief)
     try:
-        made = worktrees.create(workspace, name)
+        worktree = _FixWorktree(workspace, name)
     except (worktrees.WorktreeError, OSError) as exc:
         return _refuse_lines(["no worktree could be made for the fix: %s" % exc])
-    tree = str(made["worktree"])
-    links = [str(link) for link in (made.get("links") or [])]
-    problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, tree, _options(seat))
+    problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, worktree.path, _options(seat))
     if problems:
-        worktrees.remove(workspace.root, made, name)
+        worktree.remove()
         return _refuse_lines(["refusing to fix: %s" % p for p in problems])
     spending = _Spending(ctx, "review_fixer")
     spent = spending.spend()
     if spent is not None:
-        worktrees.remove(workspace.root, made, name)
+        worktree.remove()
         return spent
-    # The worktree a run is made in: a switch to a fallback makes a fresh one (``prepare``).
-    held: Dict[str, Any] = {"made": made, "tree": tree, "links": links}
 
     def guard(current: Dict[str, Any], runner: Provider) -> stage_runner.Guarded:
         return stage_runner.guarded(
             workspace,
             store,
             "fix",
-            held["tree"],
-            _launcher(ctx, current, runner, "fixer", prompt, held["tree"], held["links"]),
+            worktree.path,
+            _launcher(ctx, current, runner, "fixer", prompt, worktree.path, worktree.links),
             stage=_FIX.job,
-            links=held["links"],
+            links=worktree.links,
             provider=runner,
             role="fixer",
             options=_options(current),
@@ -1797,31 +1735,24 @@ def fix(ctx: Context, detach: bool = False) -> int:
         )
 
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
-        found_problems = launch_problems(runner, "fixer", MODE_IMPLEMENT, held["tree"], _options(current))
+        found_problems = launch_problems(runner, "fixer", MODE_IMPLEMENT, worktree.path, _options(current))
         if found_problems:
             return found_problems
         # The failed run left its worktree clean: it goes, and the fallback gets a fresh one.
-        worktrees.remove(workspace.root, held["made"], name)
+        worktree.remove()
         try:
-            fresh = worktrees.create(workspace, name)
+            worktree.make()
         except (worktrees.WorktreeError, OSError) as exc:
-            held["made"] = None
             return ["no worktree could be made for the fallback: %s" % exc]
-        held.update(
-            made=fresh,
-            tree=str(fresh["worktree"]),
-            links=[str(link) for link in (fresh.get("links") or [])],
-        )
         return []
 
     try:
         writing = _run_writing(ctx, cast, "fix", "fixer", seat, provider, prompt, guard, prepare)
     except stage_runner.GuardError as exc:
         spending.give_back()
-        if held["made"] is not None:
-            worktrees.remove(workspace.root, held["made"], name)
+        worktree.remove()
         return _refuse_lines(["not running the fixer: %s" % exc])
-    made, tree, links = held["made"], str(held["tree"]), list(held["links"])
+    tree = worktree.path
     found = writing.found
     if found.stop is not None:
         err("the fixer's worktree is kept as it is: %s" % tree)
@@ -1843,36 +1774,26 @@ def fix(ctx: Context, detach: bool = False) -> int:
         **ran.fields(),
         **writing.chain.fields(),
     }
+
+    def charge(status: str) -> Dict[str, Any]:
+        return stage_runner.charge_writing(
+            workspace, ctx.loaded, "review_fixer", summary, status, fields, cast=cast
+        )
+
     if not ran.ok:
         # A report with no Conflicts, or a run that failed after changing its worktree, keeps it.
         kept = ran.missing or writing.chain.blocked
         if kept:
             fields["worktree_kept"] = tree
-        elif made is not None:
-            worktrees.remove(workspace.root, made, name)
-        stage_runner.charge_writing(
-            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
-        )
+        else:
+            worktree.remove()
+        charge("failed")
         err("the fixer failed: %s" % _run_text(summary))
         if kept:
             err("nothing was applied; the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if found.rejected:
-        record = handoffs.record_rejected(
-            workspace,
-            tree,
-            iteration,
-            brief,
-            found.rejected,
-            found.base_tree,
-            found.result_tree,
-            keep=_keep_rejected_content(ctx),
-        )
-        fields["scope_exceeded"] = {"file": workspace.relative(record), "paths": rejected}
-        err(
-            "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
-            % (len(rejected), ", ".join(plain(path) for path in rejected), workspace.relative(record))
-        )
+        fields["scope_exceeded"] = _record_rejected(ctx, tree, iteration, brief, found, rejected)
     exceeded = os.path.join(handoffs.fix_dir(workspace, iteration), handoffs.SCOPE_EXCEEDED)
     checking = fix_check.Inputs(
         iteration,
@@ -1881,23 +1802,21 @@ def fix(ctx: Context, detach: bool = False) -> int:
         found.base_tree,
         exceeded if found.rejected else "",
     )
-    recheck = _Recheck(ctx)
+    recheck = design_recheck.Recheck(ctx)
     if not recheck.begin():
         fields.update(answered=False, worktree_kept=tree)
-        stage_runner.charge_writing(
-            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
-        )
+        charge("failed")
         err("nothing was applied; the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     applying = [(applied, found.base_tree, found.result_tree)]
     # Owed from here until a check settles it, whatever ends this process first.
     fix_check.owe(workspace, checking)
     try:
-        code, conflicts = _apply_fix(ctx, name, found, links, rejected)
+        code, conflicts = _apply_fix(ctx, name, found, worktree.links, rejected)
     except units_merge.NotPutBack as exc:
         unapproved = recheck.settle(applying)
         if unapproved:
-            _say_recheck(unapproved)
+            design_recheck.say(unapproved)
         fix_check.note(ctx, checking, fix_check.PARTIAL_APPLY)
         err("the fixer's worktree is kept as it is: %s" % tree)
         stop = stage_runner.record_scope_stop(
@@ -1909,19 +1828,19 @@ def fix(ctx: Context, detach: bool = False) -> int:
         recheck.restore()
         fix_check.clear_owed(workspace)
         fields.update(answered=False, worktree_kept=tree)
-        stage_runner.charge_writing(
-            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
-        )
+        charge("failed")
         err("the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if conflicts:
-        fields.update(conflicts=conflicts, worktree_kept=tree, brief=_fix_brief(workspace, name))
+        fields.update(
+            conflicts=conflicts,
+            worktree_kept=tree,
+            brief=workspace.relative(units_merge.brief_path(workspace, name)),
+        )
     else:
-        worktrees.remove(workspace.root, made, name)
+        worktree.remove()
     fields[fix_states.CHECK_OWED] = True
-    event = stage_runner.charge_writing(
-        workspace, ctx.loaded, "review_fixer", summary, "ok", fields, cast=cast
-    )
+    event = charge("ok")
     unapproved = recheck.settle(applying)
     # The check before any output: what is printed below only depends on how it is asked for.
     if unapproved:
@@ -1930,12 +1849,55 @@ def fix(ctx: Context, detach: bool = False) -> int:
         checked = fix_check.note(ctx, checking, fix_check.CONFLICTS)
     else:
         checked = fix_check.run(ctx, cast, checking)
+    _say_fix(ctx, event, fields, conflicts)
+    if checked is None:
+        return design_recheck.say(unapproved)
+    if conflicts:
+        return EXIT_CONFLICTS
+    code = _say_check(checked, quiet=ctx.as_json)
+    if code == EXIT_OK and not ctx.as_json:
+        out("next: test")
+    return code
+
+
+def _record_rejected(
+    ctx: Context,
+    tree: str,
+    iteration: int,
+    brief: handoffs.Brief,
+    found: stage_runner.Guarded,
+    rejected: Sequence[str],
+) -> Dict[str, Any]:
+    """Keep and say what the fixer changed outside the allowed set; the event's ``scope_exceeded``."""
+    record = handoffs.record_rejected(
+        ctx.workspace,
+        tree,
+        iteration,
+        brief,
+        found.rejected,
+        found.base_tree,
+        found.result_tree,
+        keep=_keep_rejected_content(ctx),
+    )
+    kept = ctx.workspace.relative(record)
+    err(
+        "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
+        % (len(rejected), ", ".join(plain(path) for path in rejected), kept)
+    )
+    return {"file": kept, "paths": list(rejected)}
+
+
+def _say_fix(
+    ctx: Context, event: Dict[str, Any], fields: Mapping[str, Any], conflicts: Sequence[str]
+) -> None:
+    """Print the applied fix, from the ``fields`` charged for it, and how to go on after ``conflicts``."""
     if ctx.as_json:
-        emit_json(dict(event, workflow=workspace.workflow, fix_check=fix_check.view(workspace)))
+        workflow = ctx.workspace.workflow
+        emit_json(dict(event, workflow=workflow, fix_check=fix_check.view(ctx.workspace)))
     else:
         named = ", ".join(fields["findings"]) or "no finding"
-        out("fixer ok: %d file(s) changed (%s)" % (len(applied), named))
-        for path in applied:
+        out("fixer ok: %d file(s) changed (%s)" % (len(fields["changed"]), named))
+        for path in fields["changed"]:
             out("  %s" % path)
     if conflicts:
         err(
@@ -1943,16 +1905,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
             % (len(conflicts), ", ".join(conflicts))
         )
         err("resolve them with the brief %s, then run: test" % fields["brief"])
-        err("the fixer's worktree is kept until then: %s" % tree)
+        err("the fixer's worktree is kept until then: %s" % fields["worktree_kept"])
         err("the fix check waits for them: that test runs it first")
-    if checked is None:
-        return _say_recheck(unapproved)
-    if conflicts:
-        return EXIT_CONFLICTS
-    code = _say_check(checked, quiet=ctx.as_json)
-    if code == EXIT_OK and not ctx.as_json:
-        out("next: test")
-    return code
 
 
 def _say_check(record: fix_check.Record, quiet: bool = False) -> int:
@@ -1965,10 +1919,6 @@ def _say_check(record: fix_check.Record, quiet: bool = False) -> int:
     for line in fix_check.lines_of(record):
         err(line)
     return EXIT_SCOPE_STOP
-
-
-def _fix_brief(workspace: ws.Workspace, name: str) -> str:
-    return workspace.relative(os.path.join(workspace.units_dir, "%s-conflicts.md" % name))
 
 
 def _keep_rejected_content(ctx: Context) -> bool:
@@ -2026,16 +1976,11 @@ def _implement_job(ctx: Context, detach: bool = False, **args: Any) -> int:
 
 
 #: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
-_HANDLERS: Dict[str, Callable[..., int]] = {
-    "implement": _implement_job,
-    "unit": unit_job,
-    "test": test,
-    "fix": fix,
-}
-
-#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
-DETACHABLE: Dict[str, "tuple[str, Callable[..., int]]"] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
+DETACHABLE = detachable(
+    {
+        "implement": _implement_job,
+        "unit": unit_job,
+        "test": test,
+        "fix": fix,
+    }
+)

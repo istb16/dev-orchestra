@@ -128,6 +128,13 @@ def is_tree_id(value: Any) -> bool:
     return isinstance(value, str) and bool(HEX_ID.fullmatch(value))
 
 
+def head_commit(root: str) -> Optional[str]:
+    """The commit HEAD names, or None in a repository with no commits."""
+    code, out, _ = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], root)
+    found = out.strip() if code == 0 else ""
+    return found if is_tree_id(found) else None
+
+
 def is_ancestor(root: str, older: str, newer: str) -> bool:
     """Whether commit ``older`` is ``newer`` or an ancestor of it; False when git resolves no such commit."""
     code, _, _ = git(["merge-base", "--is-ancestor", older, newer], root)
