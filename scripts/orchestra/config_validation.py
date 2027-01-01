@@ -249,6 +249,7 @@ def validate(
         ("implementation", _validate_implementation),
         ("tests", _validate_tests),
         ("instructions", _validate_instructions),
+        ("fix", _validate_fix),
     ):
         block = data.get(key)
         if block is not None:
@@ -277,6 +278,13 @@ def _validate_providers(block: Any, providers: List[str]) -> List[str]:
     if preflight is not None and not isinstance(preflight, bool):
         problems.append("providers.preflight must be true or false")
     return problems
+
+
+def _validate_fix(block: Any) -> List[str]:
+    """``fix.keep_rejected_content``: a bool."""
+    if not isinstance(block, dict):
+        return ["fix: must be a mapping"]
+    return _check_value(_TRUE_OR_FALSE, block.get("keep_rejected_content"), "fix.keep_rejected_content")
 
 
 #: A mapping whose keys are the user's own: provider options, which the
