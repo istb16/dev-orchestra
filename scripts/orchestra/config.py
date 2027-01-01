@@ -69,27 +69,14 @@ from .config_common import (  # noqa: F401 - re-exported
     workspace_dir_origin,
 )
 from .config_keys import (  # noqa: F401 - re-exported
-    MOVED_KEYS,
-    OLD_FIX_CHECKER,
-    REMOVED_KEYS,
-    RENAMED_KEYS,
     ROLE_SPELLINGS,
-    FixCheckerOptions,
     coerce_scalar,
-    drop_old_names,
-    fix_checker_options,
     get_parts,
     get_path,
     names_role,
-    normalised,
-    normalised_layers,
     pop_path,
-    removed_in,
-    renamed_in,
     set_path,
-    sets_fix_checker,
     split_path,
-    with_current_names,
 )
 from .config_paths import (  # noqa: F401 - re-exported
     APP_DIR_NAME,
@@ -127,13 +114,11 @@ from .config_trust import TESTS_REPOSITORIES
 from .config_validation import (  # noqa: F401 - re-exported
     file_label,
     layer_version_problems,
-    removed_key_warnings,
-    rename_notes,
-    unknown_key_warnings,
     unknown_keys,
     validate,
 )
 from .review_common import SEVERITIES
+from .roles import LAUNCHED
 
 if TYPE_CHECKING:
     from .presets import Fit
@@ -403,11 +388,12 @@ def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
 def _with_files(
     base: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """The two files, ``normalised_layers``, merged onto ``base``: the project's over the global one.
+    """The two files merged onto ``base``: the project's over the global one.
 
     A file's fix checker that names a provider replaces ``base``'s whole, and
     a project's that changes the provider drops the global entry's model, so
-    the seat takes no model chosen for another provider.
+    the seat takes no model chosen for another provider. An entry of
+    ``roles:`` that seats nobody (``names_role``) is left out.
 
     The project's spelling of a role displaces the global file's.
     ``roles.<role>`` is read before the 1.x block, so a project's
@@ -428,6 +414,10 @@ def _with_files(
         named = "%s.%s" % (ROLES_KEY, role)
         if names_role(project_layer, block) and not names_role(project_layer, named):
             pop_path(data, named)
+    for role in LAUNCHED:
+        entry = "%s.%s" % (ROLES_KEY, role)
+        if not names_role(data, entry):
+            pop_path(data, entry)
     return data
 
 
@@ -607,25 +597,14 @@ class LoadedConfig:
         design_reviewer_origins: Optional[Sequence[ReviewerOrigin]] = None,
         installed: Optional[Sequence[str]] = None,
         start: Optional[str] = None,
-        global_written: Optional[Dict[str, Any]] = None,
-        project_written: Optional[Dict[str, Any]] = None,
-        fix_checker_options: Optional[FixCheckerOptions] = None,
     ) -> None:
         self.data = data
         self.global_path = global_path
         self.project_path = project_path
         self.used_defaults = used_defaults
-        #: The options the fix checker's 1.x block gives it, with each one's
-        #: file: ``roles.fix_checker`` cannot hold them, so ``data`` does not.
-        self.fix_checker_options = fix_checker_options or FixCheckerOptions({}, {})
-        #: Each file before merging, ``normalised_layers`` (old names moved,
-        #: removed keys left out) -- kept to say where a merged value came from.
+        #: Each file before merging, kept to say where a merged value came from.
         self.global_layer = global_layer or {}
         self.project_layer = project_layer or {}
-        #: Each file as it was written: what its version is checked on, and
-        #: what a warning about an old or an unknown key reads.
-        self.global_written = self.global_layer if global_written is None else global_written
-        self.project_written = self.project_layer if project_written is None else project_written
         #: The preset in force, or None when the global file names an unknown
         #: one; ``global``, ``implicit`` (it names none) or ``invalid``.
         self.preset = preset
@@ -960,7 +939,7 @@ class LoadedConfig:
 
         installed = self.installed if self.installed is not None else presets.installed_providers()
         try:
-            return compose_loaded(self.global_written, {}, installed, self.global_path, None, self.start)
+            return compose_loaded(self.global_layer, {}, installed, self.global_path, None, self.start)
         except Exception:
             return None
 
@@ -974,7 +953,6 @@ def validate_loaded(loaded: LoadedConfig) -> List[str]:
         origins=loaded.reviewer_origins,
         design_origins=loaded.design_reviewer_origins,
         layer_paths={"global": loaded.global_path, "project": loaded.project_path},
-        written_layers={"global": loaded.global_written, "project": loaded.project_written},
     )
 
 
@@ -1070,35 +1048,9 @@ def compose(
     counts when the panel is dealt: a writer's base is composed without the
     layer it edits, but the panel it copies is the one in force with it.
     """
-    return _compose(global_layer, project_layer, installed, around)[0]
-
-
-def _compose(
-    global_layer: Dict[str, Any],
-    project_layer: Dict[str, Any],
-    installed: Sequence[str],
-    around: Optional[Dict[str, Any]] = None,
-) -> Tuple[Tuple[Dict[str, Any], Fit, Optional[str], str], Tuple[Dict[str, Any], Dict[str, Any]]]:
-    """``compose``'s result, and the two files as it read them (``normalised_layers``)."""
     # lazy: presets; see the note at the top of this module
     from . import presets
 
-    # Asked of the files as written: a block of options alone counts, and it is
-    # gone once they are normalised.
-    checker_set_by = next(
-        (
-            label
-            for label, layer in (("the project file", project_layer), ("the global file", global_layer))
-            if sets_fix_checker(layer)
-        ),
-        None,
-    )
-    # Every effective configuration is built here, so from this point on a
-    # moved key is read under its new name and a removed one not at all
-    # (config_keys.RENAMED_KEYS, MOVED_KEYS, REMOVED_KEYS).
-    global_layer, project_layer = normalised_layers(global_layer, project_layer)
-    if around is not None:
-        around = normalised(around)
     named = global_layer.get("preset")
     if named is None:
         name: Optional[str] = presets.DEFAULT
@@ -1132,10 +1084,7 @@ def _compose(
     defaults = default_config()
     unfitted: List[str] = []
     for role in (FIX_CHECKER_KEY, *KNOWN_ROLES):
-        if role == FIX_CHECKER_KEY:
-            where = checker_set_by
-        else:
-            where = next((label for label, layer in layers if names_role(layer, role)), None)
+        where = next((label for label, layer in layers if names_role(layer, role)), None)
         fitted = get_path(values, role)
         if where is None or fitted is None:
             continue
@@ -1177,7 +1126,7 @@ def _compose(
         tuple(origins),
         tuple(design_origins),
     )
-    return (data, fit, name, source), (global_layer, project_layer)
+    return data, fit, name, source
 
 
 def compose_loaded(
@@ -1191,29 +1140,24 @@ def compose_loaded(
     """``compose``'s result as a ``LoadedConfig``: the one place one is wired up from layers.
 
     ``load`` builds its result here, and ``config_policy`` the same files
-    without the project one, so a field added to either is in both. The layers
-    are taken as written, and kept both ways.
+    without the project one, so a field added to either is in both.
     """
-    composed, (global_read, project_read) = _compose(global_layer, project_layer, installed)
-    data, fit, preset, source = composed
+    data, fit, preset, source = compose(global_layer, project_layer, installed)
     return LoadedConfig(
         data,
         global_path,
         project_path,
         not (global_path or project_path),
-        global_layer=global_read,
-        project_layer=project_read,
+        global_layer=copy.deepcopy(global_layer),
+        project_layer=copy.deepcopy(project_layer),
         preset=preset,
         preset_source=source,
         preset_notes=fit.notes,
-        files_data=_with_files(default_config(), global_read, project_read),
+        files_data=_with_files(default_config(), global_layer, project_layer),
         reviewer_origins=fit.origins,
         design_reviewer_origins=fit.design_origins,
         installed=installed,
         start=start,
-        global_written=copy.deepcopy(global_layer),
-        project_written=copy.deepcopy(project_layer),
-        fix_checker_options=fix_checker_options(global_layer, project_layer),
     )
 
 

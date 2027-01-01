@@ -383,8 +383,8 @@ class SkipCase(BuildPointsCase):
 
 
 class TestTheState(SkipCase):
-    def test_true_auto_and_null_require_the_round(self):
-        for value in (True, "auto", None):
+    def test_true_and_null_require_the_round(self):
+        for value in (True, None):
             with self.subTest(value=value):
                 self.fresh("on-%s" % value, review={"design": {"enabled": value}})
                 self.assertNotIn(casting.DESIGN_SKIP, self.cast())

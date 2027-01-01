@@ -34,10 +34,10 @@ class _GateCase(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
 
 AGY_ROLE = "  provider: agy\n  model:\n    family: default\n"
@@ -80,9 +80,7 @@ class TestProjectSeatRefusals(_GateCase):
 SEAT_WALK_GLOBAL = "architect:\n" + AGY_ROLE
 SEAT_WALK_NOPE = "  - nope\n"
 SEAT_WALK_PROJECT = (
-    "orchestrator:\n"
-    "  provider: mock\n"
-    '  options:\n    args: ["--add-dir", "o"]\n'
+    "roles:\n  fix_checker:\n    provider: mock\n"
     "reviewers:\n"
     "%s"
     "  - id: r-args\n    provider: mock\n    role: general\n"
@@ -95,7 +93,6 @@ PROJECT_ARGS = (
 )
 SEAT_WALK_REFUSALS = [
     ("reviewers[1]", PROJECT_ARGS % "reviewer r-args"),
-    ("roles.fix_checker", PROJECT_ARGS % "role fix_checker"),
     (
         "reviewers[2]",
         "reviewer r-agy: the reviewers list comes from the project config (.dev-orchestra.yaml) and "
@@ -135,8 +132,8 @@ class TestSeatWalks(_GateCase):
                     "role fix_checker",
                     "",
                     "mock",
-                    ["--add-dir", "o"],
-                    "project",
+                    [],
+                    "default",
                     "project",
                 ),
             ],

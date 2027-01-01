@@ -18,19 +18,6 @@ from orchestra import review_tests
 from orchestra import workspace as ws
 
 
-class TestTheRemovedSetting(unittest.TestCase):
-    def test_nothing_but_the_table_of_removed_keys_names_it(self):
-        """A message naming ``review.start_before_tests`` would point at a key that is ignored."""
-        naming = []
-        for folder, _dirs, files in os.walk(os.path.dirname(review_tests.__file__)):
-            for name in files:
-                if name.endswith(".py"):
-                    with open(os.path.join(folder, name), encoding="utf-8") as handle:
-                        if "start_before_tests" in handle.read():
-                            naming.append(name)
-        self.assertEqual(naming, ["config_keys.py"])
-
-
 class TestSameTree(unittest.TestCase):
     def setUp(self):
         self.workspace = mock.Mock(root="repo", dir=os.path.join("repo", ".ai"))

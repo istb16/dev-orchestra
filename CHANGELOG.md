@@ -191,10 +191,8 @@ authors can find it.
   changed, with exit 5 until you approve. `roles.approver` names the
   approver's seat and `budgets.approver` (default 3) limits its runs, both
   global only; a workflow started before this has no approver and asks you.
-  `design.require_approval` is gone: in the global config, any value but null
-  is refused, at `start` too, and in a project's it is ignored with a warning.
-  Remove the line, and where it was `true` or `auto` set `gates.level: B`;
-  where it was `false`, C. `questions answer --delegate` now needs `--text`, the
+  `design.require_approval` is gone: where it was `true` or `auto` set
+  `gates.level: B`; where it was `false`, C. `questions answer --delegate` now needs `--text`, the
   words you left the question in. `design` is refused once `implement` has
   run in the workflow, even if the plan was approved again since, and `design
   approve` proposes `test` when the code is already written. An answer changed
@@ -279,11 +277,11 @@ authors can find it.
   it with `design review` or `cast set --stage design_review --add`. A human
   approves every plan whose review was skipped, at every `gates.level`, and
   `status`, the approval and `accept` name the setting and its file. The
-  default and `quality` now say `true`; `auto` is read as `true`.
+  default and `quality` now say `true`; `auto` is no longer a value.
 - **2.0 refuses a configuration that is not valid, and says what has no effect**
-  (#470). `start` exits 2 and lists every problem of both files. `start` and
-  `doctor` warn of an unknown key, an old name, `review.design.enabled: auto`
-  and a project file that loosens a gate. `effort: null` now clears an
+  (#470). `start` exits 2 and lists every problem of both files, a key it does
+  not know among them, with the file that holds it. `start` and `doctor` warn
+  of a project file that loosens a gate. `effort: null` now clears an
   inherited effort. A project file wins whichever way it names a role, by its
   own block or under `roles:`; one file that names a role both ways is
   refused, and so is a `max_iterations` of 0.
@@ -293,11 +291,12 @@ authors can find it.
   `narrow_re_reviews` and `risk_judge`; `design.resume`;
   `review.start_before_tests`; `workspace.stale_notice_days`; the `risk_judge`
   and `units_judge` blocks with their budgets and deadlines; and
-  `instructions.orchestrator`. A file that still sets one loads, with a warning.
+  `instructions.orchestrator`.
 - **2.0 moves four settings** (#470): `orchestrator`, which only seated the
   fix checker, is `roles.fix_checker`; `optimization.level` is
   `review.max_findings`; `progress.interval_seconds` and `progress.updates` are
-  `progress.wait_seconds`. The old names are still read, with a warning.
+  `progress.wait_seconds`. Only the new names are read: an old one is refused
+  as a key 2.0 does not know.
 - **2.0 no longer resumes a CLI session** (#470): every role starts a fresh one.
   The `verified/<provider>-resume.json` records are neither read nor written and
   can be deleted. `smoke_live.py` checks on fresh runs that a CLI ignores the

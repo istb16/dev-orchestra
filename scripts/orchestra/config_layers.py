@@ -50,16 +50,14 @@ def validate_draft(scope: str, layer: Dict[str, Any], project: Optional[Dict[str
     """
     data, fit, _preset, _source = compose_preview(scope, layer, project)
     if scope != "global":
-        written = {"global": global_file(), "project": layer}
+        read = {"global": global_file(), "project": layer}
     else:
-        written = {"global": layer, "project": project} if project else {"global": layer}
-    read = {name: config_mod.normalised(file) for name, file in written.items()}
+        read = {"global": layer, "project": project} if project else {"global": layer}
     problems = config_mod.validate(
         data,
         project_layer=read.get("project"),
         global_layer=read["global"],
         origins=fit.origins,
         design_origins=fit.design_origins,
-        written_layers=written,
     )
     return Draft(data, fit, problems)

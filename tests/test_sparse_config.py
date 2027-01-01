@@ -69,14 +69,14 @@ class TestSparseWriters(IsolatedCase):
     def test_a_json_file_is_written_over_in_place(self):
         """Editors, jq and CI read it too, and none of them take YAML or a comment (#280)."""
         path = os.path.join(self.project, ".dev-orchestra.json")
-        write_raw(path, '{"version": 1, "review": {"max_review_iterations": 3}}\n')
+        write_raw(path, '{"version": 1, "review": {"timeout_seconds": 3}}\n')
         data = config_mod.read_config_file(path)
         data["review"]["max_findings"] = 5
         config_mod.write_config_file(path, data)
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         self.assertNotIn("#", text)
-        self.assertEqual(json.loads(text)["review"], {"max_review_iterations": 3, "max_findings": 5})
+        self.assertEqual(json.loads(text)["review"], {"timeout_seconds": 3, "max_findings": 5})
         self.assertFalse(os.path.exists(os.path.join(self.project, ".dev-orchestra.yaml")))
 
     def test_a_json_file_refuses_a_value_json_has_no_type_for(self):

@@ -72,8 +72,7 @@ def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
 #: The keys a ``roles.<role>`` entry may have.
 ROLES_ENTRY_KEYS = ("provider", "model")
 
-#: The seat of the fix checker, which the defaults and every preset fill. A 1.x
-#: file names it by a block of its own (``config_keys.OLD_FIX_CHECKER``).
+#: The seat of the fix checker, which the defaults and every preset fill.
 FIX_CHECKER_KEY = "%s.fix_checker" % ROLES_KEY
 
 #: Bounds on ``progress.wait_seconds``, the default wait of ``jobs wait``. A
@@ -140,9 +139,9 @@ def whole_seconds(value: Any) -> bool:
 def design_review_mode(value: Any) -> str:
     """``on`` or ``off`` for a ``review.design.enabled`` value.
 
-    Null means the default, on, and so does the old ``auto``. Anything else is
-    a truth test, so a quoted ``"true"`` or a ``1`` loaded without validation
-    is on and a ``0`` or ``""`` off.
+    Null means the default, on. Anything else is a truth test, so a quoted
+    ``"true"`` or a ``1`` loaded without validation is on and a ``0`` or
+    ``""`` off.
     """
     return "on" if value is None or value else "off"
 
@@ -180,14 +179,14 @@ class Progress(NamedTuple):
     wait_seconds: int
 
 
-def progress_seconds(value: Any, maximum: int = PROGRESS_WAIT_MAX) -> Optional[int]:
-    """``value`` when it is a usable ``wait_seconds``, up to ``maximum``, else None.
+def progress_seconds(value: Any) -> Optional[int]:
+    """``value`` when it is a usable ``wait_seconds``, else None.
 
     The one test both the lenient reader and ``validate`` apply.
     """
-    if isinstance(value, int) and not isinstance(value, bool) and PROGRESS_WAIT_MIN <= value <= maximum:
-        return value
-    return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value if PROGRESS_WAIT_MIN <= value <= PROGRESS_WAIT_MAX else None
 
 
 def progress_settings_of(data: Dict[str, Any]) -> Progress:
@@ -497,9 +496,7 @@ def default_config() -> Dict[str, Any]:
         # not what a preset chooses.
         "run": {"timeout_seconds": dict(RUN_TIMEOUT_DEFAULTS)},
         "review": {
-            # How many code review rounds the budget allows. A file may still
-            # name it review.max_review_iterations, its old name
-            # (config_keys.RENAMED_KEYS).
+            # How many code review rounds the budget allows.
             "code": {"max_iterations": 2},
             "parallel": True,
             "re_review_severities": ["critical", "high"],

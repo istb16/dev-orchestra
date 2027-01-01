@@ -138,16 +138,6 @@ class TestTheReviewedFileList(unittest.TestCase):
         self.assertEqual(self.reviewed(tracked, untracked=["app.py"]), ["app.py"])
 
 
-class TestLevels(unittest.TestCase):
-    def test_unknown_levels_fall_back_to_the_middle(self):
-        for value in ("", None, "fast", 7, "QUALITY "):
-            self.assertIn(opt.normalise_level(value), opt.LEVELS)
-        self.assertEqual(opt.normalise_level("nonsense"), opt.DEFAULT_LEVEL)
-
-    def test_a_level_is_read_case_insensitively(self):
-        self.assertEqual(opt.normalise_level(" Quality "), "quality")
-
-
 # --------------------------------------------------------------------------- cap
 
 
@@ -360,7 +350,6 @@ DECISION_NAMES = {
     "_GLOB_CHARS",
     "_EXTENSION_RE",
     # Functions and classes.
-    "normalise_level",
     "high_risk_matches",
     "risk_patterns",
     "security_patterns",
@@ -426,7 +415,7 @@ class TestTheSplit(unittest.TestCase):
     built on it, stayed on 1.x (#461); the deciding half never needed them."""
 
     def test_the_deciding_half_stands_alone(self):
-        self.assertEqual(len(DECISION_NAMES), 41)
+        self.assertEqual(len(DECISION_NAMES), 40)
         self.assertEqual(_top_level_names(opt), DECISION_NAMES)
         imported = _imported_names(opt)
         self.assertFalse([name for name in imported if "optimization_report" in name], imported)

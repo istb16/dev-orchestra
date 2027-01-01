@@ -77,7 +77,7 @@ _ALLOWED = {
     ("providers/__init__.py", "_bootstrap", ".mock"),
     # The registry and presets both need config complete before they load.
     ("config_paths.py", "user_providers_hint", ".providers"),
-    ("config.py", "_compose", ".presets"),
+    ("config.py", "compose", ".presets"),
     ("config.py", "root", ".workspace"),
     ("config.py", "load", ".presets"),
     ("config.py", "without_project", ".presets"),

@@ -9,7 +9,7 @@ from typing import Any, List, Tuple
 from helpers import IsolatedCase, user_adapter_source
 
 from orchestra import config as config_mod
-from orchestra import config_keys, presets
+from orchestra import presets
 from orchestra import providers as providers_mod
 from orchestra.providers import get_provider
 
@@ -180,12 +180,12 @@ class TestExpansion(unittest.TestCase):
         self.assertEqual(design_panel(rotated), DESIGN_PANELS[("quality", "both")])
         self.assertEqual(rotated.notes, [])
 
-    def test_presets_write_no_removed_key(self):
+    def test_presets_write_no_unknown_key(self):
         """A seat's placement flags stay inside the module: they are never written out."""
         for name in presets.NAMES:
             for env, installed in MATRIX_ENVIRONMENTS.items():
                 with self.subTest(preset=name, environment=env):
-                    self.assertEqual(config_keys.removed_in(presets.expand(name, installed).values), [])
+                    self.assertEqual(config_mod.unknown_keys(presets.expand(name, installed).values), [])
 
     def test_roles_go_to_the_first_installed_cli(self):
         for name in presets.NAMES:
@@ -910,7 +910,7 @@ class TestPopPath(unittest.TestCase):
     def test_a_path_that_is_not_there_is_left_alone(self):
         data = {"review": ["not", "a", "mapping"]}
         config_mod.pop_path(data, "review.design.reviewers")
-        config_mod.pop_path(data, "optimization.level")
+        config_mod.pop_path(data, "optimization.high_risk_paths")
         self.assertEqual(data, {"review": ["not", "a", "mapping"]})
 
 

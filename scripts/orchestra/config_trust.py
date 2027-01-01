@@ -16,10 +16,6 @@ environment, so a branch that set either would choose what runs, and how,
 on the machine of whoever tests it. ``tests.repositories`` gives both for one
 repository. Any project value is left out.
 
-``design.require_approval`` was removed (T8). A global one is refused; a
-project one is left out with a warning, so a branch cannot block a run by
-setting it.
-
 Nothing from this package is imported here: ``config`` asks while composing,
 and the reply-language hook on every prompt.
 """
@@ -31,12 +27,6 @@ import os
 import posixpath
 from typing import Any, Dict, List, Optional, Tuple
 
-#: A removed key: ``gates.level`` alone says who approves a plan.
-APPROVAL = "design.require_approval"
-APPROVAL_REMOVED = (
-    "design.require_approval was removed: set gates.level to B (you approve every design) "
-    "or C (an approver may, when the bar clears)"
-)
 WORKSPACE_DIR = "workspace.dir"
 #: What the ``test`` stage runs, and whether inside the guard's environment.
 TESTS_COMMANDS = "tests.commands"
@@ -153,10 +143,8 @@ def within(base: str, path: str) -> bool:
 def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[Tuple[str, Any]]:
     """``(dotted key, value)`` for each setting the project layer may not make.
 
-    A non-null value of the removed :data:`APPROVAL` is one, so it is said
-    and never merged. A ``workspace.dir`` inside the repository
-    stays the project's to choose. With ``root``, the repository a command
-    runs in, a ``workspace.dir`` a link takes out of it is one too
+    A ``workspace.dir`` inside the repository stays the project's to choose.
+    With ``root``, the repository a command runs in, a ``workspace.dir`` a link takes out of it is one too
     (``linked_outside``); without, only the text is read. Every
     ``tests.*`` value is one, whatever it says; a null means the default
     and is not. A non-null ``tests`` that is not a mapping is one as a whole
@@ -167,9 +155,6 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     ``providers.fallback_allow``.
     """
     found: List[Tuple[str, Any]] = []
-    design = project_layer.get("design")
-    if isinstance(design, dict) and design.get("require_approval") is not None:
-        found.append((APPROVAL, design["require_approval"]))
     tests = project_layer.get("tests")
     if isinstance(tests, dict):
         for key in TESTS_KEYS:

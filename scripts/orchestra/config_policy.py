@@ -20,7 +20,6 @@ from .config import (
     ASK_QUESTIONS_MODES,
     CODE_PANEL,
     DESIGN_PANEL,
-    FIX_CHECKER_KEY,
     ROLES_KEY,
     WRITE_ROLES,
     LoadedConfig,
@@ -28,11 +27,8 @@ from .config import (
     design_review_mode,
     get_path,
     read_only_seats,
-    removed_key_warnings,
-    rename_notes,
     reviewer_seats,
     role_seats,
-    unknown_key_warnings,
     workspace_dir_in,
 )
 from .providers import (
@@ -81,13 +77,8 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
             layer = loaded.layer_of("%s.options.args" % seat.role)
             provider_layer = loaded.layer_of([seat.role, "provider"])
         elif seat.kind == "v2_role":
-            # ``roles.<role>`` is {provider, model}: no raw arguments, but for
-            # the fix checker's, which its 1.x block may still hold. The
-            # provider is the file's that names it.
+            # ``roles.<role>`` is {provider, model}: no raw arguments.
             layer = "default"
-            if seat.label == FIX_CHECKER_KEY:
-                args = _string_args({"options": loaded.fix_checker_options.values})
-                layer = loaded.fix_checker_options.layers.get("args", "default")
             provider_layer = loaded.layer_of([ROLES_KEY, seat.role, "provider"])
         else:
             if seat.panel == "design":
@@ -368,14 +359,6 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
         if key in config_trust.GLOBAL_ONLY_KEYS or key in config_trust.GLOBAL_ONLY_BLOCKS:
             entries.append(_global_only_ignored(loaded, key, value, name))
             continue
-        if key == config_trust.APPROVAL:
-            line = "%s is set in the project config (%s) and is ignored: %s" % (
-                key,
-                name,
-                config_trust.APPROVAL_REMOVED,
-            )
-            entries.append(Ignored(line, False, key))
-            continue
         how = ""
         if not config_trust.outside_repository(value):
             if value == used:
@@ -493,8 +476,6 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
-    if key == config_trust.APPROVAL:
-        return config_trust.APPROVAL_REMOVED
     if key in config_trust.PARENT_BLOCKS:
         return (
             "%s must be a mapping: in the project config (%s) this value would replace %s, which is "
@@ -664,49 +645,19 @@ def project_loosening_notices(loaded: LoadedConfig) -> List[str]:
     file writes is compared, so a panel dealt differently around a project's
     implementer is not one. These still take effect -- a repository may
     review less on purpose -- but the file can come with the branch under
-    review, so ``start`` and ``doctor`` say so (:func:`setting_warnings`).
+    review, so ``start`` and ``doctor`` say so (:func:`file_warnings`).
     A reviewer instruction the project file writes is said the same way.
     """
     return _gate_notices(loaded) + instructions.project_notices(loaded)
 
 
-def setting_warnings(loaded: LoadedConfig) -> List[str]:
-    """What ``start`` and ``doctor`` say of settings that load but may not do what was meant.
-
-    Unknown and removed keys, old names, an ``auto`` design review, and each
-    gate the project file loosens. What a project file may not set at all is
-    ``project_ignored``'s.
-    """
-    written = (loaded.global_written, loaded.project_written)
-    return [
-        *unknown_key_warnings(*written),
-        *removed_key_warnings(*written),
-        *rename_notes(*written),
-        *_auto_warnings(loaded),
-        *project_loosening_notices(loaded),
-    ]
-
-
 def file_warnings(loaded: LoadedConfig) -> List[str]:
     """Every warning ``doctor`` and ``start``, refused or not, give of the two files."""
-    return [*project_ignored_warnings(loaded), *setting_warnings(loaded)]
-
-
-def _auto_warnings(loaded: LoadedConfig) -> List[str]:
-    """``review.design.enabled: auto``, which each file may still say and which means ``true``."""
-    key = "review.design.enabled"
-    layers = (("global", loaded.global_layer), ("project", loaded.project_layer))
-    return [
-        "%s in the %s file: auto reads as true -- write true" % (key, name)
-        for name, layer in layers
-        if str(get_path(layer, key)).strip().lower() == "auto"
-    ]
+    return [*project_ignored_warnings(loaded), *project_loosening_notices(loaded)]
 
 
 def _gate_notices(loaded: LoadedConfig) -> List[str]:
     """``project_loosening_notices`` for the review and approval gates."""
-    # The layer is normalised, so a gate lists only the current names and a file
-    # that still writes an old one (config_keys.RENAMED_KEYS, MOVED_KEYS) is caught as well.
     project = loaded.project_layer
     written = {key for gate in _GATES for key in gate.written if get_path(project, key) is not None}
     if not written:

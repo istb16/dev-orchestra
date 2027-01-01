@@ -8,21 +8,18 @@ from __future__ import annotations
 import difflib
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_trust
 from . import roles as roles_mod
 from . import workspace as ws
 from .clocks import MAX_SECONDS
 from .config_common import (
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_STRINGS,
-    FIX_CHECKER_KEY,
     GATE_LEVELS,
     INSTRUCTION_ROLES,
     KNOWN_ROLES,
     MAX_PARALLEL_UNITS,
     PROGRESS_WAIT_MAX,
     PROGRESS_WAIT_MIN,
-    ROLES_ENTRY_KEYS,
     ROLES_KEY,
     ROLES_VERSION,
     UNIT_TESTS_MODES,
@@ -35,23 +32,7 @@ from .config_common import (
     test_command_problem,
     whole_seconds,
 )
-from .config_keys import (
-    MOVED_KEYS,
-    OLD_FIX_CHECKER,
-    RENAMED_KEYS,
-    ROLE_SPELLINGS,
-    changes_fix_checker_provider,
-    fix_checker_options,
-    fix_checker_spelling,
-    get_path,
-    moved_in,
-    names_role,
-    removed_in,
-    renamed_in,
-    set_path,
-    settle_moved,
-    without_removed,
-)
+from .config_keys import ROLE_SPELLINGS, get_path, names_role
 from .config_paths import user_providers_hint
 from .config_reviewers import CODE_PANEL, DESIGN_PANEL, PanelKeys, ReviewerOrigin
 from .review_common import SEVERITIES
@@ -135,7 +116,6 @@ def _check_value(check: _Check, value: Any, path: str) -> List[str]:
 
 
 _TRUE_OR_FALSE = _Check(_BOOL, "must be true or false, or null")
-_TRUE_FALSE_OR_AUTO = _Check(_BOOL_OR_WORD, "must be true, false or auto, or null", words=("auto",))
 _TRUE_FALSE_AUTO_OR_GRILL = _Check(
     _BOOL_OR_WORD, "must be true, false, auto or grill, or null", words=ASK_QUESTIONS_STRINGS
 )
@@ -162,7 +142,7 @@ _REVIEW_LIMIT_RULES = (
     _Rule("review.max_findings", _Check(_INT, "must be a non-negative integer or null (0 = no cap)")),
 )
 _REVIEW_DESIGN_RULES = (
-    _Rule("review.design.enabled", _TRUE_FALSE_OR_AUTO),
+    _Rule("review.design.enabled", _TRUE_OR_FALSE),
     _Rule("review.design.max_iterations", _POSITIVE),
 )
 _REVIEW_CONTEXT_RULES = (
@@ -221,7 +201,6 @@ def validate(
     origins: Optional[Sequence[ReviewerOrigin]] = None,
     design_origins: Optional[Sequence[ReviewerOrigin]] = None,
     layer_paths: Optional[Dict[str, Optional[str]]] = None,
-    written_layers: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[str]:
     """Return a list of human-readable problems; empty means valid.
 
@@ -234,32 +213,27 @@ def validate(
     and not again here.
     ``design_origins`` is the same for ``review.design.reviewers``, whose
     design extras are checked per file too. ``layer_paths`` names each
-    file (``global``, ``project``) in a version problem. ``written_layers``
-    holds each file as it was written, when a layer is ``normalised``: the
-    version, ``roles:`` and a role named in both spellings are checked on
-    that, so a file is never blamed for a name it did not write, and so are
-    the fix checker's options, which only its 1.x block holds.
+    file (``global``, ``project``) in a problem of the file itself: its
+    version, a key nothing reads and a role it names twice.
 
     With neither layer, ``data`` is taken for one file and its own version
-    is checked; with either, the merged version is not: it is no file's.
+    and keys are checked; with either, the merged ones are not: they are no
+    file's.
     """
     # lazy: presets and the provider registry; see the note at the top of this module
     from . import presets
     from .providers import available_providers
 
     providers = known_providers if known_providers is not None else available_providers()
-    problems = _validate_version_and_preset(
-        data, project_layer, presets.NAMES, global_layer, layer_paths, written_layers
-    )
-    written = {
-        name: (written_layers or {}).get(name, layer) or {}
-        for name, layer in (("global", global_layer), ("project", project_layer))
-    }
-    for name, file in written.items():
-        problems.extend(_validate_spellings(file, file_label(name, (layer_paths or {}).get(name))))
+    problems = _validate_version_and_preset(data, project_layer, presets.NAMES, global_layer, layer_paths)
+    if global_layer is None and project_layer is None:
+        problems.extend(_unknown_key_problems(data))
+    for name, layer in (("global", global_layer), ("project", project_layer)):
+        label = file_label(name, (layer_paths or {}).get(name))
+        problems.extend(_unknown_key_problems(layer or {}, label))
+        problems.extend(_validate_spellings(layer or {}, label))
     problems.extend(_validate_roles(data, providers))
     problems.extend(_validate_v2_roles(data, providers))
-    problems.extend(_validate_fix_checker_options(data, written["global"], written["project"], providers))
     problems.extend(_validate_reviewers(data, providers, origins, global_layer, project_layer))
     problems.extend(_validate_design_panel(data, providers, design_origins, global_layer, project_layer))
     for key, check in (
@@ -307,8 +281,7 @@ def _validate_providers(block: Any, providers: List[str]) -> List[str]:
 
 
 #: A mapping whose keys are the user's own: provider options, which the
-#: adapter validates, and run timeouts, whose keys ``validate`` already
-#: checks as roles.
+#: adapter validates.
 _FREE = "free"
 
 
@@ -345,23 +318,17 @@ def _key_schema() -> Dict[str, Any]:
         "instructions": None,
     }
     schema = shape(default_config())
-    schema.update(dict.fromkeys((OLD_FIX_CHECKER, *KNOWN_ROLES), role))
+    schema.update(dict.fromkeys(KNOWN_ROLES, role))
     schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer]})
     schema["budgets"].update(dict.fromkeys(_UNLISTED_BUDGETS))
-    schema["run"]["timeout_seconds"] = _FREE
     schema["tests"]["repositories"] = _ByUser({"commands": None, "guard": None})
     schema["review"]["design"].update({"reviewers": [reviewer], "reviewers_extra": [reviewer]})
-    # Old names are still read, so not unknown; rename_notes reports them.
-    for old, _new in (*RENAMED_KEYS, *MOVED_KEYS):
-        set_path(schema, old, None)
-    # Removed (T8): ``validate`` and ``config_policy`` say so, not the unknown-key warning.
-    set_path(schema, config_trust.APPROVAL, None)
     schema["instructions"] = dict.fromkeys(INSTRUCTION_ROLES)
     # T4: read from the global file only (``stages_build``); a project file's is ignored.
     schema["fix"] = {"keep_rejected_content": None}
     # T4: the fallback allowlist and preflight, global-only as ``fix`` is (``config_trust``).
     schema["providers"] = {"fallback_allow": None, "preflight": None}
-    # 2.0's seats; ``validate`` refuses an unknown or never-launched role.
+    # A never-launched role is not one of them, and is refused with its own reason.
     schema[ROLES_KEY] = {name: {"provider": None, "model": model} for name in roles_mod.LAUNCHED}
     return schema
 
@@ -369,10 +336,9 @@ def _key_schema() -> Dict[str, Any]:
 def unknown_keys(layer: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
     """Each key in ``layer`` nothing reads, dotted, with the known key it most resembles.
 
-    A typo such as ``reveiw`` or ``review.timout_seconds`` is otherwise valid
-    and silently ignored. Reported, never refused: a key a later release adds
-    must not make an older one reject the file. Only mappings are walked; a
-    value of the wrong type is ``validate``'s to report.
+    A typo such as ``reveiw`` or ``review.timout_seconds`` would otherwise be
+    silently ignored, so ``validate`` refuses each. Only mappings are walked; a
+    value of the wrong type is another check's to report.
     """
     found: List[Tuple[str, Optional[str]]] = []
 
@@ -399,94 +365,21 @@ def unknown_keys(layer: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
     return found
 
 
-def unknown_key_warnings(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> List[str]:
-    """``unknown_keys`` of each file, one line apiece, naming the file.
-
-    Of the file as written; a removed key is ``removed_key_warnings``' to say.
-    """
-    warnings: List[str] = []
-    for name, layer in (("global", global_layer), ("project", project_layer)):
-        for key, close in unknown_keys(without_removed(layer)):
-            hint = " (did you mean %s?)" % close if close else ""
-            warnings.append("%s in the %s file: unknown key, ignored%s" % (key, name, hint))
-    return warnings
-
-
-def removed_key_warnings(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> List[str]:
-    """One line for each removed key a file, as written, still sets: ignored, never refused."""
-    return [
-        "%s in the %s file: removed, ignored -- %s" % (key, name, why)
-        for name, layer in (("global", global_layer), ("project", project_layer))
-        for key, why in removed_in(layer)
-    ]
-
-
-def rename_notes(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> List[str]:
-    """One line for each old key name a file, as written, still uses, naming the file.
-
-    Reported, never refused, as ``unknown_key_warnings``: the old name is
-    still read unless the same file sets the new one.
-    """
-    notes: List[str] = []
-    for name, layer in (("global", global_layer), ("project", project_layer)):
-        for old, new, both_set in renamed_in(layer):
-            if both_set:
-                notes.append(
-                    "%s in the %s file: renamed %s; ignored -- %s is set in the same file"
-                    % (old, name, new, new)
-                )
-            else:
-                notes.append(
-                    "%s in the %s file: renamed %s; still read -- write %s in that file instead"
-                    % (old, name, new, new)
-                )
-    layers = {"global": without_removed(global_layer), "project": without_removed(project_layer)}
-    moved = settle_moved(layers["global"], layers["project"])
-    for name, layer in layers.items():
-        for old, new in moved_in(layer):
-            value, decided_by, file = moved[new]
-            if (decided_by, file) == (old, name):
-                what = "still read -- write %s: %d in that file instead" % (new, value)
-            elif decided_by:
-                what = "ignored -- %s in the %s file decides it" % (decided_by, file)
-            elif file:
-                what = "ignored -- %s is set in the %s file" % (new, file)
-            else:
-                what = "it changes nothing here -- remove it"
-            notes.append("%s in the %s file: now %s; %s" % (old, name, new, what))
-    notes.extend(_fix_checker_notes(layers))
-    return notes
-
-
-def _fix_checker_notes(layers: Dict[str, Dict[str, Any]]) -> List[str]:
-    """One line for each file that still names the fix checker by its 1.x block.
-
-    Not for one that names it both ways, which is refused.
-    """
-    notes: List[str] = []
-    for name, other in (("global", "project"), ("project", "global")):
-        layer = layers[name]
-        spelling = fix_checker_spelling(layer)
-        if not names_role(layer, OLD_FIX_CHECKER) or spelling == FIX_CHECKER_KEY:
-            continue
-        line = "%s in the %s file: now %s; " % (OLD_FIX_CHECKER, name, FIX_CHECKER_KEY)
-        # The project's entry wins, and a block of options alone is no entry.
-        if fix_checker_spelling(layers[other]) == FIX_CHECKER_KEY and (name == "global" or not spelling):
-            notes.append(line + "ignored -- the %s file sets that" % other)
-        elif get_path(layer, OLD_FIX_CHECKER + ".options") in (None, {}):
-            notes.append(
-                line
-                + "provider and model are still read -- write %s in that file instead (it needs version: %d)"
-                % (FIX_CHECKER_KEY, ROLES_VERSION)
-            )
-        elif name == "global" and changes_fix_checker_provider(layer, layers[other]):
-            notes.append(line + "ignored -- the project file names another provider")
-        else:
-            notes.append(
-                line + "provider and model are still read. Its options still reach the fix checker, but "
-                "%s takes none: keep this block to keep them." % FIX_CHECKER_KEY
-            )
-    return notes
+def _unknown_key_problems(layer: Dict[str, Any], label: str = "") -> List[str]:
+    """``unknown_keys`` of one file, a line apiece; ``label`` names the file (:func:`file_label`)."""
+    problems: List[str] = []
+    where = " in %s" % label if label else ""
+    for key, close in unknown_keys(layer):
+        block, _, name = key.partition(".")
+        if block == ROLES_KEY and "." not in name:
+            try:
+                roles_mod.role(name)
+            except roles_mod.RoleError as exc:
+                problems.append("%s%s: %s" % (key, where, exc))
+                continue
+        hint = " (did you mean %s?)" % close if close else ""
+        problems.append("%s%s: unknown key%s" % (key, where, hint))
+    return problems
 
 
 def _accepted_version(version: Any) -> bool:
@@ -507,7 +400,7 @@ def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
     A version, when the file says one, must be in ``ACCEPTED_VERSIONS``; a
     file that says none is read as before. ``roles:`` needs ``version: 2``
     in the file that sets it, so a version-1 file cannot borrow another
-    layer's version to set it; a removed key under it asks for nothing.
+    layer's version to set it.
     ``label`` names the file (:func:`file_label`).
     """
     if not isinstance(layer, dict):
@@ -516,7 +409,7 @@ def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
     if "version" in layer and not _accepted_version(layer["version"]):
         got = ws.redact_value(layer["version"])
         problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, got))
-    if without_removed(layer).get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
+    if layer.get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
         problems.append(
             "%s: needs version: %d in %s, the file that sets it (it says %s)"
             % (
@@ -535,7 +428,6 @@ def _validate_version_and_preset(
     preset_names: Sequence[str],
     global_layer: Optional[Dict[str, Any]] = None,
     layer_paths: Optional[Dict[str, Optional[str]]] = None,
-    written_layers: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[str]:
     problems: List[str] = []
     if project_layer is None and global_layer is None:
@@ -545,11 +437,10 @@ def _validate_version_and_preset(
         elif _sets_roles(data) and version != ROLES_VERSION:
             problems.append("%s: needs version: %d (got %r)" % (ROLES_KEY, ROLES_VERSION, version))
     else:
-        paths, written = layer_paths or {}, written_layers or {}
         for name, layer in (("global", global_layer), ("project", project_layer)):
             if layer is not None:
-                label = file_label(name, paths.get(name))
-                problems.extend(layer_version_problems(written.get(name, layer), label))
+                label = file_label(name, (layer_paths or {}).get(name))
+                problems.extend(layer_version_problems(layer, label))
 
     preset = data.get("preset")
     if preset is not None and not (isinstance(preset, str) and preset in preset_names):
@@ -567,7 +458,6 @@ def _sets_roles(data: Dict[str, Any]) -> bool:
 
 def _validate_spellings(layer: Dict[str, Any], label: str) -> List[str]:
     """A role one file names both ways, by its 1.x block and under ``roles:``: it cannot mean both."""
-    layer = without_removed(layer)
     return [
         "%s and %s.%s in %s name the same role: keep one" % (block, ROLES_KEY, role, label)
         for block, role in ROLE_SPELLINGS
@@ -589,9 +479,8 @@ def _validate_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
 def _validate_v2_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
     """``roles.<role>``: a launched ``roles.ROLES`` name, ``{provider, model}``.
 
-    The conductor is refused (it is never launched), as is any name the
-    table does not know. The model is the 1.x spec shape. Which provider a
-    seat may use -- the read-only refusals, the writing-role allowlists -- is
+    A name that is no launched role is ``_unknown_key_problems``' to refuse.
+    Which provider a seat may use -- the read-only refusals, the writing-role allowlists -- is
     ``config_policy``'s and ``config_v2``'s, when the seat is built.
     """
     block = data.get(ROLES_KEY)
@@ -602,32 +491,13 @@ def _validate_v2_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
     problems: List[str] = []
     for name, entry in block.items():
         label = "%s.%s" % (ROLES_KEY, name)
-        try:
-            roles_mod.role(name)
-        except roles_mod.RoleError as exc:
-            problems.append("%s: %s" % (label, exc))
+        if name not in roles_mod.LAUNCHED:
             continue
         if not isinstance(entry, dict):
             problems.append("%s: must be a mapping with provider and model" % label)
             continue
-        unknown = sorted(str(key) for key in entry if key not in ROLES_ENTRY_KEYS)
-        if unknown:
-            allowed = " and ".join(ROLES_ENTRY_KEYS)
-            problems.append("%s: only %s can be set (got %s)" % (label, allowed, ", ".join(unknown)))
         problems.extend("%s: %s" % (label, message) for message in _validate_role(entry, providers))
     return problems
-
-
-def _validate_fix_checker_options(
-    data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any], providers: List[str]
-) -> List[str]:
-    """The options the files' 1.x block gives the fix checker, by the adapter of the seat they reach."""
-    options = fix_checker_options(global_layer, project_layer).values
-    if options == {}:
-        return []
-    spec = {"options": options}
-    provider = get_path(data, FIX_CHECKER_KEY + ".provider")
-    return ["%s: %s" % (OLD_FIX_CHECKER, msg) for msg in _validate_role_options(spec, provider, providers)]
 
 
 def _validate_reviewers(
@@ -739,11 +609,7 @@ def _validate_run(run: Any) -> List[str]:
         return ["run.timeout_seconds: must be a mapping of role to seconds"]
     problems: List[str] = []
     for role, value in timeouts.items():
-        if role not in KNOWN_ROLES:
-            problems.append(
-                "run.timeout_seconds.%s: unknown role (known: %s)" % (role, ", ".join(KNOWN_ROLES))
-            )
-        else:
+        if role in KNOWN_ROLES:
             problems.extend(_check_value(_RUN_TIMEOUT, value, "run.timeout_seconds.%s" % role))
     return problems
 
@@ -838,9 +704,7 @@ def _validate_review_context(context: Any) -> List[str]:
 def _validate_design(design: Any) -> List[str]:
     if not isinstance(design, dict):
         return ["design: must be a mapping"]
-    problems = [config_trust.APPROVAL_REMOVED] if design.get("require_approval") is not None else []
-    problems.extend(_check(design, _DESIGN_RULES))
-    return problems
+    return _check(design, _DESIGN_RULES)
 
 
 def _validate_budget(budget: Any) -> List[str]:
@@ -1031,12 +895,8 @@ def _validate_instructions(block: Any) -> List[str]:
         return ["instructions: must be a mapping"]
     problems: List[str] = []
     for role, value in block.items():
-        if role not in INSTRUCTION_ROLES:
-            problems.append(
-                "instructions.%s: unknown role (known: %s)" % (role, ", ".join(INSTRUCTION_ROLES))
-            )
-            continue
-        problems.extend(_instruction_problems(value, "instructions.%s" % role))
+        if role in INSTRUCTION_ROLES:
+            problems.extend(_instruction_problems(value, "instructions.%s" % role))
     return problems
 
 

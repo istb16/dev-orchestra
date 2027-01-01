@@ -15,9 +15,7 @@ role                                                       seated from
 =========================================================  =======================
 
 ``fix_checker`` is always seated from ``roles:``, which the defaults and every
-preset fill. A file's 1.x ``orchestrator`` block is read as that entry
-(``config_keys.normalised_layers``), and its ``options``, which an entry there
-cannot hold, are put on the seat from ``LoadedConfig.fix_checker_options``.
+preset fill.
 ``judge_cast`` and ``approver`` have a seat only where ``roles:`` names one;
 ``cast`` chooses the others.
 
@@ -46,7 +44,7 @@ from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from . import roles as roles_mod
-from .config import FIX_CHECKER_KEY, ROLES_KEY, LoadedConfig
+from .config import ROLES_KEY, LoadedConfig
 from .config_policy import project_raw_arg_refusals, project_write_refusals, reviewer_raw_arg_refusals
 from .providers import get_provider
 from .providers.base import static_writing_problems
@@ -77,8 +75,7 @@ class Seat(NamedTuple):
     provider: str
     #: The 1.x model spec shape, or None to let the CLI pick.
     model: Optional[Dict[str, Any]]
-    #: The 1.x block's options; a ``roles:`` entry has none, but for the fix
-    #: checker's, which its 1.x block may still hold.
+    #: The block's options; a ``roles:`` entry has none.
     options: Dict[str, Any]
     #: Where it was written: ``roles.code_reviewer``, ``architect``, ``reviewers[0]``.
     source: str
@@ -167,8 +164,6 @@ def _named(loaded: LoadedConfig, role: str) -> Optional[Seat]:
     # An entry is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``): anything
     # else is validate's to refuse, not a seat's to carry.
     entry = {key: value for key, value in spec.items() if key != "options"}
-    if label == FIX_CHECKER_KEY:
-        entry["options"] = loaded.fix_checker_options.values
     seat = _spec_seat(role, entry, label, loaded.layer_of([ROLES_KEY, role, "provider"]))
     return seat._replace(perspective=GENERAL_PERSPECTIVE if role in REVIEWER_PANELS else "")
 

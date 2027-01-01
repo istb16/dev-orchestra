@@ -202,14 +202,13 @@ class TestValidation(RepositoriesCase):
         code, _out, err = run_cli("config", "set", "tests.repositories", json.dumps(entries), "--note", NOTE)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.commands(), [OWN])
-        # Another key in an entry is a warning, as an unknown key is anywhere.
+        # Another key in an entry is refused, as an unknown key is anywhere.
         entries[self.project] = {"comands": [OWN]}
         self.write_global(repositories=entries)
-        self.assertEqual(self.problems(), [])
-        [warning] = policy_mod.file_warnings(self.load())
+        [problem] = self.problems()
         at = "tests.repositories[%s]" % self.project
-        self.assertTrue(warning.startswith(at + ".comands in the global file: unknown key"), warning)
-        self.assertIn("did you mean %s.commands?" % at, warning)
+        self.assertTrue(problem.startswith(at + ".comands in the global file ("), problem)
+        self.assertIn("unknown key (did you mean %s.commands?)" % at, problem)
 
     def test_path_keys_survive_a_round_trip(self):
         keys = ("C:/Projects/x", "C:\\Projects\\new", "~/x", "/srv/a b#c", "//server/share/x")
@@ -396,7 +395,7 @@ class TestShow(ConfigCase):
         code, out, err = run_cli("config", "show")
         self.assertEqual(code, 0, err)
         self.assertIn("problem: review.max_findings: ", out)
-        self.assertIn("warning: review.reveiw in the global file: unknown key", out)
+        self.assertIn("problem: review.reveiw in the global file (", out)
         _code, as_json, _err = run_cli("config", "show", "--json")
         for text in (out, as_json):
             self.assertNotIn(SECRET, text)
@@ -406,11 +405,6 @@ class TestShow(ConfigCase):
         code, _out, err = run_cli("config", "show")
         self.assertEqual(code, 2)
         self.assertIn(self.global_path, err)
-
-    def test_show_has_the_fix_checkers_old_options(self):
-        """Only the 1.x block holds them, so the composed configuration does not."""
-        self.write_file("global", orchestrator={"options": {"args": ["--api-key", "hunter2secret"]}})
-        self.assertEqual(self.rows()["orchestrator.options.args"], (["--api-key", "[redacted]"], "global"))
 
     def test_a_secret_in_an_ignored_or_a_wrong_value_is_masked(self):
         """After ``--api-key`` nothing but its place in the list says that a word is a secret."""
@@ -761,29 +755,6 @@ class TestSet(ConfigCase):
         err = self.refused("architect.provider", "codex", "--note", NOTE)
         self.assertIn("(with this repository's project file, .dev-orchestra.yaml)", err)
 
-    def test_the_old_value_is_found_under_an_old_name(self):
-        iterations = ({"max_iterations": 3}, '{"max_iterations": 4}')
-        rows: Any = (
-            ({"review": {"max_review_iterations": 3}}, "review.code", *iterations),
-            ({"optimization": {"level": "quality"}}, "review.max_findings", "quality", "4"),
-            ({"progress": {"interval_seconds": 60}}, "progress.wait_seconds", 60, "90"),
-            ({"progress": {"updates": False}}, "progress.wait_seconds", False, "90"),
-        )
-        for written, key, old, value in rows:
-            with self.subTest(written=written):
-                self.write_file("global", **written)
-                self.assertEqual(self.set_(key, value)["old"], old)
-                self.assertEqual(self.log()[-1]["old"], old)
-
-    def test_a_new_name_replaces_the_old_one(self):
-        self.write_file("global", review={"max_review_iterations": 3})
-        found = self.set_("review.code.max_iterations", "4")
-        self.assertEqual((found["old"], found["new"]), (3, 4))
-        self.assertEqual(
-            config_mod.read_config_file(self.global_path),
-            {"version": 2, "review": {"code": {"max_iterations": 4}}},
-        )
-
     def test_the_version_a_write_leaves(self):
         config_mod.write_config_file(self.global_path, {"version": 1, "gates": {"level": "B"}}, "global")
         self.set_("roles.architect.provider", "claude")
@@ -801,7 +772,7 @@ class TestSet(ConfigCase):
 
     def test_set_warns_of_what_the_write_brought(self):
         self.write_file("global", nope=1)
-        self.assertTrue(any("nope in the global file" in line for line in self.shown()["warnings"]))
+        self.assertTrue(any("nope in the global file" in line for line in self.shown()["problems"]))
         code, _out, err = run_cli(
             "config", "set", "review.max_findings", "2", "--scope", "project", "--note", NOTE
         )
@@ -862,17 +833,11 @@ class TestSet(ConfigCase):
         entry = "tests.repositories"
         project = ("--scope", "project")
         cases = [
-            # A name to use instead.
-            (("review.max_review_iterations", "3"), "is now review.code.max_iterations"),
-            (("optimization.level", "quality"), "is now review.max_findings: set that instead (10 "),
-            (("progress.interval_seconds", "60"), "is now progress.wait_seconds"),
-            (("orchestrator.provider", "claude"), "is now roles.fix_checker.provider"),
-            (("orchestrator.options.args", "[a]"), "is now roles.fix_checker, which takes no options"),
-            (("optimization.auto_tier", "true"), "optimization.auto_tier was removed: "),
-            (("reviewers[0].when", "always"), "reviewers[].when was removed: "),
-            (("design.require_approval", "true"), "set gates.level to B"),
+            # A name nothing reads.
+            (("optimization.auto_tier", "true"), "optimization.auto_tier: unknown key"),
+            (("reviewers[0].when", "always"), "reviewers[].when: unknown key"),
             (("review.max_finding", "3"), "unknown key (did you mean review.max_findings?)"),
-            (("review", '{"max_review_iterations": 3}'), "is now review.code.max_iterations"),
+            (("review", '{"max_review_iterations": 3}'), "review.max_review_iterations: unknown key"),
             # Not a key, or not one a dotted path can name.
             (("", "3"), "empty configuration path"),
             (("review..max_findings", "3"), "is not a key"),

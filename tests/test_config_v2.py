@@ -136,11 +136,12 @@ class TestTheRolesBlock(V2Case):
         for name in ("bogus", "comparator"):
             with self.subTest(name=name):
                 said = self.problems_of({name: {"provider": "claude"}})
-                self.assertIn("roles.%s: unknown role %r" % (name, name), said)
+                self.assertIn("roles.%s in the global file (" % name, said)
+                self.assertIn("): unknown role %r (known: architect, " % name, said)
 
     def test_the_conductor(self):
         message = self.problems_of({"conductor": {"provider": "claude"}})
-        self.assertIn("roles.conductor: role 'conductor' is never launched", message)
+        self.assertIn("): role 'conductor' is never launched as a provider run", message)
 
     def test_an_unknown_provider(self):
         self.assertIn(
@@ -149,7 +150,7 @@ class TestTheRolesBlock(V2Case):
 
     def test_only_provider_and_model(self):
         message = self.problems_of({"architect": {"provider": "claude", "options": {"args": ["--x"]}}})
-        self.assertIn("roles.architect: only provider and model can be set (got options)", message)
+        self.assertIn("roles.architect.options in the global file (", message)
 
     def test_the_model_is_the_1x_shape(self):
         message = self.problems_of({"architect": {"provider": "claude", "model": {"version": "newest"}}})
@@ -217,7 +218,7 @@ class TestTheRolesBlock(V2Case):
         data.update(version=2, roles={1: {"provider": "mock"}})
         problems = [p for p in config_mod.validate(data) if p.startswith("roles")]
         self.assertEqual(len(problems), 1, problems)
-        self.assertTrue(problems[0].startswith("roles.1: unknown role 1 (known: "), problems)
+        self.assertTrue(problems[0].startswith("roles.1: unknown role '1' (known: "), problems)
 
     def test_every_launched_role_is_a_known_key(self):
         block = {name: {"provider": "mock"} for name in roles.LAUNCHED}
@@ -360,7 +361,7 @@ class TestTheSeats(V2Case):
         for role in ("implementer", "fixer"):
             self.assertEqual(view.of(role)[0].options, {})
         self.assertFalse([p for p in view.problems if "danger-full-access" in p], view.problems)
-        self.assertIn("roles.implementer: only provider and model can be set (got options)", self.refusal())
+        self.assertIn("roles.implementer.options in the project file (", self.refusal())
 
     def test_a_project_design_reviewer_on_a_refused_provider(self):
         """``by_id`` for the design panel."""
