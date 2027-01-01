@@ -103,7 +103,7 @@ def docs_only_reason(meta: Dict[str, Any]) -> str:
     changed = [str(p) for p in meta.get("changed_paths") or []]
     if not files or set(changed) != set(files):
         return ""
-    needed, reason = opt_mod.rule_answer("test", "code", opt_mod.code_evidence(changed, files), {})
+    needed, reason = opt_mod.tests_needed(files)
     return "" if needed else reason
 
 
@@ -275,7 +275,6 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             exclude=settings.get("exclude"),
             incremental=planned.incremental,
             surrounding=context_mod.surrounding_mode(context_settings.get("surrounding")),
-            watched=instructions.watched_paths(loaded),
             recheck=planned.recheck,
             tested=True,
             scope=review.ScopeRequest(

@@ -41,7 +41,6 @@ def create_snapshot(
     exclude: Optional[Sequence[str]] = None,
     incremental: bool = True,
     surrounding: str = "none",
-    watched: Sequence[str] = (),
     recheck: bool = False,
     tested: bool = False,
     scope: Optional[ScopeRequest] = None,
@@ -71,10 +70,6 @@ def create_snapshot(
     ``surrounding`` is ``review.context.surrounding``. With ``enclosing`` the
     symbol around every hunk is extracted from that tree and frozen beside the
     diff in ``review-surrounding.json``.
-
-    ``watched`` is ``instructions.watched_paths``. Those of them that differ
-    from the base are recorded as ``instruction_changes``, so the round that
-    changes the instructions is high-risk; with none given nothing is recorded.
 
     ``recheck`` marks a whole-change round that ``review.whole_change_recheck``
     asked for after a clean fix-only round. See ``review_loop``. It takes the
@@ -158,8 +153,6 @@ def create_snapshot(
         meta["units"] = units
     if tested:
         meta["tested_tree"] = frozen_tree
-    if watched:
-        meta["instruction_changes"] = _instruction_changes(root, sides.whole.old, frozen_tree, watched)
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
 
@@ -328,18 +321,6 @@ def create_cross_snapshot(
     )
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
-
-
-def _instruction_changes(root: str, old: str, new: str, watched: Sequence[str]) -> List[str]:
-    """The ``watched`` paths that differ between ``old`` and the tree ``new``.
-
-    Against the base rather than the round's narrowed diff: a later round must
-    stay high-risk while the change still carries the edit. Literal pathspecs,
-    as a path may hold a glob character. Any git error gives none.
-    """
-    args = ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", old, new, "--", *watched]
-    code, out, _ = ws.git_bytes(args, root)
-    return [_decode_name(raw) for raw in out.split(b"\0") if raw] if code == 0 else []
 
 
 def _units_meta(workspace: ws.Workspace) -> Dict[str, Dict[str, List[str]]]:

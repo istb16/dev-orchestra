@@ -1,21 +1,18 @@
-"""Reviewer ``instructions`` in the review prompts, and the round that changes them (#350).
+"""Reviewer ``instructions`` in the review prompts, and the paths they are read from.
 
 A seat's instructions block follows its role guidance, on the code path and
-the design path; with none set the prompt is the one it always was. A change
-to a watched path -- the project file, or a ``file:`` the instructions read --
-is recorded on the snapshot and makes the round high-risk.
+the design path; with none set the prompt is the one it always was.
 """
 
 from __future__ import annotations
 
-import os
 import unittest
 from unittest import mock
 
 from helpers import IsolatedCase, has_git
 
 from orchestra import config as config_mod
-from orchestra import instructions, review_fanout, review_snapshot
+from orchestra import instructions, review_fanout
 from orchestra import review as review_mod
 from orchestra import workspace as ws
 from orchestra.review_common import DESIGN_ROLE_GUIDANCE, ROLE_GUIDANCE
@@ -98,116 +95,25 @@ class FanoutTest(IsolatedCase):
         self.assertEqual(built["r1"], expected)
 
 
-@unittest.skipUnless(has_git(), "git is required")
-class SnapshotTest(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "x = 1\n")
-        self.write(".dev-orchestra.yaml", "version: 2\n")
-        self.write("docs/a[b].md", "one\n")
-        self.write("docs/ab.md", "one\n")
-        self.commit_all("init")
-        self.workspace = self.cli_workspace()
+class WatchedPathsTest(IsolatedCase):
+    """What ``protected`` guards: the project files, and every ``file:`` the instructions read."""
 
-    def test_without_watched_nothing_is_recorded(self):
-        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
-        meta = review_mod.create_snapshot(self.workspace)
-        self.assertNotIn("instruction_changes", meta)
+    def watched(self):
+        return instructions.watched_paths(config_mod.load(self.project, validate_result=False))
 
-    def test_unchanged_watched_is_empty(self):
-        self.write("app.py", "x = 2\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=[".dev-orchestra.yaml"])
-        self.assertEqual(meta["instruction_changes"], [])
-
-    def test_changed_project_file(self):
-        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=[".dev-orchestra.yaml"])
-        self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
-
-    def test_committed_change_against_base(self):
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
-        self.commit_all("edit")
-        meta = review_mod.create_snapshot(self.workspace, base, watched=[".dev-orchestra.yaml"])
-        self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
-
-    def test_untracked_file(self):
-        self.write("docs/review.md", "new\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=[".dev-orchestra.yaml", "docs/review.md"])
-        self.assertEqual(meta["instruction_changes"], ["docs/review.md"])
-
-    def test_pathspec_is_literal(self):
-        self.write("docs/ab.md", "two\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=["docs/a[b].md"])
-        self.assertEqual(meta["instruction_changes"], [])
-        self.write("docs/a[b].md", "two\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=["docs/a[b].md"])
-        self.assertEqual(meta["instruction_changes"], ["docs/a[b].md"])
-
-    def test_git_error_gives_none(self):
-        tree = ws.write_tree(self.project)
-        changes = review_snapshot._instruction_changes(self.project, "0" * 40, tree, [".dev-orchestra.yaml"])
-        self.assertEqual(changes, [])
-
-    def test_deleted_watched_file(self):
-        """Removing an instructions file changes what the reviewers are told."""
-        self.write("app.py", "x = 2\n")
-        os.remove(os.path.join(self.project, "docs", "ab.md"))
-        meta = review_mod.create_snapshot(self.workspace, watched=[".dev-orchestra.yaml", "docs/ab.md"])
-        self.assertEqual(meta["instruction_changes"], ["docs/ab.md"])
-
-    def test_an_incremental_round_still_records_the_change(self):
-        """Against the base, not the narrowed diff: the fix round stays high-risk."""
-        watched = [".dev-orchestra.yaml"]
-        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
-        self.write("app.py", "x = 2\n")
-        first = review_mod.create_snapshot(self.workspace, watched=watched)
-        # The first round reviewed, with a finding the fix answers: the next round narrows.
-        ws.write_json(
-            self.workspace.consolidated_json_path,
-            {"snapshot": {"sha256": first["sha256"]}, "findings": [{"triage": "accepted"}]},
-        )
-        self.write("app.py", "x = 3\n")
-        second = review_mod.create_snapshot(self.workspace, watched=watched)
-        self.assertTrue(second["incremental_from"])
-        self.assertEqual(second["instruction_changes"], [".dev-orchestra.yaml"])
-
-
-@unittest.skipUnless(has_git(), "git is required")
-class RiskTest(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.fake_clis()
-        self.init_git_repo()
-        self.write("app.py", "x = 1\n")
-        self.write(".dev-orchestra.yaml", "version: 2\n")
-        self.commit_all("init")
-        self.workspace = self.cli_workspace()
-
-    def loaded(self):
-        return config_mod.load(self.project, validate_result=False)
-
-    def test_deleting_the_project_file_in_force_is_recorded(self):
-        """With it gone the next name is in force, and the deleted one is still watched."""
+    def test_the_project_file_not_in_force_is_watched_too(self):
+        """With the one in force deleted the next name is, so each is watched."""
         self.write(".dev-orchestra.yml", "version: 2\n")
-        self.commit_all("second name")
-        os.remove(os.path.join(self.project, ".dev-orchestra.yaml"))
-        loaded = self.loaded()
-        self.assertTrue(str(loaded.project_path).endswith(".dev-orchestra.yml"))
-        meta = review_mod.create_snapshot(self.workspace, watched=instructions.watched_paths(loaded))
-        self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
+        self.assertIn(".dev-orchestra.yaml", self.watched())
+        self.assertIn(".dev-orchestra.yml", self.watched())
 
     def test_backslash_file_path_in_a_subdirectory(self):
         self.write("docs/ai/r.md", "one\n")
-        project = "version: 2\ninstructions:\n  reviewers:\n    file: 'docs\\ai\\r.md'\n"
-        self.write(".dev-orchestra.yaml", project)
-        self.commit_all("instructions")
-        loaded = self.loaded()
-        self.assertIn("docs/ai/r.md", instructions.watched_paths(loaded))
-        self.write("docs/ai/r.md", "two\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=instructions.watched_paths(loaded))
-        self.assertEqual(meta["instruction_changes"], ["docs/ai/r.md"])
+        self.write(
+            ".dev-orchestra.yaml",
+            "version: 2\ninstructions:\n  reviewers:\n    file: 'docs\\ai\\r.md'\n",
+        )
+        self.assertIn("docs/ai/r.md", self.watched())
 
 
 if __name__ == "__main__":

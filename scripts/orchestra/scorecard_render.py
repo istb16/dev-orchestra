@@ -21,17 +21,12 @@ def _usd(value: Optional[float]) -> str:
     return "-" if value is None else "$%.2f" % value
 
 
-#: Under a stage whose recorded rounds were not all readable. The rounds that
-#: were lost are not a random few: they are the early rounds, before the fixes,
-#: so no correction is possible and the most that can be said is that the
-#: figures lean -- not by how much, and not which way.
+#: Under a stage whose recorded rounds were not all readable: nothing tells
+#: which way the lost ones would have moved the figures.
 _SCORECARD_BIAS = (
     "  Reported and accepted are counted over the rounds whose report could be read; a round\n"
-    "  with none is left out of every figure, its cost included. Before 0.11.0 only a workflow's\n"
-    "  last round was kept, and the lost rounds reviewed the %s before its findings were fixed,\n"
-    "  so what survives is not a sample of the whole: a rejection rate over it is biased, and the\n"
-    "  direction of the bias is not known. Per-accepted figures are taken over the readable\n"
-    "  rounds only; the unread rounds could move them either way."
+    "  with none is left out of every figure, its cost included. What the lost rounds found in\n"
+    "  the %s is not known: every figure over the rest could be off either way."
 )
 
 _SCORECARD_FLOORS = (
