@@ -268,9 +268,7 @@ class TestCheckedSkip(IsolatedCase):
             with (
                 self.subTest(side=side),
                 mock.patch.object(ws, "linked_on_path", return_value=False),
-                mock.patch.object(
-                    worktrees, "_within", side_effect=lambda base, path, side=side: base != side
-                ),
+                mock.patch.object(ws, "within", side_effect=lambda base, path, side=side: base != side),
             ):
                 self.assertEqual(
                     worktrees._check_copy(self.root, self.tree, "local/config.json").reason, "a link"

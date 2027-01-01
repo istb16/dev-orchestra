@@ -67,6 +67,8 @@ class WorkerCase(IsolatedCase):
             "prompt_file": prompt_file,
             "output_file": jobs_mod.output_path(self.workspace, job_id),
             "cwd": self.workspace.root,
+            "container": self.workspace.container,
+            "workflow": self.workspace.workflow,
         }
         job.update(fields)
         jobs_mod.write_job(self.workspace, job)
