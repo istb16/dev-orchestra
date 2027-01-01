@@ -67,10 +67,6 @@ PARTIAL_APPLY = stop_kinds.PARTIAL_APPLY
 #: The kinds a scope stop records (``stop_kinds.STOP_KINDS``).
 STOP_KINDS: Tuple[str, ...] = stop_kinds.STOP_KINDS
 
-#: Kinds an earlier version recorded, which ``read_stop`` and ``status`` still
-#: read and :func:`record_stop` does not write.
-LEGACY_STOP_KINDS: Tuple[str, ...] = ("denied",)
-
 #: The workflow record's key for the digest of ``execution/instructions.json``.
 INSTRUCTIONS_KEY = "instructions"
 
@@ -610,11 +606,8 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
     The same stop (workflow, kind and detail) again adds nothing: a batch's is
     recorded by the unit that found it and by the coordinator.
 
-    ``ValueError`` for a kind not in :data:`STOP_KINDS`, a legacy kind
-    (:data:`LEGACY_STOP_KINDS`) included: one recorded earlier is still read.
+    ``ValueError`` for a kind not in :data:`STOP_KINDS`.
     """
-    if kind in LEGACY_STOP_KINDS:
-        raise ValueError("stop kind %r is read from older records, no longer recorded" % kind)
     if kind not in STOP_KINDS:
         raise ValueError("unknown stop kind %r" % kind)
     os.makedirs(store.base, exist_ok=True)

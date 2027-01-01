@@ -298,7 +298,7 @@ class TestTheRecords(HomeCase):
             home_state.record_stop(self.store, "other", "w1", {})
 
     def test_the_stop_kinds(self):
-        """Every change-set kind is recorded; ``denied``, an earlier version's, is refused but read back."""
+        """Every change-set kind is recorded, and a kind that is not one is refused."""
         self.assertEqual(
             home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS, home_state.PARTIAL_APPLY)
         )
@@ -310,11 +310,7 @@ class TestTheRecords(HomeCase):
                 self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), kind)
         home_state.clear_stop(self.store)
         with self.assertRaises(ValueError):
-            home_state.record_stop(self.store, "denied", "w1", ["x"])
-        # A stop an earlier version recorded is read as it was written.
-        os.makedirs(self.store.base, exist_ok=True)
-        ws.write_json(self.store.stop_path, {"kind": "denied", "workflow": "w1", "detail": ["x"]})
-        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "denied")
+            home_state.record_stop(self.store, "no-such-kind", "w1", ["x"])
 
     def test_an_unreadable_stop_is_a_stop(self):
         os.makedirs(self.store.base, exist_ok=True)
@@ -349,7 +345,7 @@ class TestTheRecords(HomeCase):
         # The wall clock it was set by, which the batch's processes compare with.
         self.assertGreaterEqual(first["at_epoch"], before)
         self.assertLessEqual(first["at_epoch"], time.time())
-        again = home_state.set_batch_stop(self.store, "b1", "denied", ["x"])
+        again = home_state.set_batch_stop(self.store, "b1", "protected", ["x"])
         self.assertEqual(again, first)
         self.assertEqual(home_state.batch_stopped(self.store, "b1"), first)
         self.assertEqual((home_state.batch_stopped(self.store, "b1") or {}).get("kind"), "ref")
