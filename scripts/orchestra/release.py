@@ -1040,7 +1040,7 @@ def earlier(judge: Judge) -> Tuple[List[str], List[str]]:
             for key, line in old.open_blocking()
             if not any(_found_again(old.findings[key], other) for other in later)
         ]
-        if not ws.is_tree_id(old.head) or not is_ancestor(judge.root, old.head, judge.candidate):
+        if not ws.is_tree_id(old.head) or not ws.is_ancestor(judge.root, old.head, judge.candidate):
             if still_open:
                 keys = ", ".join(key for key, _ in still_open)
                 notes.append("the earlier sweep %s is not of this candidate; it left open %s" % (name, keys))
