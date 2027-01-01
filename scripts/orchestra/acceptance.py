@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import review_snapshot, review_tests
 from . import workspace as ws
 from .approval import CONFIRMED_BY, GATE_BASIS
+from .console import plain
 
 #: The state key the acceptance is kept under, and the stage of its run-log event.
 STAGE = "workflow_acceptance"
@@ -149,8 +150,8 @@ split_artifacts = review_tests.split_artifacts
 
 
 def shown(paths: Sequence[str]) -> List[str]:
-    """``paths`` as they may be recorded and printed (``review_snapshot.shown_name``)."""
-    return [review_snapshot.shown_name(path) for path in paths]
+    """``paths`` as they may be recorded and printed (``console.plain``)."""
+    return [plain(path) for path in paths]
 
 
 def reviewed_tree(workspace: ws.Workspace) -> str:

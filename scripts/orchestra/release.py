@@ -921,7 +921,7 @@ class Judge:
         seen: Set[str] = set()
         for member in self.members:
             seen.update(str(path) for path in member.meta.get("changed_paths") or [])
-        left = [snapshot_mod.shown_name(str(entry["path"])) for entry in entries]
+        left = [plain(str(entry["path"])) for entry in entries]
         return ["%s is in no chunk of the sweep" % path for path in left if path not in seen]
 
     def triaged(self) -> Optional[Failure]:

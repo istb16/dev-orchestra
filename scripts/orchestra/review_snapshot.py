@@ -507,20 +507,11 @@ def _decode_name(raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def _shown_name(name: str) -> str:
-    """``name`` as it can be recorded, printed and put into a prompt (``console.plain``)."""
-    return plain(name)
-
-
-#: The public name, for the acceptance record and its output.
-shown_name = _shown_name
-
-
 def _shown_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """A withheld entry with its names as ``_shown_name`` records them."""
-    shown = dict(entry, path=_shown_name(str(entry.get("path") or "")))
+    """A withheld entry with its names as ``console.plain`` shows them."""
+    shown = dict(entry, path=plain(str(entry.get("path") or "")))
     if entry.get("previous"):
-        shown["previous"] = _shown_name(str(entry["previous"]))
+        shown["previous"] = plain(str(entry["previous"]))
     return shown
 
 
@@ -541,7 +532,7 @@ def _snapshot_meta(
 ) -> Dict[str, Any]:
     """What the snapshot froze, from which revisions, and every path it touches.
 
-    Paths arrive as they are on disk and are recorded as ``_shown_name``
+    Paths arrive as they are on disk and are recorded as ``console.plain``
     shows them.
     """
     added_lines, deleted_lines = _diff_line_counts(diff)
@@ -576,9 +567,9 @@ def _snapshot_meta(
         "scope": "fix" if previous_tree else "whole",
         "recheck": recheck,
         "full_diff": full_diff_path,
-        "files": [_shown_name(path) for path in reviewed],
-        "changed_paths": [_shown_name(path) for path in changed_paths],
-        "untracked_included": [_shown_name(path) for path in untracked],
+        "files": [plain(path) for path in reviewed],
+        "changed_paths": [plain(path) for path in changed_paths],
+        "untracked_included": [plain(path) for path in untracked],
         "withheld": sorted(
             (_shown_entry(entry) for entry in withheld), key=lambda entry: str(entry.get("path"))
         ),
@@ -602,12 +593,12 @@ def _freeze_surrounding(
     """Freeze the symbol around every hunk of ``reviewed``, read from ``frozen_tree``.
 
     ``reviewed`` names the files as they are on disk, as the diff does; the
-    names are written as ``_shown_name`` shows them. Written to
+    names are written as ``console.plain`` shows them. Written to
     ``review-surrounding.json``, and summarised into ``meta``.
     """
     frozen = context_mod.extract(root, frozen_tree, diff, reviewed)
     for entry in [*frozen["candidates"], *frozen["skipped"]]:
-        entry["path"] = _shown_name(str(entry["path"]))
+        entry["path"] = plain(str(entry["path"]))
     frozen["sha256"] = meta["sha256"]
     frozen["generated_at"] = ws.utcnow()
     ws.write_json(workspace.surrounding_path, frozen)

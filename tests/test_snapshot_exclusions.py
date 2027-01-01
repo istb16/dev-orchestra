@@ -710,9 +710,6 @@ class TestControlCharactersInEveryName(IsolatedCase):
         super().setUp()
         self.workspace = ws.Workspace(self.tmp).ensure()
 
-    def test_c1_controls_and_del_are_escaped(self):
-        self.assertEqual(review_snapshot._shown_name("a\x7fb\x85c\x9f.py"), "a\\x7fb\\x85c\\x9f.py")
-
     def meta(self):
         tracked = [
             {"path": "new\x85.py", "previous": "old\x1b[31m.py", "added": 1, "deleted": 1},
