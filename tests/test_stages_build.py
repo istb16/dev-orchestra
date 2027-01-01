@@ -1487,6 +1487,50 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(after, before)
         self.assertEqual(self.worktree_dirs(), [])
 
+    def refusing(self, *names: str) -> Any:
+        """The guard of each unit in ``names`` refuses its run."""
+        real_guarded = stage_runner.guarded
+
+        def guarded(workspace: Any, store: Any, kind: str, cwd: str, *args: Any, **kwargs: Any) -> Any:
+            if any(name in os.path.basename(cwd) for name in names):
+                raise stage_runner.GuardError("cannot guard")
+            return real_guarded(workspace, store, kind, cwd, *args, **kwargs)
+
+        return mock.patch.object(stage_runner, "guarded", guarded)
+
+    def test_units_refused_by_their_guard_spend_no_attempt(self):
+        book, before = self.pre_opened_pass()
+        with self.refusing("alpha", "beta"):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assert_spent_as_before(book, before)
+
+    def test_a_unit_refused_beside_one_that_ran_gives_back_its_own_run(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        with self.refusing("alpha"):
+            code, out, err, _ = self.implement()
+        self.assertEqual((code, self.statuses()), (1, {"alpha": "failed", "beta": "merged"}), out + err)
+        found = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
+        self.assertEqual(found["passes"]["implementer"]["pieces"], ["beta"])
+        # Alpha opened the pass beta ran in: that attempt was used.
+        self.assertEqual((found["attempts"]["implementer"], found["total_delegated_runs"]), (1, 1))
+
+    def test_a_spent_budget_leaves_the_kept_worktree(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        with failing, mock.patch.object(worktrees, "remove", return_value=False):
+            self.assertEqual(self.implement()[0], 1)
+        left = self.units()["beta"]["worktree"]
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        while book.remaining("implementer"):
+            book.consume("implementer")
+        code, out, err, _ = self.implement("--unit", "beta")
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(ws.read_text(os.path.join(left, "src", "b.py")), "b = 1\n")
+        self.assertEqual(self.units()["beta"]["worktree"], left)
+
     def pre_opened_pass(self) -> "tuple[ledger_mod.Ledger, Dict[str, Any]]":
         """The implementer's pass already open with another piece, and the ledger before the run."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))

@@ -488,7 +488,7 @@ class _Spending:
         self.book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
         self.stage = stage
         #: What each spend changed in the ledger: all :meth:`give_back` undoes.
-        self.receipts: List[Dict[str, Any]] = []
+        self.receipts: List[Tuple[str, Dict[str, Any]]] = []
 
     def spend(self, piece: str = "", key: str = "") -> Optional[int]:
         """Consume one attempt; 3 when the budget is spent, else None."""
@@ -496,13 +496,19 @@ class _Spending:
             receipt = self.book.take(self.stage, piece=piece, key=key)
         except ledger_mod.BudgetExhausted as exc:
             return budget_spent(exc)
-        self.receipts.append(receipt)
+        self.receipts.append((piece, receipt))
         return None
 
-    def give_back(self) -> None:
+    def give_back(self, pieces: Optional[Sequence[str]] = None) -> None:
+        """Undo every spend, or those of ``pieces`` alone.
+
+        While others keep theirs, the attempt that opened their pass stays spent.
+        """
+        back = [receipt for piece, receipt in self.receipts if pieces is None or piece in pieces]
+        self.receipts = [each for each in self.receipts if pieces is not None and each[0] not in pieces]
         if self.receipts:
-            self.book.refund(self.stage, self.receipts)
-            self.receipts = []
+            back = [dict(r, attempt=r["attempt"] and not r["opened"]) for r in back]
+        self.book.refund(self.stage, back)
 
 
 def _seat(cast: Dict[str, Any], stage: str) -> "tuple[Dict[str, Any], Provider]":
@@ -1149,8 +1155,8 @@ class _UnitsRun:
     def claim(self, names: Sequence[str]) -> "tuple[Optional[int], List[units_run.Claimed]]":
         """Claim, check and spend every unit of the batch before any starts; the refusal, or the claims.
 
-        The attempts are spent last, once every claim and launch check has
-        passed, so a refused batch leaves the budget as it found it.
+        The attempts are spent first, since a claim removes the worktree an
+        earlier run left; a refused batch gives them back.
         """
         workspace, loaded = self.workspace, self.ctx.loaded
         key = units_mod.pass_key(workspace)
@@ -1162,6 +1168,10 @@ class _UnitsRun:
             self.abandon(claims)
             return code, []
 
+        for name in names:
+            spent = self.spending.spend(piece=name, key=key)
+            if spent is not None:
+                return refused(spent)
         for name in names:
             try:
                 claimed = units_run.claim(
@@ -1196,10 +1206,6 @@ class _UnitsRun:
             if problems:
                 err("refusing to run unit %s: %s" % (claimed.name, "; ".join(problems)))
                 return refused(EXIT_REFUSED)
-        for claimed in claims:
-            spent = self.spending.spend(piece=claimed.name, key=key)
-            if spent is not None:
-                return refused(spent)
         return None, claims
 
     def abandon(self, claims: Sequence[units_run.Claimed]) -> None:
@@ -1268,8 +1274,10 @@ class _UnitsRun:
             self.ended_after_moves(moved, batch, "units did not end in time")
             return EXIT_FAILED
         self._finish_units(batch, claims, outcomes, results)
+        refused = [name for name, outcome in outcomes.items() if outcome.get("status") == "refused"]
+        self.spending.give_back(refused)
         # Only now: approved again, the finished units are merged with no second run or charge.
-        if all(outcome.get("status") == "refused" for outcome in outcomes.values()):
+        if len(refused) == len(outcomes):
             recheck.restore()
         else:
             held = recheck.settle([(results[p.name][0], p.base_tree, results[p.name][1]) for p in places])
