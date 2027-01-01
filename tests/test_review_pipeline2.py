@@ -197,7 +197,6 @@ class PipelineCase(ReviewCase):
             "exit": 0,
             "job": None,
             "session_id": None,
-            "fallback": None,
         }
         workspace = self.workspace()
         with records.locked(workspace) as held:

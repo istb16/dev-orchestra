@@ -465,7 +465,7 @@ class TestTheSeat(JudgeCase):
     def test_a_seat_with_no_provider_spends_nothing(self):
         for seat, why in (
             ({"model": {"family": "x"}}, "the cast holds no judge_cast"),
-            ({"refused": "r"}, "r"),
+            ({"refused": "r", "provider": "mock"}, "r"),
         ):
             with self.subTest(seat=seat):
                 ctx = stage_context.open_context(self.project)

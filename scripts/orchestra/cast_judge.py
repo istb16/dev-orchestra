@@ -254,11 +254,11 @@ def ask_once(
 ) -> stage_runner.JudgeRun:
     """The one run of ``seat`` as ``role`` on the prompt ``write`` gives, in an empty temporary directory.
 
-    With no provider in the seat nothing is spent; a spent budget of
-    ``event`` runs nothing either. Both, as a failed run, are a
+    With a refused seat, or one with no provider, nothing is spent; a spent
+    budget of ``event`` runs nothing either. Both, as a failed run, are a
     ``JudgeRun`` with no answer.
     """
-    if not seat.get("provider"):
+    if seat.get("refused") or not seat.get("provider"):
         return stage_runner.JudgeRun(None, str(seat.get("refused") or "the cast holds no %s" % role))
     try:
         ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(event)

@@ -1288,9 +1288,9 @@ def role_of(cast: Mapping[str, Any], stage: str) -> str:
 def shape_problems(cast: Any) -> List[str]:
     """What is wrong with a cast read from disk, before anything runs from it.
 
-    Every stage of its kind must be there. A
-    cast of any kind but ``task`` only reviews: a stage of it whose role runs
-    in another mode refuses it, whatever the stage is called.
+    Every stage of its kind must be there. A cast of any kind but ``task``
+    only reviews: a stage of it whose role runs in another mode refuses it,
+    whatever the stage is called.
     """
     if not isinstance(cast, dict):
         return ["cast.json is not a JSON object"]
