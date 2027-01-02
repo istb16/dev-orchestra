@@ -324,6 +324,19 @@ authors can find it.
 
 ### Fixed
 
+- **2.0 no longer stops a writing run because Claude Code made an empty
+  `.claude`** (#535). The CLI makes `.claude/.cc-writes` where it runs, so in a
+  repository without `.claude` every `implement` ended in a scope stop. A
+  protected directory with no file in it is no longer a change; a file or a
+  link in it still is.
+- **2.0 records what a writing run that ended in a scope stop cost** (#535). The
+  run is now a failed `implementer` or `review_fixer` event with its usage and
+  time, where before it left no trace; as after any failed `implement`, the plan is
+  then no longer revised.
+- **2.0 asks the architect to list the test files under Files to Modify**
+  (#535). `implement` may change no other file, so a plan that named them only
+  under Tests ended in a scope stop. `design` and `design approve` now warn
+  of the files left out.
 - **On Windows a file being rewritten is no longer read as absent.** Where
   Windows removes the name for an instant while a file is replaced, a reader
   took the state or a job record for missing. No recorded change was lost.

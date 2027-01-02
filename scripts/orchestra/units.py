@@ -44,6 +44,7 @@ _NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _UNITS_HEADING = "Units"
 _UNIT_HEADING_RE = re.compile(r"^Unit:\s*(\S+)\s*$")
 _FILES_HEADING = "Files to Modify"
+_TESTS_HEADING = "Tests"
 _GOAL_HEADING = "Goal"
 _GLOB_CHARS = "*?["
 
@@ -244,8 +245,17 @@ def file_tokens(plan_text: str) -> List[str]:
     The one reader of that section's tokens: ``listed_files`` and
     ``diffcheck.tokens`` both call it.
     """
+    return _tokens(_files_body(plan_text))
+
+
+def test_tokens(plan_text: str) -> List[str]:
+    """The backticked words under ``## Tests``, as :func:`file_tokens` reads its section."""
+    return _tokens(_body(plan_text, _TESTS_HEADING) or [])
+
+
+def _tokens(body: Sequence[str]) -> List[str]:
     found: List[str] = []
-    for fenced in plan_text_mod.fenced_lines(_files_body(plan_text)):
+    for fenced in plan_text_mod.fenced_lines(body):
         if fenced.part == plan_text_mod.OUTSIDE:
             found += _TOKEN_RE.findall(fenced.text)
     return found

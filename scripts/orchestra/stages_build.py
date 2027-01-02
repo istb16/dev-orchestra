@@ -738,6 +738,31 @@ def _say_stop(stop: Dict[str, Any]) -> int:
     return EXIT_SCOPE_STOP
 
 
+def _charge_stopped(
+    ctx: Context, cast: Mapping[str, Any], event_stage: str, writing: _Writing, fields: Dict[str, Any]
+) -> None:
+    """Record a run a scope stop ended as a failed one, so that what it cost is not lost; makes no git call.
+
+    The run may have left ``state.json`` unreadable, which the home's record
+    of the stop outlasts: then the cost is said to be lost, and the stop stands.
+    """
+    stop = writing.found.stop or {}
+    try:
+        summary = _summary_with_earlier(ctx, event_stage, writing)
+        summary["error"] = "scope stop (%s)" % stop.get("kind")
+        stage_runner.charge_writing(
+            ctx.workspace,
+            ctx.loaded,
+            event_stage,
+            summary,
+            "failed",
+            {**fields, "answered": False, "stopped": stop.get("kind"), **writing.chain.fields()},
+            cast=cast,
+        )
+    except (OSError, ValueError) as exc:
+        err("what the stopped run cost could not be recorded: %s" % exc)
+
+
 def _partly_applied(ctx: Context, job: str, exc: units_merge.NotPutBack) -> int:
     """Record the stop of a merge that failed part way and could not be put back; its exit."""
     return _say_stop(
@@ -1010,6 +1035,7 @@ def _implement_in_place(
         return _refuse_lines(["not running the implementer: %s" % exc])
     found = writing.found
     if found.stop is not None:
+        _charge_stopped(ctx, cast, "implementer", writing, {"role": "implementer", "in_place": True})
         return _say_stop(found.stop)
     ran = writing.ran
     summary = _summary_with_earlier(ctx, "implementer", writing)
@@ -1309,6 +1335,7 @@ class _UnitsRun:
         if stop is None:
             stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
+            self._charge_stopped(batch, claims)
             self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
         outcomes = self._outcomes(batch, claims)
@@ -1396,6 +1423,19 @@ class _UnitsRun:
             if outcome and claimed.name in results:
                 outcome = {"error": "its batch did not end in time", **outcome, "status": "cancelled"}
                 self.charge(claimed, batch, outcome, units_mod.CANCELLED, *results[claimed.name])
+
+    def _charge_stopped(self, batch: str, claims: Sequence[units_run.Claimed]) -> None:
+        """Charge the units of a stopped batch that say what they cost, as failed runs; makes no git call."""
+        outcomes = self._outcomes(batch, claims)
+        for claimed in claims:
+            outcome = outcomes[claimed.name]
+            if not isinstance(outcome.get("run"), dict):
+                continue
+            stopped = {"error": "its batch ended in a scope stop", **outcome, "status": "stopped"}
+            try:
+                self.charge(claimed, batch, stopped, units_mod.CANCELLED, (), "")
+            except (OSError, ValueError) as exc:
+                err("what unit %s cost could not be recorded: %s" % (claimed.name, exc))
 
     def _finish_units(
         self,
@@ -1683,7 +1723,11 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
     stop = found.stop if found.stop is not None else found.elsewhere
     if stop is not None:
         _say_stop(stop)
-        return ended({"status": "stopped", "stop": {"kind": stop.get("kind")}}, EXIT_SCOPE_STOP)
+        # What the run cost goes with it: the coordinator charges it.
+        summary = dict(_ran(seat, found.value).summary, error="scope stop (%s)" % stop.get("kind"))
+        return ended(
+            {"status": "stopped", "stop": {"kind": stop.get("kind")}, "run": summary}, EXIT_SCOPE_STOP
+        )
     ran = _ran(seat, found.value)
     status = "ok" if ran.ok else "failed"
     out("unit %s: %s" % (unit, status))
@@ -1820,6 +1864,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
     tree = worktree.path
     found = writing.found
     if found.stop is not None:
+        _charge_stopped(
+            ctx, cast, "review_fixer", writing, {"role": "fixer", "iteration": iteration, "worktree": name}
+        )
         err("the fixer's worktree is kept as it is: %s" % tree)
         return _say_stop(found.stop)
     ran = writing.ran

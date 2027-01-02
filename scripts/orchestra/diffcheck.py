@@ -104,6 +104,25 @@ def unresolved_problem(entry: str) -> str:
     return "`%s` names no file of the repository; a new file is listed by its path" % entry
 
 
+def unlisted_tests(plan: str, found: ApprovedSet) -> List[str]:
+    """The test files ``## Tests`` names that ``## Files to Modify`` does not.
+
+    Said by ``design`` and ``design approve``, and no problem of the set: the
+    section may name a test only to run it. A word is a test file when it is a
+    path whose name holds ``test``; one with a line number is a reference.
+    """
+    named: List[str] = []
+    for token in units_mod.test_tokens(plan):
+        path = units_mod.normalise(token)
+        name = path.rsplit("/", 1)[-1]
+        if "/" not in path or "." not in name or "test" not in name.casefold() or ":" in path:
+            continue
+        if units_mod.safe_path(path) and not units_mod.is_glob(path) and not found.paths.covers(path):
+            if path not in named:
+                named.append(path)
+    return named
+
+
 def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
     """The plan's approved set, resolved against ``known`` (``units.known_files``; None when git failed)."""
     files = list(known or [])

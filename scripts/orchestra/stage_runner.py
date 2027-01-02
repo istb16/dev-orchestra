@@ -598,6 +598,10 @@ class _Before(NamedTuple):
     beside: Tuple[peers.Peer, ...] = ()
 
 
+#: :func:`_entry` of a path that is not there.
+ABSENT = "absent"
+
+
 def _entry(path: str) -> Optional[str]:
     """One protected entry as a comparable string: its type, and a file's mode, size, mtime and sha256.
 
@@ -607,7 +611,7 @@ def _entry(path: str) -> Optional[str]:
     try:
         own = os.lstat(path)
     except FileNotFoundError:
-        return "absent"
+        return ABSENT
     except OSError as exc:
         return "unreadable: %s" % exc.strerror
     if ws.is_link(path):
@@ -628,9 +632,13 @@ def _walk(
     """``label/<relative>`` -> :func:`_entry` for ``top`` and everything below it, links not followed.
 
     ``skip`` are absolute directories left out with all they hold;
-    ``leave_out(path)`` says which files (or links) are left out.
+    ``leave_out(path)`` says which files (or links) are left out. Nothing is
+    said of a directory, wherever it is: a ``top`` that is not there reads as
+    an empty one, so a CLI that makes an empty ``.claude`` has changed nothing.
     """
     own = _entry(top)
+    if own == ABSENT:
+        return {}
     if own is not None:
         if leave_out is not None and leave_out(top):
             return {}
@@ -1410,12 +1418,13 @@ def charge_writing(
     *,
     cast: Mapping[str, Any],
 ) -> Dict[str, Any]:
-    """Record a writing run that passed its guard: its cost, its runtime, then its event.
+    """Record a writing run whose guard has ended: its cost, its runtime, then its event.
 
     ``summary`` is :func:`run_summary`'s, ``cast`` the one the stage loaded
     (the event keeps its sha, as :func:`finish`'s). Written only now, after
-    :func:`guarded` returned without a stop: the ledger lives in
-    ``state.json``, which the CLI does not write while a guarded run runs.
+    :func:`guarded` returned: the ledger lives in ``state.json``, which the
+    CLI does not write while a guarded run runs. A run a scope stop ended is
+    charged too, as a failed one; no git call is made here.
     The in-flight entry is opened and closed here at once, so the run's
     measured time, less its sleep, is charged as any run's is.
     """

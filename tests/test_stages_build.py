@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -270,6 +271,33 @@ class TestGuardedWritingRuns(BuildCase):
         stop = self.assert_stopped("protected", spy, found)
         self.assertTrue(any(".claude/settings.json" in label for label in stop["detail"]), stop)
         self.assertEqual(ws.read_text(path), '{"kept": true}\n')
+
+    def test_g_an_empty_protected_directory_the_cli_makes_is_no_stop(self):
+        """Claude Code makes ``.claude/.cc-writes`` where it runs; a file written there still stops."""
+        for role, kind, cwd in (
+            ("implementer", "implement", self.project),
+            ("fixer", "fix", self.fix_tree()),
+        ):
+            for name in ("", "left"):
+                with self.subTest(role=role, name=name):
+                    self.assertFalse(os.path.exists(os.path.join(cwd, ".claude")))
+
+                    def launch(cwd: str = cwd, name: str = name) -> RunResult:
+                        made = os.path.join(cwd, ".claude", ".cc-writes")
+                        os.makedirs(made)
+                        if name:
+                            ws.write_text(os.path.join(made, name), "x\n")
+                        return RunResult(True, 0, "", "", ["mock"], 0.0)
+
+                    found, spy = self.writing_run(role=role, kind=kind, cwd=cwd, run=launch)
+                    if name:
+                        stop = self.assert_stopped("protected", spy, found)
+                        self.assertIn("cwd:.claude/.cc-writes/left", stop["detail"])
+                        home_state.clear_stop(self.store)
+                    else:
+                        self.assertIsNone(found.stop, found.stop)
+                        self.assertEqual(found.changed, ())
+                    shutil.rmtree(os.path.join(cwd, ".claude"))
 
     def test_f_a_job_file_the_run_writes_is_a_workflow_change(self):
         """A file in ``jobs/`` is the run's own only by the job id given to the guard,
@@ -955,6 +983,17 @@ class ImplementCase(BuildCase):
     def events(self, stage: str) -> List[Dict[str, Any]]:
         return [e for e in self.state().get("events") or [] if e.get("stage") == stage]
 
+    def assert_charged_as_stopped(self, stage: str, kind: str, runs: int = 1) -> None:
+        """Each run the stop ended is a failed event that says so, and its cost is in the account."""
+        events = self.events(stage)
+        self.assertEqual(len(events), runs, events)
+        for event in events:
+            self.assertEqual((event["status"], event["answered"]), ("failed", False), event)
+            self.assertTrue(event["invoked"], event)
+        self.assertIn("scope stop (%s)" % kind, [event.get("error") for event in events])
+        account = self.state()["ledger"]["tokens"]["by_stage"][stage]
+        self.assertEqual(account["runs"], runs)
+
     def clear(self) -> None:
         """Lift a stop as ``stop clear`` would, between the cases of one test."""
         home_state.clear_stop(self.store)
@@ -1010,17 +1049,18 @@ class TestImplementInPlace(ImplementCase):
         self.assertIsNone(home_state.read_stop(self.store))
 
     def test_the_implementer_commits(self):
-        """Through the command: exit 10, no event, no git call after the stop."""
+        """Through the command: exit 10, the run charged as a failed one, no git call after the stop."""
         self.approve()
         self.edits("implementer", files={"src/app.py": "print('committed')\n"}, commit=True)
         with self.git_spy() as spy:
             code, out, err, _ = self.implement()
         self.assertEqual(code, 10, out + err)
         self.assert_stopped("ref", spy)
-        self.assertEqual(self.events("implementer"), [])
+        self.assert_charged_as_stopped("implementer", "ref")
+        self.assertIsNone(stage_gate.last_writer(self.state()), "a stopped run counts as a write")
 
     def test_the_implementer_writes_what_it_may_not(self):
-        """Through the command: each is a stop of its kind, and no event."""
+        """Through the command: each is a stop of its kind, and no run that wrote."""
         workspace = self.workspace()
         state = self.state()
         cases = (
@@ -1042,7 +1082,8 @@ class TestImplementInPlace(ImplementCase):
                     code, out, err, _ = self.implement()
                 self.assertEqual(code, 10, out + err)
                 self.assert_stopped(kind, spy)
-                self.assertEqual(self.events("implementer"), [])
+                last = self.events("implementer")[-1]
+                self.assertEqual((last["status"], last["stopped"]), ("failed", kind))
                 # Put back what the run wrote, for the next case.
                 with open(cast_path, "wb") as handle:
                     handle.write(cast)
@@ -1474,7 +1515,8 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(len(self.worktree_dirs()), 2, "a worktree was removed")
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
         self.assertEqual(ws.git(["rev-parse", "HEAD"], self.project)[1], head)
-        self.assertEqual(self.events("implementer"), [])
+        # The second unit met the stop before its run: it cost nothing.
+        self.assert_charged_as_stopped("implementer", "ref")
 
     def assert_batch_stopped_unmerged(self, code: int, out: str, err: str, kind: str, spy: GitSpy) -> None:
         self.assertEqual(code, 10, out + err)
@@ -1482,7 +1524,7 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 1\n")
         self.assertNotIn(units_mod.MERGED, self.statuses().values())
-        self.assertEqual(self.events("implementer"), [])
+        self.assertEqual({event["status"] for event in self.events("implementer")}, {"failed"})
 
     def test_a_unit_that_writes_a_protected_path_stops_the_batch(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
@@ -1841,7 +1883,7 @@ class TestFix(ImplementCase):
         self.assert_stopped("ref", spy)
         self.assertEqual(self.worktree_dirs(), ["fix-r1"], "the worktree was removed")
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
-        self.assertEqual(self.events("review_fixer"), [])
+        self.assert_charged_as_stopped("review_fixer", "ref")
 
     def test_g_the_fixer_writes_a_protected_path(self):
         self.edits("fixer", files={".dev-orchestra.yaml": "version: 2\n"})
