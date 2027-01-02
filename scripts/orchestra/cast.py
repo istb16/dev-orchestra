@@ -183,11 +183,17 @@ class CastMoved(CastError):
 # --------------------------------------------------------------------------- availability
 
 
+def no_detection(found: Any) -> str:
+    """Why a provider whose adapter's ``detect`` returned ``found``, not a ``Detection``, is not installed."""
+    return "its adapter returned no detection (%s)" % type(found).__name__
+
+
 class Probe:
     """Asks each provider once whether it is installed and holds reading.
 
     Built on ``get_provider``; a test replaces :meth:`detect` and
-    :meth:`enforcement`. A provider that cannot be loaded is not installed.
+    :meth:`enforcement`. A provider that cannot be loaded is not installed,
+    nor is one whose ``detect`` raises or returns no ``Detection``.
     ``warnings`` is what ``start`` prints before resolving: none here.
     """
 
@@ -199,9 +205,13 @@ class Probe:
     def detect(self, provider: str) -> Detection:
         if provider not in self._detected:
             try:
-                self._detected[provider] = get_provider(provider).detect()
+                found = get_provider(provider).detect()
             except Exception as exc:
-                self._detected[provider] = Detection(False, error=str(exc))
+                found = Detection(False, error=str(exc))
+            if not isinstance(found, Detection):
+                # A user adapter's mistake: its CLI counts as not installed, as when detect raises.
+                found = Detection(False, error=no_detection(found))
+            self._detected[provider] = found
         return self._detected[provider]
 
     def enforcement(self, provider: str) -> str:
@@ -321,6 +331,8 @@ class Resolution(NamedTuple):
     #: ``stage``, ``seat``, ``from``, ``to``, ``failure_class`` and ``error``, as a
     #: ``fallbacks.jsonl`` line of phase ``preflight`` records them.
     replaced: Tuple[Dict[str, Any], ...] = ()
+    #: Each seat skipped as unavailable, as text: ``problems`` repeats them after a refusal.
+    skipped: Tuple[str, ...] = ()
 
 
 def _seat_entry(seat: config_v2.Seat, name: Optional[str]) -> Dict[str, Any]:
@@ -728,7 +740,7 @@ def resolve(
             if stage in stages:
                 bench[stage] = _bench(view, probe, seating.why, stage, stages[stage], allow, vendors)
         cast["bench"] = bench
-    return Resolution(cast, warnings, problems, tuple(replaced))
+    return Resolution(cast, warnings, problems, tuple(replaced), tuple(seating.skipped))
 
 
 def _bench(

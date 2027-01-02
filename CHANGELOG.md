@@ -340,6 +340,14 @@ authors can find it.
 
 ### Fixed
 
+- **2.0's `doctor` reports each CLI** (#535): Claude Code, Codex,
+  Antigravity and each user adapter a task uses, one line each, with whether
+  it is installed, its version, and whether a credential is present. It
+  exits 1 when `start` would refuse a task for want of one; a seat `start`
+  moves to another CLI, a credential not found and one not known are notes.
+  It looks only for a credential's presence and makes no model call. An
+  adapter whose `detect` returns no detection now counts as not installed,
+  where it crashed `start`.
 - **2.0 no longer stops a writing run because Claude Code made an empty
   `.claude`** (#535). The CLI makes `.claude/.cc-writes` where it runs, so in a
   repository without `.claude` every `implement` ended in a scope stop. A

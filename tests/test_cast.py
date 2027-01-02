@@ -39,6 +39,7 @@ from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.config_policy import global_only_write, project_ignored, project_ignored_warnings
+from orchestra.providers import get_provider
 from orchestra.providers.base import Detection
 
 PACKAGE_DIR = os.path.join(
@@ -1049,6 +1050,66 @@ class TestReplaced(CastCase):
         self.assertEqual(probe.failure_class("mock"), "crash")
         self.assertEqual(probe.failure_class("absent"), "missing")
         self.assertEqual(cast_mod.Probe().warnings, [])
+
+
+class TestAMalformedDetection(CastCase):
+    """A user adapter whose ``detect`` returns no ``Detection`` is a CLI not installed, not a crash."""
+
+    NO_DETECTION = "its adapter returned no detection (NoneType)"
+
+    def setUp(self):
+        super().setUp()
+        attributes = "def detect(self):\n    return None\n"
+        self.write_user_provider("mycli", user_adapter_source("mycli", attributes, enforcement="verified"))
+        self.load_user_providers()
+
+    def test_probe_detect_reports_it_not_installed(self):
+        found = cast_mod.Probe().detect("mycli")
+        self.assertIsInstance(found, Detection)
+        self.assertEqual((found.installed, found.error), (False, self.NO_DETECTION))
+
+    def test_a_truthy_result_is_no_detection_either(self):
+        """``None``, ``True`` and a dict: each named by its type, none taken for installed."""
+        adapter = type(get_provider("mycli"))
+        for returned in (None, True, {"installed": True}):
+            with self.subTest(returned=returned):
+                with mock.patch.object(adapter, "detect", return_value=returned):
+                    found = cast_mod.Probe().detect("mycli")
+                self.assertIsInstance(found, Detection)
+                said = "its adapter returned no detection (%s)" % type(returned).__name__
+                self.assertEqual((found.installed, found.error), (False, said))
+
+    def test_resolve_skips_its_seat_for_an_available_one(self):
+        loaded = self.configure(
+            **panels([reviewer("x", "mycli"), reviewer("m", "mock")], [reviewer("m", "mock")])
+        )
+        found = cast_mod.resolve(loaded, self.workspace.workflow, cast_mod.Probe())
+        self.assertEqual(found.problems, [])
+        self.assertEqual(self.seats(found, "review")[0]["from"], "reviewers[1]")
+        said = "code_reviewer (reviewers[0]) skipped: mycli is not installed: %s" % self.NO_DETECTION
+        self.assertEqual(found.skipped, (said,))
+
+
+class TestSkipped(CastCase):
+    """``Resolution.skipped``: the skip lines, which ``problems`` still repeats after a refusal."""
+
+    def test_the_skips_with_nothing_refused(self):
+        loaded = self.configure(
+            **panels([reviewer("x", "absent"), reviewer("m", "mock")], [reviewer("m", "mock")])
+        )
+        found = self.resolve(loaded)
+        skip = "code_reviewer (reviewers[0]) skipped: absent is not installed: absent not found on PATH"
+        self.assertEqual((found.skipped, found.problems), ((skip,), []))
+
+    def test_the_skips_after_a_refusal_are_still_in_problems(self):
+        loaded = self.configure(
+            roles={"implementer": {"provider": "codex"}},
+            **panels([reviewer("m", "mock")], [reviewer("m", "mock")]),
+        )
+        found = self.resolve(loaded)
+        skip = "implementer (roles.implementer) skipped: codex is not installed: codex not found on PATH"
+        self.assertEqual(found.skipped, (skip,))
+        self.assertEqual(found.problems, ["implement: no available implementer seat", skip])
 
 
 class LoadCase(CastCase):
