@@ -489,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_intervene(commands)
     _add_hooks(commands)
     _add_report(commands)
-    _sub(commands, "doctor", "check the configuration, the home, the hooks and the records")
+    _sub(commands, "doctor", "check the CLIs, the configuration, the home, the hooks and the records")
     _add_config(commands)
     _add_drive(commands)
     return parser

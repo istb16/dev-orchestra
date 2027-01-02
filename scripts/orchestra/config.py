@@ -644,7 +644,11 @@ class LoadedConfig:
         return spec
 
     def reviewers(self) -> List[Dict[str, Any]]:
-        return list(self.data.get("reviewers") or [])
+        # A value that is not a list is a validation error (``reviewers: must be a
+        # list``); read as none here, so that a reader after validation (``doctor``'s
+        # seat check) does not fail on it.
+        found = self.data.get("reviewers")
+        return list(found) if isinstance(found, list) else []
 
     def reviewer_origin(self, index: int) -> ReviewerOrigin:
         """Where reviewer ``index`` was written.

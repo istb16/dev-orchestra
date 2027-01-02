@@ -1,12 +1,21 @@
 """``doctor``: whether this checkout's 2.0 setup and records are sound.
 
-The providers and the seats are checked by ``start`` (the cast). What is
-checked here, between workflows, is what no stage looks at by itself: that the
-configuration loads clean, that every user adapter was loaded, that the 2.0
-home can be used, that the reply-language hooks are not stale, that each
-workflow's records verify (the chain, an edit not yet recorded, a gate in ``state.json`` with no line in
-``approvals.jsonl``), that no range review left its worktree behind, and that a
-task cached as merged is still on main.
+It lists the Claude Code, Codex and Antigravity CLIs -- and each user adapter
+a task's stages use -- one line each: installed, the version, and whether a
+credential is present. Whether a credential is accepted is not checked: no
+preflight is run, and the built-in adapters make no model call, so ``doctor``
+costs nothing (a user adapter's discovery is its own code, which ``start``
+runs too). The CLIs are judged the way ``start`` seats a task
+(``cast.resolve``): a CLI missing is a problem only when ``start`` would
+refuse the task for want of it; a seat moved to another CLI, a credential
+not found and one not known are notes.
+
+What is also checked, between workflows, is what no stage looks at by itself:
+that the configuration loads clean, that every user adapter was loaded, that
+the 2.0 home can be used, that the reply-language hooks are not stale, that
+each workflow's records verify (the chain, an edit not yet recorded, a gate
+in ``state.json`` with no line in ``approvals.jsonl``), that no range review
+left its worktree behind, and that a task cached as merged is still on main.
 
 It reads, and writes nothing but the home's ``merged`` cache (as ``report
 metrics`` does). Under a scope stop it makes no git call: the merged check
@@ -16,13 +25,14 @@ is skipped, and said to be. Exit 0, or 1 when something is wrong.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
-from . import claude_hooks, config_policy, home_state, host, metrics, providers, stage_gate, worktrees
+from . import cast, claude_hooks, config_policy, home_state, host, metrics, providers, stage_gate, worktrees
 from . import config as config_mod
 from . import tasks as tasks_mod
 from . import workspace as ws
 from .console import emit_json, out, plain
+from .providers.base import Detection
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1
@@ -55,7 +65,8 @@ class Findings:
         return sum(1 for line in self.lines if line["level"] == "problem")
 
 
-def _config(ctx: Any, found: Findings) -> None:
+def _config(ctx: Any, found: Findings) -> bool:
+    """The configuration's checks; whether it has an error."""
     errors = config_mod.validate_loaded(ctx.loaded)
     for line in errors:
         found.problem("config", line)
@@ -63,12 +74,177 @@ def _config(ctx: Any, found: Findings) -> None:
         found.note("config", line)
     if not errors:
         found.ok("config", "the configuration is valid")
+    return bool(errors)
 
 
 def _adapters(found: Findings) -> None:
     for left_out in providers.user_provider_errors():
         reason = ws.redact(left_out["error"])
         found.problem("adapters", "%s was not loaded: %s" % (left_out["path"], reason))
+
+
+#: The built-in CLIs, each given a line whether the configuration uses it or not.
+BUILT_IN_CLIS = ("claude", "codex", "agy")
+
+#: How to sign in to each built-in CLI, once.
+SIGN_IN: Dict[str, str] = {"claude": "`claude`", "codex": "`codex login`", "agy": "`agy`"}
+
+#: What each credential state is said as.
+_CREDENTIAL = {"present": "present", "missing": "not found"}
+
+#: Said of every credential: it is looked for, never tried.
+PRESENCE_ONLY = "presence only, not checked with the CLI"
+
+
+class _Present(cast.Probe):
+    """Every registered CLI installed and holding reading: the seats the configuration itself asks for.
+
+    Starts no process. A provider that is not registered is unavailable with
+    the reason :class:`cast.Probe` gives, so its blockers are the same in both
+    resolutions.
+    """
+
+    def detect(self, provider: str) -> Detection:
+        if provider not in self._detected:
+            try:
+                providers.get_provider(provider)
+            except Exception as exc:
+                self._detected[provider] = Detection(False, error=str(exc))
+            else:
+                self._detected[provider] = Detection(True)
+        return self._detected[provider]
+
+    def enforcement(self, provider: str) -> str:
+        return "verified"
+
+
+def _add(found: Findings, level: str, check: str, text: str) -> None:
+    """A line of the CLI checks, redacted: an adapter's detail may carry what looks like a secret."""
+    getattr(found, level)(check, ws.redact(text))
+
+
+def _stage_providers(resolution: cast.Resolution) -> Set[str]:
+    return {
+        str(entry["provider"])
+        for stage in (resolution.cast.get("stages") or {}).values()
+        for entry in stage.get("perspectives") or []
+    }
+
+
+def _used_providers(wanted: cast.Resolution, real: cast.Resolution) -> Set[str]:
+    """The providers a task's stages seat: as configured, or as ``start`` would seat them here."""
+    return _stage_providers(wanted) | _stage_providers(real)
+
+
+def _listed(used: Set[str]) -> List[str]:
+    """The CLIs given a line: the built-ins, then each user adapter in use."""
+    extra = []
+    for name in sorted(used):
+        origin = providers.provider_origin(name)
+        if name in BUILT_IN_CLIS or name in providers.OFFLINE or origin is None or origin.kind != "user":
+            continue
+        extra.append(name)
+    return [*BUILT_IN_CLIS, *extra]
+
+
+def _display(name: str) -> str:
+    try:
+        return str(providers.get_provider(name).display_name or name)
+    except Exception:  # an adapter that cannot be built is named by its provider name
+        return name
+
+
+def _credential_state(detection: Detection) -> str:
+    """``present`` or ``missing`` as the adapter says it; anything else ``unknown``.
+
+    A user adapter fills a ``Detection`` itself, so its state may be any value,
+    even one that cannot be hashed: it is compared, never looked up.
+    """
+    state = detection.authenticated
+    if isinstance(state, str) and state in _CREDENTIAL:
+        return state
+    return "unknown"
+
+
+def _cli_line(name: str, detection: Detection, used: bool) -> "tuple[str, str]":
+    """The level and text of the ``cli <name>`` line."""
+    display = _display(name)
+    if not detection.installed:
+        text = "%s not installed (%s)" % (display, detection.error or "no detail")
+        if used:
+            return "note", text
+        return "ok", text + "; not used by the current configuration"
+    said = _CREDENTIAL.get(_credential_state(detection), "unknown")
+    credentials = "credentials: %s (%s); %s" % (said, detection.auth_detail or "no detail", PRESENCE_ONLY)
+    if detection.error:
+        text = "%s installed at %s, version unavailable (%s)" % (display, detection.path, detection.error)
+        return "note", "%s; %s" % (text, credentials)
+    version = detection.version or "version unknown"
+    return "ok", "%s installed (%s, %s); %s" % (display, version, detection.path, credentials)
+
+
+def _sign_in(name: str, detection: Detection) -> Optional[str]:
+    """The note for a CLI in use whose credential ``doctor`` cannot see; None when it sees one."""
+    if not detection.installed or _credential_state(detection) == "present":
+        return None
+    if name in SIGN_IN:
+        return "%s has no credential doctor can see; sign in once by running %s" % (name, SIGN_IN[name])
+    return "%s has no credential doctor can see; sign in with its own CLI (%s)" % (
+        name,
+        detection.auth_detail or "no detail",
+    )
+
+
+def _clis(ctx: Any, found: Findings, config_failed: bool) -> None:
+    """The CLIs, and whether ``start`` would refuse a task for want of one.
+
+    Two resolutions of a task's cast: ``wanted`` with every CLI present, and
+    ``real`` with this machine's -- ``start``'s own, without its credential
+    preflight. A blocker of ``real`` that ``wanted`` has too comes from the
+    configuration: it is said here only when the ``config`` check found no
+    error to say it. ``start``'s skips, moves and warnings are notes; the
+    bench (a judge's, an approver's seat) is not read.
+    """
+    probe = cast.Probe()
+    wanted = cast.resolve(ctx.loaded, "", _Present())
+    real = cast.resolve(ctx.loaded, "", probe)
+    skipped = set(real.skipped)
+    real_blockers = [line for line in dict.fromkeys(real.problems) if line not in skipped]
+    config_blockers = set(wanted.problems) - set(wanted.skipped)
+    used = _used_providers(wanted, real)
+
+    listed = _listed(used)
+    detected = {name: probe.detect(name) for name in listed}
+    for name in listed:
+        level, text = _cli_line(name, detected[name], name in used)
+        _add(found, level, "cli %s" % name, text)
+
+    for line in real_blockers:
+        if line in config_blockers and config_failed:
+            continue  # the config check says why
+        _add(found, "problem", "seats", line)
+    for line in real.skipped:
+        _add(found, "note", "seats", line)
+    if not real_blockers:
+        # ``replaced`` holds the moves ``start`` refuses too: said only when it refuses none.
+        for moved in real.replaced:
+            said = "%s %s: %s is unavailable (%s); start seats it on %s" % (
+                moved["stage"],
+                moved["seat"],
+                moved["from"]["provider"],
+                moved["error"],
+                moved["to"]["provider"],
+            )
+            _add(found, "note", "seats", said)
+    for line in real.warnings:
+        if line not in wanted.warnings:
+            _add(found, "note", "seats", line)
+
+    for name in listed:
+        if name in used:
+            said = _sign_in(name, detected[name])
+            if said:
+                _add(found, "note", "credentials", said)
 
 
 def _home(ctx: Any, found: Findings) -> None:
@@ -201,8 +377,9 @@ def _ranges(ctx: Any, found: Findings) -> None:
 def check(ctx: Any, stopped: bool) -> Findings:
     """Every check, in order; under a stop (``stopped``) the merged check is skipped."""
     found = Findings()
-    _config(ctx, found)
+    config_failed = _config(ctx, found)
     _adapters(found)
+    _clis(ctx, found, config_failed)
     _home(ctx, found)
     _hooks(found)
     every = tasks_mod.members(ctx.root, ctx.workspace.container)
