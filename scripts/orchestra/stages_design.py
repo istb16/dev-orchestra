@@ -148,7 +148,9 @@ Give the whole plan in Markdown, with these sections:
 
 - ## Goal: what the change is for, in a few sentences.
 - ## Proposed Change: what to change, and how.
-- ## Files to Modify: each file, and what changes in it.
+- ## Files to Modify: each file, and what changes in it. List every file the change touches, \
+the test files too: the implementer may change no other file. Put backticks around file paths \
+only here, not around names in the code.
 - ## Tests: the tests to add or change, and what each one checks.
 - ## Risks: what could go wrong, and how the plan guards against it.
 
@@ -745,9 +747,17 @@ def plan_checks(ctx: Context, plan_text: str) -> "tuple[diffcheck.ApprovedSet, L
     return found, instructions.markers(plan_text, instruction_texts(ctx))
 
 
-def check_lines(found: diffcheck.ApprovedSet, marks: Sequence[instructions.Marker]) -> List[str]:
+def check_lines(
+    plan_text: str, found: diffcheck.ApprovedSet, marks: Sequence[instructions.Marker]
+) -> List[str]:
     """What ``design`` and ``design approve`` print about the set and the markers."""
     lines = ["warning: the plan's files: %s" % problem for problem in found.problems]
+    unlisted = diffcheck.unlisted_tests(plan_text, found)
+    if unlisted:
+        lines.append(
+            "warning: ## Tests names files ## Files to Modify does not: %s -- implement stops if it "
+            "changes one, so revise the plan unless they are only to be run" % ", ".join(unlisted)
+        )
     return lines + instructions.marker_lines(marks)
 
 
@@ -858,7 +868,7 @@ def _print_design(ctx: Context, cast: Mapping[str, Any]) -> None:
         )
     else:
         out("plan written: %s (sha256 %s)" % (workspace.relative(workspace.plan_path), digest[:12]))
-    for line in check_lines(approved, marks):
+    for line in check_lines(plan_text, approved, marks):
         err(line)
     if final.get("state") == "done":
         err(
@@ -1205,7 +1215,7 @@ def design_approve(ctx: Context, note: Any) -> int:
     skipped = plain(skip.line) if skip is not None else ""
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan, skipped):
         err(line)
-    for line in check_lines(approved, marks):
+    for line in check_lines(plan_text, approved, marks):
         err(line)
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("note: %s" % plain(line))

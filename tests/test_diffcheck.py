@@ -97,6 +97,27 @@ class TestApprovedSet(unittest.TestCase):
         self.assertEqual(len(found.problems), 2, found.problems)
 
 
+class TestUnlistedTests(unittest.TestCase):
+    """What ``## Tests`` names beside ``## Files to Modify``."""
+
+    KNOWN = ("src/app.py", "tests/test_app.py", "tests/helpers.py")
+
+    def unlisted(self, listed: str, tests: str) -> Any:
+        plan = "# Plan\n\n## Files to Modify\n- %s\n\n## Tests\n- %s\n\n## Risks\n- `tests/test_z.py`\n"
+        text = plan % (listed, tests)
+        return diffcheck.unlisted_tests(text, diffcheck.approved_set(text, self.KNOWN))
+
+    def test_a_test_file_only_the_tests_section_names_is_found(self):
+        named = "`tests/test_app.py`, `tests/test_new.py` and `tests/test_app.py` again"
+        self.assertEqual(self.unlisted("`src/app.py`", named), ["tests/test_app.py", "tests/test_new.py"])
+
+    def test_a_listed_file_a_directory_and_a_reference_are_not(self):
+        self.assertEqual(self.unlisted("`src/app.py`, `tests/`", "`tests/test_new.py`"), [])
+        self.assertEqual(self.unlisted("`test_app.py`", "`tests/test_app.py`"), [])
+        named = "`tests/test_app.py:12`, `tests/helpers.py`, `test_it`, `TestApp.test_it`, `tests/test_*.py`"
+        self.assertEqual(self.unlisted("`src/app.py`", named), [])
+
+
 class ImplementChecks(ImplementCase):
     def setUp(self) -> None:
         super().setUp()
@@ -294,6 +315,18 @@ class TestDesignApprove(DesignCase):
         events = self.workspace().read_state()["events"]
         event = [e for e in events if e.get("stage") == approval_mod.STAGE][-1]
         self.assertEqual(event["approved_set"], entry["approved_set"])
+
+    def test_a_test_file_the_plan_does_not_list_is_said(self):
+        self.reply(
+            "architect",
+            "# Plan\n\n## Goal\nX.\n\n## Files to Modify\n- `src/app.py`\n\n"
+            "## Tests\n- `tests/test_x.py`: new\n",
+        )
+        self.reviewed()
+        self.accept_all()
+        code, out, err = run_cli("design", "approve", "--note", "Approved: go ahead.")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("## Files to Modify does not: tests/test_x.py -- implement stops", out + err)
 
 
 if __name__ == "__main__":
