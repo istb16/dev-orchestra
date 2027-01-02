@@ -276,14 +276,34 @@ function Write-TextLines {
     [System.IO.File]::WriteAllBytes($Path, [byte[]]$bytes)
 }
 
+function Get-ExcludeFile {
+    # The exclude file of the project: <project>/.git/info/exclude. Where .git
+    # is a file (a linked worktree, a submodule), the one in the directory it
+    # leads to. $null when there is none.
+    $gitDir = Join-Path $Project '.git'
+    if (Test-Path -LiteralPath $gitDir -PathType Leaf) {
+        $text = [System.IO.File]::ReadAllText((Get-Item -LiteralPath $gitDir -Force).FullName)
+        if ($text -notmatch '(?m)^gitdir: ([^\r\n]+)') { return $null }
+        $gitDir = $Matches[1]
+        if (-not [System.IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $Project $gitDir }
+        $common = Join-Path $gitDir 'commondir'
+        if (Test-Path -LiteralPath $common -PathType Leaf) {
+            $pointed = [System.IO.File]::ReadAllText((Get-Item -LiteralPath $common -Force).FullName).Trim()
+            $gitDir = if ([System.IO.Path]::IsPathRooted($pointed)) { $pointed } else { Join-Path $gitDir $pointed }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $gitDir -PathType Container)) { return $null }
+    return (Join-Path $gitDir 'info/exclude')
+}
+
 function Remove-MarkedGitExclude {
     # Drop $Entry, which the installer added, and its $Marker. An entry
     # without the marker right above it is not the installer's and stays.
     param([string]$Entry, [string]$Marker)
 
     if (-not $Project) { return }
-    $excludeFile = Join-Path $Project '.git/info/exclude'
-    if (-not (Test-Path -LiteralPath $excludeFile -PathType Leaf)) { return }
+    $excludeFile = Get-ExcludeFile
+    if (-not $excludeFile -or -not (Test-Path -LiteralPath $excludeFile -PathType Leaf)) { return }
     # A full path: the .NET call below does not follow Set-Location.
     $excludeFile = (Get-Item -LiteralPath $excludeFile -Force).FullName
 
@@ -382,12 +402,17 @@ else {
         $kept = New-Object System.Collections.Generic.List[string]
         $skip = $false
         $found = $false
+        $unfinished = $false
         foreach ($line in $lines) {
-            if ($line.Contains($begin)) { $skip = $true; $found = $true }
+            if ($line.Contains($begin)) {
+                if ($skip) { $unfinished = $true }
+                $skip = $true
+                $found = $true
+            }
             if (-not $skip) { $kept.Add($line) }
             if ($line.Contains($end)) { $skip = $false }
         }
-        if ($skip) {
+        if ($skip -or $unfinished) {
             # A BEGIN with no END after it: what follows may be the user's own
             # text, so nothing is taken out.
             Stop-Refused @(

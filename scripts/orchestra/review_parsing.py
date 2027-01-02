@@ -72,7 +72,8 @@ def _split_headed(block: List[str]) -> List[List[str]]:
     What makes no finding stays with the one before it, so nothing of it is
     lost; so does one whose severity is no known word, as in quoted code, or
     that names no problem of its own. A ``File:`` or ``Line:`` right above the
-    cut, blank lines aside, goes with what follows.
+    cut, blank lines aside, goes with what follows, unless that names a file
+    itself or the finding above would be left with none.
     """
     if sum(1 for line in block if _SEVERITY_LINE_RE.match(line)) < 2:
         return [block]
@@ -85,6 +86,9 @@ def _split_headed(block: List[str]) -> List[List[str]]:
             cut = len(before)
             while cut and (not before[cut - 1].strip() or _PLACE_LINE_RE.match(before[cut - 1])):
                 cut -= 1
+            above = _parse_block(before[:cut])
+            if own["file"] or not (above and above["file"]):
+                cut = len(before)
             found[-1:] = [before[:cut], [*before[cut:], *part]]
         else:
             found[-1].extend(part)

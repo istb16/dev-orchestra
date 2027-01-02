@@ -160,16 +160,41 @@ function Write-TextLines {
     [System.IO.File]::WriteAllBytes($Path, [byte[]]$bytes)
 }
 
+function Get-ExcludeFile {
+    # The exclude file of the project: <project>/.git/info/exclude. Where .git
+    # is a file (a linked worktree, a submodule), the one in the directory it
+    # leads to. $null when there is none.
+    $gitDir = Join-Path $Project '.git'
+    if (Test-Path -LiteralPath $gitDir -PathType Leaf) {
+        $text = [System.IO.File]::ReadAllText((Get-Item -LiteralPath $gitDir -Force).FullName)
+        if ($text -notmatch '(?m)^gitdir: ([^\r\n]+)') { return $null }
+        $gitDir = $Matches[1]
+        if (-not [System.IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $Project $gitDir }
+        $common = Join-Path $gitDir 'commondir'
+        if (Test-Path -LiteralPath $common -PathType Leaf) {
+            $pointed = [System.IO.File]::ReadAllText((Get-Item -LiteralPath $common -Force).FullName).Trim()
+            $gitDir = if ([System.IO.Path]::IsPathRooted($pointed)) { $pointed } else { Join-Path $gitDir $pointed }
+        }
+    }
+    if (-not (Test-Path -LiteralPath $gitDir -PathType Container)) { return $null }
+    return (Join-Path $gitDir 'info/exclude')
+}
+
 function Add-GitExcludeLines {
     # Append $Entry under $Marker to <project>/.git/info/exclude unless $Entry
     # is already a line there, with a marker or without one. No BOM: git would
     # read it as part of the first pattern.
     param([string]$Entry, [string]$Marker)
 
-    $gitDir = Join-Path $Project '.git'
-    if (-not (Test-Path -LiteralPath $gitDir -PathType Container)) { return }
+    $excludeFile = Get-ExcludeFile
+    if (-not $excludeFile) {
+        if (Test-Path -LiteralPath (Join-Path $Project '.git')) {
+            Write-Warning "The exclude file of $Project was not found; add $Entry to it by hand."
+        }
+        return
+    }
     # A full path: the .NET call below does not follow Set-Location.
-    $infoDir = (New-Item -ItemType Directory -Force -Path (Join-Path $gitDir 'info')).FullName
+    $infoDir = (New-Item -ItemType Directory -Force -Path (Split-Path -Parent $excludeFile)).FullName
     $excludeFile = Join-Path $infoDir 'exclude'
     $existing = [string[]]@()
     if (Test-Path -LiteralPath $excludeFile) {
@@ -231,6 +256,8 @@ function Copy-Payload {
     param([string]$Destination)
 
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    # First: a copy that fails half way is then still ours to replace or remove.
+    Set-Content -LiteralPath (Join-Path $Destination $Sentinel) -Value "Installed by install/install.ps1 from $root" -Encoding utf8
     foreach ($item in $Payload) {
         $source = Join-Path $root $item
         if (Test-Path -LiteralPath $source) {
@@ -399,7 +426,6 @@ function Copy-ForAntigravity {
     param([string]$Destination)
 
     Copy-Payload -Destination $Destination
-    Set-Content -LiteralPath (Join-Path $Destination $Sentinel) -Value "Installed by install/install.ps1 from $root" -Encoding utf8
     Write-Host "Copied the plugin to $Destination"
     Write-Host 'Re-run this installer after `git pull` to upgrade.'
 }
@@ -512,7 +538,6 @@ function Install-ClaudeSkill {
 
     if (-not $linked) {
         Copy-Payload -Destination $dest
-        Set-Content -LiteralPath (Join-Path $dest $Sentinel) -Value "Installed by install/install.ps1 from $root" -Encoding utf8
         Write-Host "Copied the skill to $dest"
         Write-Host 'Re-run this installer after `git pull` to upgrade.'
     }
@@ -555,12 +580,16 @@ function Install-CodexPointer {
     # BOM included, and a file without a final line ending stays without one.
     $kept = New-Object System.Collections.Generic.List[string]
     $skip = $false
+    $unfinished = $false
     foreach ($line in $lines) {
-        if ($line.Contains($begin)) { $skip = $true }
+        if ($line.Contains($begin)) {
+            if ($skip) { $unfinished = $true }
+            $skip = $true
+        }
         if (-not $skip) { $kept.Add($line) }
         if ($line.Contains($end)) { $skip = $false }
     }
-    if ($skip) {
+    if ($skip -or $unfinished) {
         # A BEGIN with no END after it: what follows may be the user's own
         # text, so nothing is taken out.
         Stop-Refused @(

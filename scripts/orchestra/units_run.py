@@ -188,7 +188,8 @@ def _in_place_start(workspace: ws.Workspace, previous: Optional[Dict[str, Any]])
     kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
     base_tree = earlier.get("base_tree") if kept else None
     check_tree = ""
-    seen = [str(line) for line in earlier.get(SEEN) or []] if kept else []
+    # Once a run was checked, so was all an earlier stop did not show.
+    seen = [str(line) for line in earlier.get(SEEN) or []] if kept and not earlier.get("result_tree") else []
     cleared = _stop_cleared_since(workspace, earlier) if base_tree else []
     if not base_tree:
         base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None

@@ -750,6 +750,36 @@ class TestClaudeInstallers(_InstallerCase):
                 self.assertIn("Removed %s from .git/info/exclude" % CLAUDE_ENTRY, output)
                 self.assertEqual(self.exclude_lines(project), ["/build"])
 
+    def test_a_linked_worktree_uses_the_exclude_file_of_its_repository(self):
+        """``.git`` is a file there, and the exclude file is in the common directory, if any."""
+        for shell in SHELLS:
+            for label, common in (("worktree", "../.."), ("submodule", "")):
+                with self.subTest(shell=shell.name, label=label):
+                    base = self.fresh(shell, label)
+                    private = os.path.join(base, "main", ".git", "worktrees", "proj")
+                    project = os.path.join(base, "proj")
+                    os.makedirs(private)
+                    os.makedirs(project)
+                    self.write_file(os.path.join(project, ".git"), "gitdir: ../main/.git/worktrees/proj\n")
+                    if common:
+                        self.write_file(os.path.join(private, "commondir"), common + "\n")
+                    exclude = os.path.join(private, common, "info", "exclude")
+                    code, output = self.claude(shell, "install", project, copy=True)
+                    self.assertEqual(code, 0, output)
+                    self.assertEqual(read_text(exclude).splitlines(), [CLAUDE_MARKER, CLAUDE_ENTRY])
+                    code, output = self.claude(shell, "uninstall", project)
+                    self.assertEqual(code, 0, output)
+                    self.assertEqual(read_text(exclude), "")
+
+    def test_a_git_file_that_leads_nowhere_is_warned_of(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell.name):
+                project = self.fresh(shell, "nowhere")
+                self.write_file(os.path.join(project, ".git"), "gitdir: ../gone\n")
+                code, output = self.claude(shell, "install", project, copy=True)
+                self.assertEqual(code, 0, output)
+                self.assertIn("by hand", output)
+
     def test_an_unmarked_entry_stays_untouched(self):
         """The user's own line is neither marked nor duplicated, and the
         uninstaller leaves it without a word."""
@@ -1299,8 +1329,9 @@ class TestCodexInstallers(_InstallerCase):
 
     def test_the_shapes_of_an_unfinished_block(self):
         """A finished block followed by an unfinished one, and an END before
-        the BEGIN, are unfinished too; only the BEGIN after the last END counts."""
+        the BEGIN, are unfinished too; so is a BEGIN another one follows."""
         shapes = {
+            "open-then-block": "head\n%s\n## 自分のメモ\n%s\nold\n%s\n" % (BEGIN, BEGIN, END),
             "closed-then-open": "head\n%s\nold\n%s\nmid\n%s\n## 自分のメモ\n" % (BEGIN, END, BEGIN),
             "end-before-begin": "head\n%s\nmid\n%s\n## 自分のメモ\n" % (END, BEGIN),
         }
@@ -1419,7 +1450,7 @@ PWSH_ON_POSIX = [shell for shell in SHELLS if shell.name == "pwsh" and os.name !
 )
 class TestPowerShellClaudeCopyFailure(_InstallerCase):
     def test_a_failed_copy_leaves_the_exclude_file_alone(self):
-        """Proven by running it here; on Windows by the static ordering test."""
+        """Proven by running it here; on Windows by ``test_powershell_excludes_after_the_copy``."""
         shell = PWSH_ON_POSIX[0]
         base = self.fresh(shell, "unreadable")
         checkout = self.make_checkout(base)
@@ -1439,6 +1470,66 @@ class TestPowerShellClaudeCopyFailure(_InstallerCase):
         dest = os.path.join(project, ".claude", "skills", SKILL_NAME)
         self.assertFalse(os.path.isfile(os.path.join(dest, "skills", "dev-orchestra", "SKILL.md")), output)
         self.assertFalse(os.path.exists(os.path.join(project, ".git", "info", "exclude")), output)
+        # What the failed copy left is the installer's own: a second run replaces it.
+        code, output = self.run_installer(shell, "install", project, copy=True, root=checkout, mode="claude")
+        self.assertEqual(code, 0, output)
+
+
+class TestTheInstallersText(unittest.TestCase):
+    """What the order of the lines decides, read where it cannot be run."""
+
+    def test_powershell_excludes_after_the_copy(self):
+        text = read_text(os.path.join(REPO_ROOT, "install", "install.ps1"))
+        for name, copy, exclude in (
+            ("Install-ClaudeSkill", "Copy-Payload ", "Add-ProjectGitExclude"),
+            ("Install-AntigravityPlugin", "Copy-ForAntigravity ", "Add-MarkedGitExclude"),
+        ):
+            with self.subTest(name=name):
+                body = text.split("function %s {" % name)[1].split("\n}\n")[0]
+                self.assertIn(copy, body)
+                self.assertGreater(body.index(exclude), body.rindex(copy))
+
+    def test_the_sentinel_is_written_before_the_payload(self):
+        for script, start, copy in (
+            ("install.sh", "copy_payload() {", "cp -R"),
+            ("install.ps1", "function Copy-Payload {", "Copy-Item"),
+        ):
+            with self.subTest(script=script):
+                body = read_text(os.path.join(REPO_ROOT, "install", script)).split(start)[1].split("\n}\n")[0]
+                self.assertLess(body.index("Installed by install/"), body.index(copy))
+
+
+@unittest.skipUnless(POSIX_SHELLS, "needs sh, off Windows")
+class TestPosixCodexInstaller(_InstallerCase):
+    def codex(self, action: str, project: str, env: Optional[dict] = None) -> None:
+        code, output = self.run_installer(POSIX_SHELLS[0], action, project, mode="codex", env=env)
+        self.assertEqual(code, 0, output)
+
+    def test_a_linked_agents_md_stays_a_link_and_keeps_its_mode(self):
+        project = self.fresh(POSIX_SHELLS[0], "linked")
+        shared, agents = os.path.join(project, "shared.md"), os.path.join(project, "AGENTS.md")
+        self.write_file(shared, "mine\n")
+        os.chmod(shared, 0o600)
+        os.symlink("shared.md", agents)
+        for action in ("install", "install", "uninstall"):
+            self.codex(action, project)
+            self.assertTrue(os.path.islink(agents), action)
+            self.assertEqual(read_text(shared).count(BEGIN), 0 if action == "uninstall" else 1)
+            self.assertEqual(stat.S_IMODE(os.stat(shared).st_mode), 0o600)
+        self.assertEqual(read_text(shared), "mine\n")
+        self.assertEqual(sorted(os.listdir(project)), ["AGENTS.md", "shared.md"])
+
+    def test_under_git_bash_the_pointer_holds_a_windows_path(self):
+        project = self.fresh(POSIX_SHELLS[0], "msys")
+        stubs = os.path.join(self.tmp, "stubs")
+        os.makedirs(stubs)
+        self.write_file(os.path.join(stubs, "cygpath"), "#!/bin/sh\nprintf 'C:/co\\n'\n")
+        os.chmod(os.path.join(stubs, "cygpath"), 0o755)
+        path = stubs + os.pathsep + os.environ.get("PATH", "")
+        self.codex("install", project, dict(os.environ, HOME=self.home, PATH=path))
+        text = read_text(os.path.join(project, "AGENTS.md"))
+        self.assertIn("    C:/co/skills/dev-orchestra/SKILL.md\n", text)
+        self.assertIn("'C:/co/scripts/dev_orchestra.py'", text)
 
 
 @unittest.skipUnless(POSIX_SHELLS, "needs sh, off Windows")

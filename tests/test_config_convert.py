@@ -541,6 +541,10 @@ class TestFiles(IsolatedCase):
         with mock.patch.object(config_mod, "write_config_text", saved_first):
             self.assertIn("it changed meanwhile", self.show(code=2))
         self.assertIn(b"# mine", self.read(self.path) or b"")
+        self.assertIsNone(self.read(self.kept))
+        # Tried again, it converts what was saved.
+        self.show()
+        self.assertEqual(self.read(self.kept), edited.encode())
 
     def test_a_file_another_command_converted_meanwhile_is_left_as_it_is(self):
         self.put(self.path, self.OLD)

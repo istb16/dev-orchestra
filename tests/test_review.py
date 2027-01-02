@@ -157,6 +157,19 @@ class TestParsing(IsolatedCase):
             found = review_mod.parse_findings("## Finding\n" + one % ("a", "x") + one % ("b", "y"), "r1")
             self.assertEqual([(f["file"], f["problem"]) for f in found], [("a.py", "x"), ("b.py", "y")])
 
+    def test_a_place_below_the_problem_stays_with_its_finding(self):
+        one = "Severity: high\nProblem: %s\n%s\n"
+        cases = {
+            "both": ("File: a.py\nLine: 1\n", "File: b.py\nLine: 2\n", ["a.py", "b.py"]),
+            "the first alone": ("File: a.py\nLine: 1\n", "", ["a.py", ""]),
+        }
+        for name, (first, second, files) in cases.items():
+            with self.subTest(name=name):
+                text = "## Finding\n" + one % ("x", first) + one % ("y", second)
+                found = review_mod.parse_findings(text, "r1")
+                self.assertEqual([f["file"] for f in found], files)
+                self.assertEqual([f["problem"] for f in found], ["x", "y"])
+
     def test_a_severity_said_twice_in_one_finding_does_not_cut_it(self):
         text = "## Finding\nSeverity: high\nProblem: p1\nSeverity: high because\nEvidence: e\nFix: f\n"
         (found,) = review_mod.parse_findings(text, "r1")

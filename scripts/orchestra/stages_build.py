@@ -738,15 +738,28 @@ def _say_stop(stop: Dict[str, Any]) -> int:
     return EXIT_SCOPE_STOP
 
 
+def _state_lost(workspace: ws.Workspace) -> bool:
+    """Whether ``state.json`` is there and holds no state, said: to charge a run would write over it."""
+    lost = os.path.lexists(workspace.state_path) and not isinstance(
+        ws.read_json(workspace.state_path, None), dict
+    )
+    if lost:
+        err("what the stopped run cost is not recorded: %s cannot be read" % workspace.state_path)
+    return lost
+
+
 def _charge_stopped(
     ctx: Context, cast: Mapping[str, Any], event_stage: str, writing: _Writing, fields: Dict[str, Any]
 ) -> None:
     """Record a run a scope stop ended as a failed one, so that what it cost is not lost; makes no git call.
 
     The run may have left ``state.json`` unreadable, which the home's record
-    of the stop outlasts: then the cost is said to be lost, and the stop stands.
+    of the stop outlasts: then the file is left as it is and the cost is said
+    to be lost.
     """
     stop = writing.found.stop or {}
+    if _state_lost(ctx.workspace):
+        return
     try:
         summary = _summary_with_earlier(ctx, event_stage, writing)
         summary["error"] = "scope stop (%s)" % stop.get("kind")
@@ -1426,6 +1439,8 @@ class _UnitsRun:
 
     def _charge_stopped(self, batch: str, claims: Sequence[units_run.Claimed]) -> None:
         """Charge the units of a stopped batch that say what they cost, as failed runs; makes no git call."""
+        if _state_lost(self.workspace):
+            return
         outcomes = self._outcomes(batch, claims)
         for claimed in claims:
             outcome = outcomes[claimed.name]
