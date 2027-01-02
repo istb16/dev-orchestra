@@ -1,6 +1,6 @@
-"""Write the header of a Japanese reference translation.
+"""Write the header of a Japanese translation of a guide in ``docs/``.
 
-    python scripts/stamp_translation.py docs/ja/references/cli.md [...]
+    python scripts/stamp_translation.py docs/ja/configuration.md [...]
 
 The header names the English file the translation was made from and the
 sha256 of that file as it is now. ``tests/test_docs.py`` fails once the
@@ -17,14 +17,14 @@ import re
 import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-JA_DIR = REPO_ROOT / "docs" / "ja" / "references"
+JA_DIR = REPO_ROOT / "docs" / "ja"
 
 HEADER = re.compile(r"\A<!-- translated-from: (?P<source>\S+) sha256:(?P<digest>[0-9a-f]{64}) -->\n")
 NOTE_LINES = 3
 
 
 def source_of(translation: pathlib.Path) -> pathlib.Path:
-    return REPO_ROOT / "references" / translation.name
+    return REPO_ROOT / "docs" / translation.name
 
 
 def digest_of(path: pathlib.Path) -> str:
@@ -37,8 +37,8 @@ def header_for(translation: pathlib.Path) -> str:
     return (
         "<!-- translated-from: %s sha256:%s -->\n"
         "\n"
-        "> この文書は [%s](../../../%s) の日本語訳です。内容が食い違うときは英語版が正です。\n"
-        "\n" % (relative, digest_of(source), relative, relative)
+        "> この文書は [%s](../%s) の日本語訳です。内容が食い違うときは英語版が正です。\n"
+        "\n" % (relative, digest_of(source), relative, source.name)
     )
 
 
@@ -57,7 +57,7 @@ def main(argv: list) -> int:
     for name in argv:
         path = pathlib.Path(name).resolve()
         if path.parent != JA_DIR or not source_of(path).is_file():
-            print("not a translation of a file in references/: %s" % name, file=sys.stderr)
+            print("not a translation of a file in docs/: %s" % name, file=sys.stderr)
             return 2
         stamp(path)
         print("stamped %s" % path.relative_to(REPO_ROOT).as_posix())

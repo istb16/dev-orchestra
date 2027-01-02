@@ -383,7 +383,13 @@ a module both can import.
 
 - One logical change per PR.
 - Include tests. Bug fixes should include a test that fails before the fix.
-- Update the docs in the same PR — an undocumented flag does not exist.
+- Update the docs in the same PR — an undocumented flag does not exist. A
+  setting goes into `docs/configuration.md`, a command into the table in
+  `SKILL.md`. `README.md` and the guides in `docs/` have Japanese versions
+  (`README.ja.md`, `docs/ja/`): bring them along, then run `python
+  scripts/stamp_translation.py docs/ja/<name>.md` for a guide.
+  `tests/test_docs.py` fails for a setting that is not documented and for a
+  translation older than its source.
 - Add a `CHANGELOG.md` entry under `## [Unreleased]`. Keep it to a few lines
   for someone upgrading: what changed, anything they have to do, and what it
   means for compatibility (a key, flag or file that is new, or behaviour that
@@ -451,6 +457,7 @@ is a major version.
 4. Bump `__version__` in `scripts/orchestra/__init__.py` and `version` in
    `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `plugin.json`;
    a test holds them equal.
+   For 2.0.0, also take the "not released yet" note out of both READMEs.
 5. Tag `vX.Y.Z`.
 6. Publish the GitHub release for the tag with notes written in Japanese, as
    every release before it: not the `CHANGELOG.md` section pasted as it is.

@@ -122,11 +122,12 @@ class TestReadme(IsolatedCase):
         for relative in ("README.md", "README.ja.md"):
             text = read(relative)
             for token in (
-                "orchestrator",
                 "architect",
                 "implementer",
-                "review_fixer",
-                "dev-orchestra model list",
+                "fixer",
+                "fix_checker",
+                "code_reviewer",
+                "design_reviewer",
             ):
                 self.assertIn(token, text, "%s: %s" % (relative, token))
 
@@ -147,10 +148,6 @@ class TestReadme(IsolatedCase):
 
     def test_the_promise_names_what_it_leaves_out(self):
         named = (
-            "`state record`",
-            "`budget consume`",
-            "`progress record`",
-            "`run --job-file`",
             "`DEV_ORCHESTRA_MOCK_*`",
             "`DEV_ORCHESTRA_TEST_*`",
             "`DEV_ORCHESTRA_DELEGATED`",
@@ -159,11 +156,10 @@ class TestReadme(IsolatedCase):
             "`.tmp-*.part`",
             "`*.lock`",
             "`.ai/.gitignore`",
-            "`review-run.log`",
             "`notes`",
             "`warnings`",
-            "`projects.dir`",
-            "`project-active.json`",
+            "`projects/`",
+            "`verified/`",
         )
         for readme, heading in (("README.md", "## Compatibility"), ("README.ja.md", "## 互換性")):
             text = section(read(readme), heading)
