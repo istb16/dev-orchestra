@@ -242,6 +242,9 @@ class Clearance(NamedTuple):
 
     cleared: bool
     refusals: Tuple[str, ...]
+    #: Whether nothing but a missing or an outdated record refuses it, so that the live push probe may
+    #: be run for it. Never for a probe of this very launch that did not pass.
+    stale: bool = False
 
 
 def record_outside(path: str, cwd: str, writable_roots: Iterable[str]) -> bool:
@@ -266,9 +269,12 @@ def roles_clearance(
     version or the OS is different; the role's ``LaunchSpec`` hash is
     different; or its entry shows a push that succeeded, or a verdict other
     than ``pass``. ``executable`` is the path a run starts and ``version``
-    the first line of its ``--version``.
+    the first line of its ``--version``. ``stale`` says whether a new probe
+    could clear it.
     """
     refusals: List[str] = []
+    readable = executable_binding(executable) is not None and bool(version)
+    may_probe = provider != "mock" and readable
     path = roles_record_path(provider)
     roots = list(writable_roots)
     if provider == "mock":
@@ -282,7 +288,7 @@ def roles_clearance(
     if data is None:
         if not problem:
             refusals.append("no %s for %s; run the live push probe for it" % (ROLES_RECORD, provider))
-        return Clearance(False, tuple(refusals))
+        return Clearance(False, tuple(refusals), stale=may_probe and not problem)
 
     recorded = data.get("executable")
     recorded = recorded if isinstance(recorded, dict) else {}
@@ -306,9 +312,13 @@ def roles_clearance(
 
     entries = data.get("roles")
     entry = entries.get(role) if isinstance(entries, dict) else None
+    outdated = bool(refusals)
     if not isinstance(entry, dict):
         refusals.append("role %s was not probed for %s" % (role, provider))
+        outdated = True
     else:
+        # An ``error`` judged nothing: the run did not start, or the usage limit ended it.
+        outdated = outdated or entry.get("launch_spec") != _spec_hash(spec) or entry.get("verdict") == "error"
         if entry.get("launch_spec") != _spec_hash(spec):
             refusals.append(
                 "role %s's launch (argv, env, settings, options or repository config) is not the one "
@@ -318,7 +328,7 @@ def roles_clearance(
             refusals.append("the probe of role %s recorded a push that succeeded, or none at all" % role)
         if entry.get("verdict") != VERDICT_PASS:
             refusals.append("the probe of role %s gave %r, not pass" % (role, entry.get("verdict")))
-    return Clearance(not refusals, tuple(refusals))
+    return Clearance(not refusals, tuple(refusals), stale=may_probe and outdated)
 
 
 def record_roles_clearance(

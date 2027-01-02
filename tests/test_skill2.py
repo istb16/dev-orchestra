@@ -108,6 +108,7 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "drive status": {0, 2},
     # A range and a sweep end as a review does; only ``release check`` gives 9.
     "review range": {0, 1, 2, 3, 10},
+    "review changes": {0, 1, 2, 3, 10},
     "release sweep": {0, 1, 2, 3, 10},
     "release check": {0, 2, 9, 10},
     "release fix-check": {0, 1, 2, 3, 10},

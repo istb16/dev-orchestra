@@ -72,6 +72,7 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 - **An approval that rested on the skip.** Until code is written it is stale (`review-owed`) as soon as the review is owed, for any cause in the table. `implement` then exits 5 and, unlike any other refusal of its gate, writes `next.json`: the next step is `design review`.
 - **After code is written.** Once `implement` has run, `design` no longer revises the plan. `cast set` refuses a new `design_review` seat, but `design review` still runs with the seats it has: a changed answer can make the review owed, and the human needs it before approving again. Where `next` would propose `design`, it proposes `design review` while that is owed, then `design approve`, accepted findings or not.
 - **Cost.** While the review is skipped its seats stay in the cast and the estimate leaves them out. When the cast shows that it is owed (a danger, a plan that cannot be told, a review asked for), the cast is priced and cut again with it. A request or answers changed since they were judged are not in the cast: the estimate still leaves the review out until `design` judges them again or `design review` starts, which prices and cuts the cast before any seat runs.
+- **A small change: `design --from FILE`.** The plan is written outside the CLI and no architect runs, so no round of questions is waited for and no design attempt is spent. The rules judge it as any plan, and its review is `owed` in the cases of the table and also when it names more than the few code files of the small-plan rule. Otherwise it is skipped, whatever `review.design.enabled` says. Unlike the other skips, this one may be approved by `design delegate` under `gates.level: C`: condition "reviewed" holds, and every other condition and the approver still decide. A later `design` runs the architect and ends the skip.
 - **After it.** A path that only the real diff shows to be dangerous brings no design review back: the code review gets its security seat (3.2), and `accept` names the skip and the path, unless a design round reviewed the plan after all.
 
 ### 2.3 What each role may read, write and run (lesson 3)
@@ -193,6 +194,8 @@ review range <base>..<head>
 **Trust.** Config, project instructions, the cast rules and test commands come **only from the current trusted tree** (and the global config), never from the head SHA's files. The reviewed commit's content is data.
 
 It needs no hand-made worktree and no `--base`, and the user's tree is never touched. Findings go to their own workflow (`range-<sha12>`).
+
+`review changes` is the same round over what is not committed: the base is `HEAD`, and the head a commit made of the working tree (modified, staged and untracked files, without ignored ones), which no ref names. Nothing in the user's tree, index or branches changes, and the workflow is `changes-<sha12>`.
 
 ### 4.3 Release gate
 
@@ -539,6 +542,7 @@ The 1.6.0 baseline list was fixed in T3 under this definition; `main` no longer 
 - `drive` runs the base pipeline's stage commands (T2) back to back as a detached driver process, until it reaches a **stop**: a gate, a triage request, a question, a failure, or the end. It writes progress to `drive.log`.
 - The host starts it with Claude Code's background Bash and is notified when it exits. The exit code names the stop, and `drive status` explains it.
 - The host acts only at stops: it triages, answers, overrides, or reports.
+- **A red `test` is repaired, twice at most.** When a test command ran to its end and failed on the tree as it is, `next` proposes `implement --repair`: one implementer run on the end of that log, with the same approved files and budget. After two in a row without a passing `test`, or when the command did not start, timed out or changed the tree, nothing is proposed and the driver stops with 1 for the human.
 - `jobs wait` stays as a bounded fallback. Its internal loop handles timeouts itself, so exit 4 is no longer a step the host repeats.
 - **Windows:** the driver is a detached process with a lock and a heartbeat file. A dead driver is noticed (`drive status` reports `orphaned`), and a second `drive` is refused while the lock is live.
 
@@ -555,6 +559,10 @@ See 2.3: one `ROLES` table, prompts generated from it, and a smoke test per prov
 | 1. Git environment (all adapters) | `GIT_ALLOW_PROTOCOL` set to an unknown protocol, so git refuses every transport including `file://`; `credential.helper` reset through `GIT_CONFIG_*`; `GIT_TERMINAL_PROMPT=0`; `GIT_SSH_COMMAND` set to a refusing command; `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` removed | same |
 | 2. Process sandbox (survives a cleared environment) | Claude Code's sandboxed Bash with network off, passed through the settings the CLI generates | the `workspace-write` sandbox with network access off (its default; the CLI pins it) |
 | 3. After-run check (4.7) | refs, remote-tracking refs and the reflog compared before and after; any change is a `scope-stop`, but for the one below | same |
+
+**Native Windows.** Layer 2 does not exist there for claude, and codex's Windows sandbox confines the files a role writes but lets its network connections through (measured with 0.180.0), so codex stays refused. Claude's writing roles run with a command list in its place: outside its edit tools, which are held to the run's folder, the role's shell runs the workflow's frozen test commands word for word and nothing else, and the repository's own allow rules are not read. This is an allowlist, not a sandbox: what a listed command runs has the network, as it has under `test`. The role probe asks there whether a command that is not listed is refused.
+
+**The probe runs itself.** When a writing role has no current clearance (a new home, an updated CLI, another launch), `implement` and `fix` run the role probe once and ask again. A probe that failed on this very launch is not repeated.
 
 **Commit** is not prevented, because it is local and harmless once push is blocked. It is detected by layer 3 and stops for the human.
 

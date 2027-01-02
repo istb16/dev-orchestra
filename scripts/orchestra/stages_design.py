@@ -774,6 +774,7 @@ def design(ctx: Context, detach: bool = False) -> int:
     if detach:
         return detach_stage(ctx, "design", {})
     try:
+        cast = cast_points.small_change(ctx, cast, False)
         cast = cast_points.apply_point(ctx, cast, casting.PRE)
     except cast_judge.Interrupted as exc:
         err(str(exc))
@@ -845,6 +846,38 @@ def design(ctx: Context, detach: bool = False) -> int:
     return EXIT_OK
 
 
+def design_from(ctx: Context, source: str) -> int:
+    """``design --from FILE|-``: take a small change's plan as it is written there; no role runs.
+
+    The rules are asked of it as of any plan (``cast_points``). A dangerous
+    one, or one of more than a few files, still owes its design review
+    (``stage_gate.design_review_skip``); any other goes straight to its
+    approval, which ``design delegate`` may give.
+    """
+    cast = cast_and_gate(ctx, "design", {"from": source})
+    if isinstance(cast, int):
+        return cast
+    given = _read_input(source, "plan file")
+    if given is None:
+        return EXIT_REFUSED
+    plan = ws.redact(given)
+    if not casting.plan_paths(plan):
+        err("the plan names no file: list what the change touches under a `## Files to Modify` heading")
+        return EXIT_REFUSED
+    workspace = ctx.workspace
+    try:
+        cast = cast_points.small_change(ctx, cast, True)
+        ws.write_text(workspace.plan_path, plan)
+        for point in (casting.PRE, casting.POST):  # by the rules alone: the approver is who judges it
+            cast = cast_points.apply_point(ctx, cast, point, stale=True)
+    except cast_points.ERRORS as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    workspace.record_event("plan_given", "ok", {"plan_sha256": approval_mod.read_plan(workspace)[1]})
+    _print_design(ctx, cast)
+    return EXIT_OK
+
+
 def _print_design(ctx: Context, cast: Mapping[str, Any]) -> None:
     """What ``design`` prints of the plan it wrote, and the step that follows."""
     workspace, loaded = ctx.workspace, ctx.loaded
@@ -880,6 +913,8 @@ def _print_design(ctx: Context, cast: Mapping[str, Any]) -> None:
             out(plain(skip.line))
         if skip.state == stage_gate.OWED:
             out("next: design review")
+        elif stage_gate.delegation_open(loaded, state, digest, skip.state, casting.small_change(cast)):
+            out("next: design delegate")
         else:
             out("next: show the human the plan, then design approve")
 

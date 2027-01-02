@@ -75,6 +75,18 @@ class TestParsing(IsolatedCase):
     def test_multiple_findings(self):
         self.assertEqual(len(review_mod.parse_findings(FINDING_A + "\n" + FINDING_B, "r1")), 2)
 
+    def test_the_stars_of_code_are_kept(self):
+        """Power and keyword arguments are no emphasis: the fixer is given the text."""
+        text = (
+            "### Finding\n- **Severity**: **high**\n- **File:** `a.py`\n- Line: 3\n"
+            "- **Problem:** loses 2**53 + 1, **not** `f(**kw)`\n  and **rest\n"
+            "- Recommended fix: **call** g(**kw) with 2**64\n"
+        )
+        (found,) = review_mod.parse_findings(text, "r")
+        self.assertEqual((found["severity"], found["file"]), ("high", "a.py"))
+        self.assertEqual(found["problem"], "loses 2**53 + 1, not `f(**kw)` and **rest")
+        self.assertEqual(found["recommended_fix"], "call g(**kw) with 2**64")
+
     def test_bold_markdown_variant_is_accepted(self):
         text = (
             "### Finding\n**Severity:** low\n**File:** a.py\n**Line:** 3\n"

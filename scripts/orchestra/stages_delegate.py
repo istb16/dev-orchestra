@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import approval as approval_mod
-from . import approver, delegation, home_state, host, stage_gate, stage_runner, worktrees
+from . import approver, casting, delegation, home_state, host, stage_gate, stage_runner, worktrees
 from . import cast as cast_mod
 from . import config as config_mod
 from . import questions as questions_mod
@@ -74,7 +74,12 @@ def _judged_on(ctx: Context) -> _Judged:
     plan, plan_sha256 = approval_mod.read_plan(workspace)
     if not plan:
         raise ValueError("there is no plan")
-    request, report = delegation.request_text(workspace), delegation.design_report(workspace)
+    request = delegation.request_text(workspace)
+    cast = cast_mod.load(workspace, _store(ctx))
+    small = stage_gate.small_change_stands(
+        stage_gate.approval_skip(workspace, state, cast, plan_sha256), cast
+    )
+    report: Dict[str, Any] = {"findings": []} if small else delegation.design_report(workspace)
     decisions = questions_mod.decisions_text(state)
     written = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, []))
     if not written.tree:
@@ -85,7 +90,7 @@ def _judged_on(ctx: Context) -> _Judged:
         "the decisions": home_state.digest_of(decisions),
         "the findings": home_state.digest_of(report),
         "the working tree": written.tree,
-        "the cast": cast_mod.sha_of(cast_mod.load(workspace, _store(ctx))),
+        "the cast": cast_mod.sha_of(cast),
         "the approval": home_state.digest_of(state.get(approval_mod.STAGE)),
         "gates.level": ctx.loaded.gate_level(),
     }
@@ -256,7 +261,8 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     if approval_mod.attempt_of(state, digest).get("launched"):
         return ran_before()
     skip = stage_gate.approval_skip(workspace, state, cast, digest)
-    if skip is not None:  # the row lets one through only while no review is owed
+    small = stage_gate.small_change_stands(skip, cast)
+    if skip is not None and not small:  # the row lets one through only while no review is owed
         return to_human(delegation.bar(ctx, cast))
     try:
         judged: Optional[_Judged] = _judged_on(ctx)
@@ -305,6 +311,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
             extra={
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
+                **({approval_mod.REVIEW_SKIPPED: casting.recorded_skip(cast)} if small else {}),
             },
             delegation={"answer": answered, "conditions": conditions, "approver": who},
             pin_holds=pin_holds,

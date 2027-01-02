@@ -285,6 +285,13 @@ def _refit(
     casting.fit(changed, _units(ctx.workspace), known.medians, ran)
 
 
+def small_change(ctx: Context, cast: Dict[str, Any], given: bool) -> Dict[str, Any]:
+    """The cast with ``design --from`` recorded, or, when the architect writes the plan, no longer."""
+    if casting.small_change(cast) == given:
+        return cast
+    return _update(ctx, cast, casting.begin_small_change if given else casting.end_small_change)
+
+
 def ask_design_review(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
     """The cast ``design review`` runs from: a recorded skip is over, and the stage counts in the estimate."""
     skip = casting.recorded_skip(cast)

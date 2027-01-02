@@ -32,6 +32,7 @@ from orchestra import (
     execution,
     home_state,
     prompts,
+    role_probe,
     roles,
     stage_gate,
     stage_runner,
@@ -1163,7 +1164,7 @@ class TestImplementInPlace(ImplementCase):
         after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
         self.assertEqual(after, before)
 
-    def test_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
+    def test_a_seat_on_codex_on_windows_is_refused_before_anything(self):
         """Exit 2 from the platform check; no worktree, no capture, no call."""
         self.approve()
         self.code_report(
@@ -1179,7 +1180,7 @@ class TestImplementInPlace(ImplementCase):
             ]
         )
         asked_top = ["rev-parse", "--show-toplevel"]
-        for name in ("claude", "codex"):
+        for name in ("codex",):
             provider = get_provider(name)
             for command in ("implement", "fix"):
                 with (
@@ -1366,7 +1367,7 @@ class TestImplementUnits(ImplementCase):
     def test_a_batch_that_cannot_launch_leaves_what_an_earlier_run_left(self):
         self.in_place_chain()
         with (
-            mock.patch.object(stages_build, "launch_problems", return_value=["not here"]),
+            mock.patch.object(role_probe, "launch_problems", return_value=["not here"]),
             mock.patch.object(units_run, "_remove_left_worktrees") as removed,
         ):
             code, out, err, _ = self.implement()
@@ -1622,7 +1623,7 @@ class TestImplementUnits(ImplementCase):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         before = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
-        with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
+        with mock.patch.object(role_probe, "launch_problems", return_value=["no launching here"]):
             code, out, err, inline = self.implement()
         self.assertEqual(code, 2, out + err)
         self.assertIn("refusing to run unit(s) alpha, beta: no launching here", err)
@@ -1898,7 +1899,7 @@ class TestFix(ImplementCase):
     def test_a_launch_refused_in_the_worktree_removes_it(self):
         """Refused once the worktree exists: it goes, and no attempt is spent."""
         left = self.fixer_left()
-        with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
+        with mock.patch.object(role_probe, "launch_problems", return_value=["no launching here"]):
             code, out, err = self.fix()
         self.assertEqual(code, 2, out + err)
         self.assertIn("refusing to fix: no launching here", err)

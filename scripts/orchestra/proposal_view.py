@@ -41,6 +41,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     )
     if refused or command == "cast set":
         return _skip_view(ctx)
+    if command == "test" and code == next_steps.EXIT_FAILED:
+        return {"repair": not stage_gate.repair_refused(ctx.workspace, ctx.workspace.read_state())}
     if code not in _VIEW_EXITS and not done:
         return {}
     ranged = _range_view(ctx.workspace)
@@ -78,7 +80,9 @@ def _full_view(ctx: Context, command: str, done: bool) -> Dict[str, Any]:
     accepted = stage_gate.accepted_findings(design.data) if design.of_current_plan else []
     view["design_review"]["accepted"] = [str(f.get("id")) for f in accepted]
     needed = (view["design_review"]["skip"] or {}).get("state", stage_gate.OWED)
-    view["delegation"] = {"offer": stage_gate.delegation_open(loaded, state, design.digest, needed)}
+    cast = status_mod.cast_section(ctx)[0]
+    small = cast is not None and casting.small_change(cast)
+    view["delegation"] = {"offer": stage_gate.delegation_open(loaded, state, design.digest, needed, small)}
     view["questions"]["round_owed"] = questions_mod.round_owed(loaded, workspace)
     if stage_gate.implement_recorded(state):  # ``design`` refuses to revise a plan code was written under
         view["plan_fixed"] = True

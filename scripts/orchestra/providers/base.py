@@ -7,6 +7,8 @@ returns a resolution that lets the CLI pick its own default.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import functools
 import json
@@ -17,7 +19,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+)
 
 from .. import activity, clocks, execution, execution_launch, git_pointers, push_guard, roles, verified
 from ..roles import MODE_IMPLEMENT, MODE_PLAN, MODE_REVIEW, READ_ONLY_MODES
@@ -590,6 +604,45 @@ def launch_problems(
     return problems
 
 
+#: The commands a writing role may run where its shell is held to a list: the workflow's frozen test
+#: commands, for the launch of this context alone. Never read from the environment or the repository.
+_RUNNABLE: "contextvars.ContextVar[Tuple[Tuple[str, ...], ...]]" = contextvars.ContextVar(
+    "dev_orchestra_runnable", default=()
+)
+
+#: What a word of a listed command may hold. Nothing a shell, or a permission rule, reads as anything
+#: but itself: no space, quote, ``$``, ``*`` or parenthesis.
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_./=,@+-]+(?::[A-Za-z0-9_./=,@+-]+)*")
+
+
+@contextlib.contextmanager
+def runnable_commands(commands: Sequence[Sequence[str]]) -> Iterator[None]:
+    """While a writing role is launched: the argv lists its shell may run, where it is held to a list
+    (:meth:`Provider.holds_to_commands`). Without it that list is empty."""
+    token = _RUNNABLE.set(tuple(tuple(str(word) for word in command) for command in commands))
+    try:
+        yield
+    finally:
+        _RUNNABLE.reset(token)
+
+
+def command_text(command: Sequence[str]) -> Optional[str]:
+    """``command`` as the one line every shell reads alike; None when a word would need quoting.
+
+    The program's own backslashes become slashes (``.venv\\Scripts\\python``).
+    """
+    words = [str(command[0]).replace("\\", "/"), *map(str, command[1:])] if command else []
+    if not words or not all(_PLAIN_WORD.fullmatch(word) for word in words) or "=" in words[0]:
+        return None
+    return " ".join(words)
+
+
+def runnable_texts() -> List[str]:
+    """The commands of :func:`runnable_commands` that can be listed, each once, as :func:`command_text`."""
+    texts = [command_text(command) for command in _RUNNABLE.get()]
+    return list(dict.fromkeys(text for text in texts if text is not None))
+
+
 def writing_role(role: Optional[str]) -> bool:
     """Whether ``role`` is a writing role (``roles.Role.writes``): the one
     predicate that picks a writing role's gates and its pinned layer-2
@@ -617,8 +670,9 @@ def platform_refusal(provider: "Provider", role: str, platform: Optional[str] = 
     if allowed is None or any(current.startswith(prefix) for prefix in allowed):
         return None
     return (
-        "the writing role %s does not run on %s with %s: its sandbox exists only on %s; "
-        "run it under WSL, Linux or macOS" % (role, current, provider.name, ", ".join(allowed))
+        "the writing role %s does not run on %s with %s: what would keep it from pushing exists only on "
+        "%s; seat claude for it, or run it under WSL, Linux or macOS"
+        % (role, current, provider.name, ", ".join(allowed))
     )
 
 
@@ -690,10 +744,10 @@ class Provider:
     push_guard_sandbox: ClassVar[bool] = False
 
     #: The ``sys.platform`` prefixes a writing role's sandbox exists on; a
-    #: writing role elsewhere is refused before anything starts. Measured in
-    #: On native Windows neither claude (no sandbox: every command is
-    #: blocked) nor codex (``workspace-write`` runs as ``read-only``) can run
-    #: the role, so it runs under WSL, Linux or macOS. None: any platform
+    #: writing role elsewhere is refused before anything starts. On native
+    #: Windows codex's sandbox keeps writes inside the work tree but lets a
+    #: command reach the network (measured on codex-cli 0.180.0), so a push
+    #: from a cleared environment is not stopped there. None: any platform
     #: (an adapter that starts no process, as the mock).
     sandbox_platforms: ClassVar[Optional[Tuple[str, ...]]] = ("linux", "darwin")
 
@@ -1140,6 +1194,11 @@ class Provider:
         unless an adapter narrows them."""
         return copy.deepcopy(dict(options or {}))
 
+    def holds_to_commands(self, role: Optional[str]) -> bool:
+        """Whether ``role``'s shell is held to a list here, with no sandbox round it: it runs the commands
+        of :func:`runnable_commands`, each exactly as written, and nothing else. False for most adapters."""
+        return False
+
     def role_settings(self, role: str) -> Any:
         """The content of the settings file a run of ``role`` is given, or None."""
         return None
@@ -1185,13 +1244,22 @@ class Provider:
         """Why the clearance record does not cover this run of the writing
         ``role``; nothing while the smoke harness probes it
         (``verified.probing()``)."""
+        return list(self.clearance(role, cwd, options).refusals)
+
+    def clearance(
+        self, role: str, cwd: str, options: Optional[Dict[str, Any]] = None
+    ) -> "verified.Clearance":
+        """:meth:`clearance_problems`, with whether a new probe could clear the run: not where the launch
+        differs from the one a probe makes, by the seat's options or the repository's agent config."""
         if verified.is_probing():
-            return []
+            return verified.Clearance(True, ())
         try:
             spec = self.role_launch(role, cwd, options)
+            probed = self.role_launch(role)
         except Exception as exc:
-            return ["the launch of role %s could not be described: %s" % (role, describe_exception(exc))]
-        clearance = verified.roles_clearance(
+            problem = "the launch of role %s could not be described: %s" % (role, describe_exception(exc))
+            return verified.Clearance(False, (problem,))
+        found = verified.roles_clearance(
             self.name,
             role,
             spec,
@@ -1200,7 +1268,7 @@ class Provider:
             executable=self.which(),
             version=self.version()[0],
         )
-        return list(clearance.refusals)
+        return found if spec.sha256() == probed.sha256() else found._replace(stale=False)
 
     # -- running -----------------------------------------------------------
 

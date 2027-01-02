@@ -217,6 +217,13 @@ def _add_questions(commands: Any) -> None:
 def _add_design(commands: Any) -> None:
     design = _sub(commands, "design", "run the architect seat; or review / approve the plan")
     design.add_argument("--detach", dest="design_detach", action="store_true", help="run as a job")
+    design.add_argument(
+        "--from",
+        dest="design_from",
+        default=None,
+        metavar="FILE",
+        help="a small change: take the plan in FILE (- for stdin), with no architect or design review",
+    )
     d_sub = design.add_subparsers(dest="design_command", metavar="ACTION")
     review = _sub(d_sub, "review", "one design round over the plan, by the cast's design-review seats")
     review.add_argument("--detach", action="store_true", help="run as a job")
@@ -276,6 +283,11 @@ def _add_implement(commands: Any) -> None:
         help="go on once the merge conflicts are resolved",
     )
     implement.add_argument(
+        "--repair",
+        action="store_true",
+        help="the last `test` failed on this tree: give its log to the implementer, at most twice in a row",
+    )
+    implement.add_argument(
         "--keep",
         action="append",
         default=None,
@@ -298,6 +310,7 @@ def _add_review(commands: Any) -> None:
     rv_sub = code_review.add_subparsers(dest="review_command", metavar="ACTION")
     rv_range = _sub(rv_sub, "range", "one round over the commits A..B; nothing of theirs is run")
     rv_range.add_argument("range", metavar="A..B")
+    _sub(rv_sub, "changes", "one round over what is not committed; no workflow or test is needed first")
 
 
 def _add_release(commands: Any) -> None:
@@ -757,7 +770,7 @@ def _handle(
         return _projects(ctx, args)
     if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
-    if command == "release" or command_name(args) == "review range":
+    if command == "release" or command_name(args) in ("review range", "review changes"):
         return _range_or_release(ctx, args)
     if command in ("review", "accept") or (command == "triage" and (args.confirm or not args.design)):
         return _review(ctx, args)
@@ -783,6 +796,11 @@ def _design(ctx: Any, args: argparse.Namespace, project: Optional[TaskStart]) ->
         return stages.questions_show(ctx, args.open_only)
     if command == "design":
         action = args.design_command
+        if args.design_from is not None:
+            if action is not None or args.design_detach:
+                err("design --from FILE takes no action and no --detach")
+                return EXIT_REFUSED
+            return stages.design_from(ctx, args.design_from)
         if action is None:
             return stages.design(ctx, args.design_detach)
         if args.design_detach:
@@ -873,7 +891,9 @@ def _build(ctx: Any, args: argparse.Namespace) -> int:
     from . import stages_build
 
     if args.command == "implement":
-        return stages_build.implement(ctx, args.detach, args.unit, args.continue_run, args.keep or ())
+        return stages_build.implement(
+            ctx, args.detach, args.unit, args.continue_run, args.keep or (), args.repair
+        )
     if args.command == "test":
         return stages_build.test(ctx, args.detach)
     if args.command == "fix":
@@ -913,7 +933,7 @@ def _review(ctx: Any, args: argparse.Namespace) -> int:
 
 
 def _range_or_release(ctx: Any, args: argparse.Namespace) -> int:
-    """``review range`` and ``release``: the records are those of the workflows they make or act on."""
+    """``review range|changes`` and ``release``: the records are of the workflows they make or act on."""
     # lazy: only these commands load the range engine
     from . import interventions, range_review, release
 
@@ -924,8 +944,10 @@ def _range_or_release(ctx: Any, args: argparse.Namespace) -> int:
 
     if args.command == "review":
         if args.review_detach:
-            err("review range does not run detached")
+            err("%s does not run detached" % command_name(args))
             return EXIT_REFUSED
+        if args.review_command == "changes":
+            return range_review.review_changes(ctx, conclude)
         return range_review.review_range(ctx, args.range, conclude)
     if args.release_command == "sweep":
         return release.sweep(ctx, args.since, args.name, conclude)

@@ -17,6 +17,22 @@ authors can find it.
 
 ### Added
 
+- **2.0 does again what 1.x could** (#470):
+  - `review changes` reviews what is not committed yet, in one round and with
+    no workflow, as `review range` does for commits.
+  - `design --from FILE` takes the plan of a small change as written there,
+    with no architect and no design review. A plan that is dangerous or names
+    more than a few code files still owes its review; under `gates.level: C`
+    `design delegate` may approve the others.
+  - `implement --repair` gives the log of a failed `test` to the implementer,
+    at most twice in a row. `next` proposes it and `drive` runs it.
+  - `implement` and `fix` probe a writing role themselves when it has no
+    current clearance, after a CLI update for one.
+  - `implement` and `fix` run on native Windows with claude, whose shell there
+    runs the frozen test commands only. Codex is still refused there: its
+    Windows sandbox does not keep a role from the network.
+- Findings keep the `**` of code (`2**53`, `**kwargs`) that was dropped with
+  the emphasis, and reached the fixer as `253`.
 - **2.0 installs as the plugin `dev-orchestra`, run as `dev-orchestra`**
   (#470): under Claude Code, Codex and Antigravity, or from a checkout with the
   scripts in `install/`, as 1.x does. Claude Code is the host it is developed

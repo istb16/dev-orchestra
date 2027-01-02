@@ -27,8 +27,8 @@ from orchestra import (
     casting,
     home_state,
     review,
+    role_probe,
     stage_runner,
-    stages_build,
     stages_design,
     stages_review,
     worktrees,
@@ -826,14 +826,14 @@ class WritingSequences(FallbackImplementCase):
     def test_a_fallback_that_cannot_launch_ends_the_chain(self):
         """The fallback's ``launch_problems`` refuses it: exhausted, no line, the tree as it was."""
         self.approve()
-        real = stages_build.launch_problems
+        real = role_probe.launch_problems
 
         def refuse_other(provider: Any, *args: Any, **kwargs: Any) -> List[str]:
             if getattr(provider, "name", "") == OTHER:
                 return ["no sandbox here"]
             return real(provider, *args, **kwargs)
 
-        with mock.patch.object(stages_build, "launch_problems", side_effect=refuse_other):
+        with mock.patch.object(role_probe, "launch_problems", side_effect=refuse_other):
             code, said = self.ran({"mock": ["quota"]})
         self.assertEqual(code, 1, said)
         self.assertEqual(runs_of(self, "implementer"), ["mock"])

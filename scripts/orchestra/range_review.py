@@ -400,8 +400,43 @@ def finding_ids(data: Dict[str, Any]) -> List[str]:
     return [str(f.get("id")) for f in data.get("findings") or [] if isinstance(f, dict)]
 
 
+def uncommitted(ctx: Context) -> Tuple[str, str]:
+    """HEAD, and the working tree as a commit on top of it: what ``review changes`` takes for ``A..B``.
+
+    The tree holds what is modified, staged and untracked, without what git
+    ignores and the workspace. The commit is named by no ref, so neither the
+    branch, the index nor a file of the user's changes.
+    """
+    root = ctx.root
+    base = resolve_commit(root, "HEAD")
+    written = ws.write_tree_or_error(root, worktrees.excludes(ctx.workspace, []))
+    if not written.tree:
+        raise RangeError("the working tree cannot be recorded: %s" % written.error)
+    code, before, _ = ws.git(["rev-parse", "--verify", "%s^{tree}" % base], root)
+    if code == 0 and before.strip() == written.tree:
+        raise RangeError("nothing to review: the working tree holds what HEAD does")
+    identity = ["-c", "user.name=dev-orchestra", "-c", "user.email=dev-orchestra@localhost"]
+    command = [*identity, "commit-tree", written.tree, "-p", base, "-m", "uncommitted changes"]
+    code, made, error = ws.git(command, root)
+    if code != 0 or not ws.is_tree_id(made.strip()):
+        raise RangeError(
+            "the changes cannot be recorded for the review: %s" % (error.strip() or "git failed")
+        )
+    return base, made.strip()
+
+
 def review_range(ctx: Context, argument: str, conclude: Conclude) -> int:
     """``review range A..B``: review what B changed since A, and print each workflow's findings."""
+    return _review(ctx, "range", lambda: resolve(ctx.root, argument), conclude)
+
+
+def review_changes(ctx: Context, conclude: Conclude) -> int:
+    """``review changes``: one round over what is not committed yet, as ``review range`` makes one."""
+    return _review(ctx, "changes", lambda: uncommitted(ctx), conclude)
+
+
+def _review(ctx: Context, what: str, ends: Callable[[], Tuple[str, str]], conclude: Conclude) -> int:
+    """One round over ``ends()``, the base and the head, in workflows named ``<what>-<sha12>``."""
     store = store_of(ctx)
     refusal = stage_gate.check("review_range", ctx.workspace, None, ctx.loaded, store)
     if refusal:
@@ -409,9 +444,9 @@ def review_range(ctx: Context, argument: str, conclude: Conclude) -> int:
     scrubbed: List[str] = []
     runs: List[ChunkRun] = []
     try:
-        base, head = resolve(ctx.root, argument)
+        base, head = ends()
         chunks = chunks_of(ctx, base, head)
-        stem = "range-%s" % head[:12]
+        stem = "%s-%s" % (what, head[:12])
         names = [stem] if len(chunks) == 1 else ["%s-c%02d" % (stem, n) for n in range(1, len(chunks) + 1)]
         names = free_names(ctx.workspace.container, names)
         resolution = seat(ctx, "range")
@@ -419,7 +454,7 @@ def review_range(ctx: Context, argument: str, conclude: Conclude) -> int:
             scrubbed = inert.scrubbed
             for path in scrubbed:
                 err("note: %s was left out of the reviewers' worktree" % plain(path))
-            runs = run(ctx, base, head, chunks, names, resolution, inert.path, "review range", conclude)
+            runs = run(ctx, base, head, chunks, names, resolution, inert.path, "review %s" % what, conclude)
     except RangeError as exc:
         for line in str(exc).splitlines():
             err(line)

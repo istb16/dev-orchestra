@@ -117,6 +117,7 @@ CLASSES: Dict[str, str] = {
     "config set": OVERRIDE,
     # A range and a release sweep make workflows of their own.
     "review range": GENESIS,
+    "review changes": GENESIS,
     "release sweep": GENESIS,
     "release check": READ_ONLY,
     "release fix-check": MUTATING,
@@ -132,7 +133,7 @@ CLASSES: Dict[str, str] = {
 
 #: The key arguments of each command: the only ones matching and re-runs compare.
 KEY_ARGS: Dict[str, Tuple[str, ...]] = {
-    "implement": ("unit", "continue"),
+    "implement": ("unit", "continue", "repair"),
     "triage --design": ("ids",),
     "triage": ("ids",),
     "jobs cancel": ("job_id",),

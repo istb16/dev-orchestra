@@ -27,6 +27,7 @@ from orchestra import (
     fix_states,
     home_state,
     instructions,
+    role_probe,
     stage_context,
     stage_gate,
     stage_runner,
@@ -485,7 +486,7 @@ class TestEarlyExits(RecheckCase):
         def patched(where: Any, name: str, **kwargs: Any) -> Callable[[], ContextManager[Any]]:
             return lambda: mock.patch.object(where, name, **kwargs)
 
-        launch = patched(stages_build, "launch_problems", return_value=["no launching here"])
+        launch = patched(role_probe, "launch_problems", return_value=["no launching here"])
         no_text = patched(
             stages_build,
             "implementer_prompt",

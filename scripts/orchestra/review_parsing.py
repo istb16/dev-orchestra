@@ -121,11 +121,46 @@ def _split_on(lines: List[str], marker: "re.Pattern[str]", keep_marker: bool) ->
     return blocks
 
 
+#: Code spans, and ``**`` between two words or before a name (``2**53``, ``**kwargs``): not emphasis.
+_CODE_RE = re.compile(r"`[^`]*`|(?<=[\w)\]])\*\*(?=[\w(])")
+_EMPHASIS_RE = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
+
+
+def _unbold(text: str) -> str:
+    """``text`` without its bold marks, the ``**`` of code kept: it goes to the fixer as it stands."""
+    code: List[str] = []
+
+    def put_by(match: "re.Match[str]") -> str:
+        code.append(match.group(0))
+        return "\0%d\0" % (len(code) - 1)
+
+    plain = _EMPHASIS_RE.sub(r"\1", _CODE_RE.sub(put_by, text))
+    return re.sub(r"\0(\d+)\0", lambda match: code[int(match.group(1))], plain)
+
+
+def _labelled(line: str) -> Tuple[str, str]:
+    """The label ``line`` begins with, lower case, or "", and its text.
+
+    Models bold the labels in several ways (``**Severity:** high`` and
+    ``**Severity**: high``); the label is found with every mark dropped.
+    """
+    match = _FIELD_RE.match(line.replace("**", ""))
+    if not match:
+        return "", _unbold(line).strip()
+    after = re.split("[:\uff1a]", line, maxsplit=1)[1]
+    label = line[: len(line) - len(after)]
+    if label.count("**") % 2:  # the label's own bold ends after the colon, or with the line
+        after = (
+            after.replace("**", "", 1)
+            if after.lstrip().startswith("**")
+            else after.rstrip().removesuffix("**")
+        )
+    return match.group(1).lower(), _unbold(after).strip()
+
+
 def _field_text(line: str) -> str:
     """``line`` as ``_parse_block`` reads it: without emphasis or a label."""
-    line = line.replace("**", "")
-    match = _FIELD_RE.match(line)
-    return match.group(2).strip() if match else line.strip()
+    return _labelled(line)[1]
 
 
 def unparsed_report_warning(text: str, parsed: Sequence[Dict[str, Any]]) -> str:
@@ -184,18 +219,11 @@ def _parse_block(lines: List[str]) -> Optional[Dict[str, Any]]:
             else:
                 fields[key].append(_dedent(raw_line.rstrip(), indent))
             continue
-        # Models bold the labels in several ways (``**Severity:** high`` and
-        # ``**Severity**: high``); dropping the emphasis normalises all of them.
-        line = raw_line.replace("**", "")
-        match = _FIELD_RE.match(line)
-        if match:
-            raw_key = match.group(1).lower()
-            key = _FIELD_ALIASES.get(raw_key, raw_key)
-            text = match.group(2).strip()
+        label, text = _labelled(raw_line)
+        if label:
+            key = _FIELD_ALIASES.get(label, label)
             fields.setdefault(key, [])
-        elif key and line.strip() and not line.strip().startswith("#"):
-            text = line.strip()
-        else:
+        elif not key or not text or text.startswith("#"):
             continue
         if text:
             fields[key].append(text)

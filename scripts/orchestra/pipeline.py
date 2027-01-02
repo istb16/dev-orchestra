@@ -67,6 +67,7 @@ TABLE: Tuple[Stage, ...] = (
     Stage("review", "review", "review", "code_reviewer", "review", True),
     # Its seats are the range cast's own, under ``review``: a second row naming that key would replace it.
     Stage("review range", "review_range", None, None, None),
+    Stage("review changes", "review_changes", None, None, None),
     Stage("triage", "triage", None, None, None),
     Stage("triage --confirm", "triage_confirm", None, None, "triage_confirmation"),
     Stage("fix", "fix", "fix", "fixer", "review_fixer", True),
