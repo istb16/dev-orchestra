@@ -32,6 +32,7 @@ from orchestra import (
     execution,
     home_state,
     prompts,
+    role_probe,
     roles,
     stage_gate,
     stage_runner,
@@ -298,6 +299,22 @@ class TestGuardedWritingRuns(BuildCase):
                         self.assertIsNone(found.stop, found.stop)
                         self.assertEqual(found.changed, ())
                     shutil.rmtree(os.path.join(cwd, ".claude"))
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "needs modes that bind")
+    def test_g_a_protected_directory_that_cannot_be_listed_is_a_stop(self):
+        made = os.path.join(self.project, ".claude")
+
+        def launch() -> RunResult:
+            os.makedirs(made)
+            ws.write_text(os.path.join(made, "planted.md"), "x\n")
+            os.chmod(made, 0o311)
+            return RunResult(True, 0, "", "", ["mock"], 0.0)
+
+        try:
+            found, spy = self.writing_run(run=launch)
+        finally:
+            os.chmod(made, 0o755)
+        self.assertEqual(self.assert_stopped("protected", spy, found)["detail"], ["cwd:.claude"])
 
     def test_f_a_job_file_the_run_writes_is_a_workflow_change(self):
         """A file in ``jobs/`` is the run's own only by the job id given to the guard,
@@ -1059,6 +1076,17 @@ class TestImplementInPlace(ImplementCase):
         self.assert_charged_as_stopped("implementer", "ref")
         self.assertIsNone(stage_gate.last_writer(self.state()), "a stopped run counts as a write")
 
+    def test_a_state_the_run_broke_is_left_as_it_is(self):
+        """To charge the stopped run would write a new state over what can still be read by hand."""
+        self.approve()
+        path = self.workspace().state_path
+        self.edits("implementer", files={self.relative(path): '{"events": [1'})
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        self.assertIn("what the stopped run cost is not recorded", err)
+        self.assertEqual(ws.read_text(path), '{"events": [1')
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "workflow")
+
     def test_the_implementer_writes_what_it_may_not(self):
         """Through the command: each is a stop of its kind, and no run that wrote."""
         workspace = self.workspace()
@@ -1136,7 +1164,7 @@ class TestImplementInPlace(ImplementCase):
         after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
         self.assertEqual(after, before)
 
-    def test_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
+    def test_a_seat_on_codex_on_windows_is_refused_before_anything(self):
         """Exit 2 from the platform check; no worktree, no capture, no call."""
         self.approve()
         self.code_report(
@@ -1152,7 +1180,7 @@ class TestImplementInPlace(ImplementCase):
             ]
         )
         asked_top = ["rev-parse", "--show-toplevel"]
-        for name in ("claude", "codex"):
+        for name in ("codex",):
             provider = get_provider(name)
             for command in ("implement", "fix"):
                 with (
@@ -1291,6 +1319,35 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(kinds, ["protected", "outside-plan"])
         self.assertEqual(code, 0, out + err)
 
+    def test_a_name_within_a_cleared_stops_words_was_not_shown(self):
+        """The stop shows ``CLAUDE.md`` for the unit ``alpha``: not the files ``alpha`` and ``protected``."""
+        self.in_place_chain()
+        edits = dict.fromkeys(("CLAUDE.md", "alpha", "protected"), "the role's\n")
+        self.edits("implementer", files=edits)
+        with mock.patch.object(units_run, "may_still_run", return_value=False):
+            code, out, err, _ = self.implement()
+            self.assertEqual(code, 10, out + err)
+            self.assertEqual(run_cli("stop", "clear", "--note", "Keep it: go on.")[0], 0)
+            self.edits("implementer", files={"src/app.py": "print('again')\n"})
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        detail = (home_state.read_stop(self.store) or {}).get("detail")
+        outside = "alpha: %s (add): outside the approved set"
+        self.assertEqual(detail, [outside % "alpha", outside % "protected"])
+
+    def test_an_edit_made_after_a_checked_run_that_followed_a_cleared_stop_is_not_the_next_runs(self):
+        self.in_place_chain()
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "notes.md": "the role's\n"})
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual(run_cli("stop", "clear", "--note", "Keep it: go on.")[0], 0)
+        with mock.patch.object(units_run, "may_still_run", return_value=False):
+            self.fail_alpha()
+            self.write("mine.md", "the user's\n")
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNone(home_state.read_stop(self.store))
+
     def test_a_units_record_names_its_job_before_the_worker_starts(self):
         self.in_place_chain()
         seen: List[Any] = []
@@ -1310,7 +1367,7 @@ class TestImplementUnits(ImplementCase):
     def test_a_batch_that_cannot_launch_leaves_what_an_earlier_run_left(self):
         self.in_place_chain()
         with (
-            mock.patch.object(stages_build, "launch_problems", return_value=["not here"]),
+            mock.patch.object(role_probe, "launch_problems", return_value=["not here"]),
             mock.patch.object(units_run, "_remove_left_worktrees") as removed,
         ):
             code, out, err, _ = self.implement()
@@ -1566,7 +1623,7 @@ class TestImplementUnits(ImplementCase):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         before = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
-        with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
+        with mock.patch.object(role_probe, "launch_problems", return_value=["no launching here"]):
             code, out, err, inline = self.implement()
         self.assertEqual(code, 2, out + err)
         self.assertIn("refusing to run unit(s) alpha, beta: no launching here", err)
@@ -1842,7 +1899,7 @@ class TestFix(ImplementCase):
     def test_a_launch_refused_in_the_worktree_removes_it(self):
         """Refused once the worktree exists: it goes, and no attempt is spent."""
         left = self.fixer_left()
-        with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
+        with mock.patch.object(role_probe, "launch_problems", return_value=["no launching here"]):
             code, out, err = self.fix()
         self.assertEqual(code, 2, out + err)
         self.assertIn("refusing to fix: no launching here", err)

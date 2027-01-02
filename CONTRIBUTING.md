@@ -36,8 +36,11 @@ than in this one:
 - The global 2.0 config must give the argv lists `test` runs: `tests.commands`
   for every repository, or an entry of `tests.repositories` for one. `start`
   refuses without either, and a project file's value is ignored.
-- The writing stages, `implement` (each of its units included) and `fix`, run
-  only under WSL, Linux or macOS. On native Windows they refuse.
+- Under WSL, Linux and macOS the writing stages, `implement` (each of its units
+  included) and `fix`, run in their CLI's own sandbox. Native Windows has none
+  that keeps a role from the network, so codex is refused there, and claude's
+  shell runs only the frozen test commands, word for word: a list of allowed
+  commands, not a sandbox. What those commands run is as free as under `test`.
 - `tests.guard: false`, also global only, runs the test commands with the full
   environment instead of the push guard's (which drops `GIT_*`, `*_ASKPASS`,
   `*_TOKEN` and `SSH_AUTH_SOCK`, and refuses git's protocols), and the test
@@ -48,9 +51,11 @@ than in this one:
   the cast's digest there and every later stage checks it, so a workflow
   started under one home is refused under another; native Windows and WSL are
   two homes.
-- The writing roles are cleared per home: before the first `implement` under a
-  home, run `python3 scripts/smoke_live.py --provider claude --role implementer
-  --role fixer` (and the same for `codex`). It spends tokens. Leave out
+- The writing roles are cleared per home and per CLI version. `implement` and
+  `fix` probe a role that has no current clearance before they run it, which
+  spends a few tokens; a probe that fails is not repeated. To run it by hand:
+  `python3 scripts/smoke_live.py --provider claude --role implementer
+  --role fixer` (and the same for `codex`). Leave out
   `--write-record`: that rewrites the committed fixtures under
   `tests/fixtures/smoke_records/` and belongs to the maintainer's
   `--role all` run.

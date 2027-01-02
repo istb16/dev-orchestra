@@ -583,10 +583,12 @@ def _convert_file(path: str, scope: str, root: Optional[str]) -> None:
             made = True
             shutil.copymode(path, kept)
         if atomic_file.current_bytes(path) != original:
-            raise _Refused("it changed meanwhile: try again")
+            raise atomic_file.Raced(path)
         config_mod.write_config_text(path, text, expected=original)
     except (_Refused, config_mod.ConfigError, OSError, atomic_file.Raced) as exc:
-        if made and atomic_file.current_bytes(path) == original:
+        # Raced: someone else wrote the file, and nothing here did. The copy is of what they
+        # replaced, and would refuse the next try.
+        if made and (isinstance(exc, atomic_file.Raced) or atomic_file.current_bytes(path) == original):
             os.remove(kept)
         if isinstance(exc, atomic_file.Raced):
             raise _Refused("it changed meanwhile: try again") from None

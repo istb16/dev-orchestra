@@ -468,6 +468,8 @@ def _panel_problem(loaded: LoadedConfig) -> str:
 def _reviewed(given: Inputs) -> str:
     workspace = given.ctx.workspace
     skip = stage_gate.approval_skip(workspace, given.state, given.cast, given.plan_sha256)
+    if stage_gate.small_change_stands(skip, given.cast):
+        return ""
     if skip is not None:
         return "the design review %s %s" % ("was" if skip.state == stage_gate.SKIPPED else "is", skip.reason)
     bound = stage_gate.approval_round(workspace, given.data)
@@ -632,6 +634,7 @@ def bar(ctx: Context, cast: Mapping[str, Any]) -> List[Condition]:
     A condition that cannot be told fails: whatever a rule raises is its reason.
     With no design round under ``review.design.enabled: false`` there is no report
     to read: "reviewed" fails, naming the setting, and the report has no findings.
+    A small change planned with ``design --from`` has none either, and passes.
     """
     try:
         plan, digest = approval_mod.read_plan(ctx.workspace)

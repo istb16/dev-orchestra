@@ -28,7 +28,7 @@ capabilities alone cannot tell a plan from a review.
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import List, Mapping, Optional
+from typing import List, Mapping, Optional, Sequence
 
 from . import plan_text
 from . import roles as roles_mod
@@ -166,6 +166,7 @@ def writing_prompt(
     finish: str,
     header: str = "",
     findings: str = "",
+    failed_log: str = "",
 ) -> str:
     """A writing role's whole prompt, in design 8.4's order.
 
@@ -176,6 +177,7 @@ def writing_prompt(
     5. ``## The task request``;
     6. ``findings`` (the fixer's): the reviewers' words, under :data:`FINDINGS_HEADING`
        with :data:`FINDINGS_NOTE`, below everything a human wrote or approved;
+       (the implementer's ``failed_log``, in a repair, stands in the same place);
     7. ``## When you finish``: ``finish``, then :data:`CONFLICTS_RULE`.
     """
     parts = [preamble(role), intro.strip()]
@@ -188,8 +190,23 @@ def writing_prompt(
     parts.append("## The task request\n\n%s" % (request.strip() or "Not recorded."))
     if findings.strip():
         parts.append("%s\n\n%s\n\n%s" % (FINDINGS_HEADING, FINDINGS_NOTE, findings.strip("\n")))
+    if failed_log.strip():
+        parts.append("## The failed test run\n\n%s" % fenced(failed_log))
     parts.append("## When you finish\n\n%s\n\n%s" % (finish.strip(), CONFLICTS_RULE))
     return "\n\n".join(parts) + "\n"
+
+
+def command_list(commands: Sequence[str]) -> str:
+    """Said last to a writing role whose shell runs only ``commands`` (``Provider.holds_to_commands``)."""
+    told = "## Commands on this machine\n\n"
+    if not commands:
+        return told + "The shell runs no command here. Edit the files and leave the checks to the CLI."
+    return (
+        told + "The shell runs only these commands, each exactly as written, with nothing added, joined or "
+        "redirected:\n\n%s\n\nEvery other command is refused, whatever it does: do not try others. Read, "
+        "search and edit with the file tools. The CLI runs the tests again after you."
+        % "\n".join("- `%s`" % command for command in commands)
+    )
 
 
 def fenced(text: str) -> str:

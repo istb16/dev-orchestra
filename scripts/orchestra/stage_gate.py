@@ -768,7 +768,18 @@ def design_review_skip(
     if not pre or not post or post.get("plan_sha256") != (plan_sha256 or None):
         return DesignSkip(PENDING, "not required by %s unless the change turns out dangerous" % setting)
     unclear = casting.untold(cast)
+    if (
+        unclear is None
+        and casting.small_change(cast)
+        and not casting.rule_matches(cast, casting.POST, casting.SMALL_PLAN)
+    ):
+        unclear = "the plan is not one of at most %d code files" % casting.SMALL_PLAN_FILES
     return skipped(skip) if unclear is None else owed(unclear)
+
+
+def small_change_stands(skip: Optional[DesignSkip], cast: Mapping[str, Any]) -> bool:
+    """Whether the plan of ``design --from`` needs no design review: ``design delegate`` may approve it."""
+    return skip is not None and skip.state == SKIPPED and casting.small_change(cast)
 
 
 def approval_skip(
@@ -841,11 +852,15 @@ def implement_recorded(state: Mapping[str, Any]) -> bool:
     return implemented or stop_kinds.read_recheck(state) is not None
 
 
-def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
+def _design_run(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], given: bool = False
+) -> Optional[Refusal]:
+    """``given``: ``design --from``, which runs no architect, so it waits for no round of its questions
+    and spends no attempt."""
     refusal = _questions_refusal(state, "refusing to run the architect")
     if refusal:
         return refusal
-    if questions_mod.round_owed(loaded, workspace):
+    if not given and questions_mod.round_owed(loaded, workspace):
         return Refusal(
             EXIT_REFUSED,
             "design.ask_questions asks for the architect's questions before the first plan: run "
@@ -862,6 +877,8 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
             "implement is recorded for this workflow: its plan is no longer revised; start a new run for "
             "another plan",
         )
+    if given:
+        return None
     book = ledger_mod.book_of(workspace, loaded)
     reasons = book.check("architect")
     if reasons:
@@ -988,14 +1005,19 @@ def _design_approve(
 
 
 def delegation_open(
-    loaded: LoadedConfig, state: Mapping[str, Any], plan_sha256: str, review: str = OWED
+    loaded: LoadedConfig,
+    state: Mapping[str, Any],
+    plan_sha256: str,
+    review: str = OWED,
+    small_change: bool = False,
 ) -> bool:
     """Whether ``design delegate`` may still approve this plan, for the proposal: at the level that
     delegates, with no approver started on the plan and no code written. Never a plan whose design
-    review is skipped, or may be (``review``, a :class:`DesignSkip` state): a human approves that one."""
+    review is skipped, or may be (``review``, a :class:`DesignSkip` state): a human approves that one,
+    unless it is ``design --from``'s (``small_change``)."""
     return (
         loaded.gate_level() == approval_mod.DELEGATING_LEVEL
-        and review == OWED
+        and (review == OWED or (review == SKIPPED and small_change))
         and bool(plan_sha256)
         and not approval_mod.attempt_of(state, plan_sha256).get("launched")
         and not implement_recorded(state)
@@ -1007,7 +1029,8 @@ def _design_delegate(
 ) -> Optional[Refusal]:
     """What must be done, or is done, before the bar is asked; what the bar itself decides is exit 5.
 
-    A plan whose design review is skipped, or may be, goes on to the bar, which leaves it to the human.
+    A plan whose design review is skipped, or may be, goes on to the bar, which leaves it to the human
+    unless it is ``design --from``'s.
 
     Over an implementer's run or its re-check the handler answers, with exit
     5: the human alone approves a plan code was written under, and a refusal
@@ -1130,6 +1153,47 @@ def _test_run(state: Dict[str, Any]) -> Optional[Refusal]:
     return None
 
 
+#: The most ``implement --repair`` runs between two passing tests: what two runs did not repair is the
+#: human's to look at.
+MAX_REPAIRS = 2
+
+#: The exits of a command that did not start, which no change to the code repairs.
+_NOT_STARTED = (126, 127)
+
+
+def repair_refused(workspace: ws.Workspace, state: Dict[str, Any]) -> str:
+    """Why ``implement --repair`` may not run now; "" when it may.
+
+    The last ``test`` failed by a command that ran to its end, on the tree
+    as it is now, and the code is whole. A test that timed out, did not
+    start or rewrote the tree is the human's.
+    """
+    tests = recorded_tests(state)
+    last = tests[-1] if tests else None
+    if last is None or last.get("status") != "failed":
+        return "the last test did not fail"
+    commands = last.get("commands")
+    ended = commands[-1] if isinstance(commands, list) and commands else None
+    if last.get("tree_after") or not isinstance(ended, dict) or ended.get("status") != "failed":
+        return "the last test failed by changing the working tree, not by a command"
+    if ended.get("timed_out") or ended.get("exit_code") in _NOT_STARTED:
+        return "the last test's command did not run to its end"
+    if units_left(workspace):
+        return "units of the plan are left to merge"
+    repairs = 0
+    for event in reversed(_events(state)):
+        if event.get("stage") in pipeline.TEST_STAGES and event.get("status") == "ok":
+            break
+        if event.get("stage") == "implementer" and event.get("repair"):
+            repairs += 1
+    if repairs >= MAX_REPAIRS:
+        return "%d repairs in a row did not make the tests pass" % repairs
+    tree = review_tests.tree_detail(workspace.root).get("tree") or ""
+    if review_tests.tested_status(workspace, tree) != "failed":
+        return "the working tree changed since the last test: run `test` first"
+    return ""
+
+
 def _stop_clear(
     workspace: ws.Workspace,
     store: home_state.Store,
@@ -1240,6 +1304,11 @@ def _implement_run(
     unit = args.get("unit")
     if args.get("keep") and not args.get("continue"):
         return Refusal(EXIT_REFUSED, "--keep goes with --continue")
+    if args.get("repair"):
+        if unit or args.get("continue"):
+            return Refusal(EXIT_REFUSED, "--repair takes neither --unit nor --continue")
+        why = repair_refused(workspace, state)
+        return Refusal(EXIT_REFUSED, "no repair to run: %s" % why) if why else None
     if not unit and not args.get("continue"):
         return None
     digest, found, problem = _plan_units(workspace)
@@ -1846,7 +1915,7 @@ def evaluate(
     refusal = scope_stop_refusal(workspace, store)
     if refusal:
         return refusal
-    if stage in ("start", "review_range"):
+    if stage in ("start", "review_range", "review_changes"):
         return None  # start's own rows are start_refusal's; a range needs no tests and has no workflow yet
     if cast is None:
         return Refusal(EXIT_REFUSED, "no cast for workflow %s: run start first" % workspace.workflow)
@@ -1869,7 +1938,7 @@ def evaluate(
     if stage == "questions_ask":
         return _questions_ask(workspace, loaded, state, cast)
     if stage == "design":
-        return _design_run(workspace, loaded, state)
+        return _design_run(workspace, loaded, state, bool(args.get("from")))
     if stage == "design_review":
         return _design_review(workspace, loaded, state, store)
     if stage == "design_delegate":

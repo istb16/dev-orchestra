@@ -17,6 +17,22 @@ authors can find it.
 
 ### Added
 
+- **2.0 does again what 1.x could** (#470):
+  - `review changes` reviews what is not committed yet, in one round and with
+    no workflow, as `review range` does for commits.
+  - `design --from FILE` takes the plan of a small change as written there,
+    with no architect and no design review. A plan that is dangerous or names
+    more than a few code files still owes its review; under `gates.level: C`
+    `design delegate` may approve the others.
+  - `implement --repair` gives the log of a failed `test` to the implementer,
+    at most twice in a row. `next` proposes it and `drive` runs it.
+  - `implement` and `fix` probe a writing role themselves when it has no
+    current clearance, after a CLI update for one.
+  - `implement` and `fix` run on native Windows with claude, whose shell there
+    runs the frozen test commands only. Codex is still refused there: its
+    Windows sandbox does not keep a role from the network.
+- Findings keep the `**` of code (`2**53`, `**kwargs`) that was dropped with
+  the emphasis, and reached the fixer as `253`.
 - **2.0 installs as the plugin `dev-orchestra`, run as `dev-orchestra`**
   (#470): under Claude Code, Codex and Antigravity, or from a checkout with the
   scripts in `install/`, as 1.x does. Claude Code is the host it is developed
@@ -336,15 +352,30 @@ authors can find it.
   `.claude`** (#535). The CLI makes `.claude/.cc-writes` where it runs, so in a
   repository without `.claude` every `implement` ended in a scope stop. A
   protected directory with no file in it is no longer a change; a file or a
-  link in it still is.
+  link in it still is, and so is a directory that cannot be listed.
 - **2.0 records what a writing run that ended in a scope stop cost** (#535). The
   run is now a failed `implementer` or `review_fixer` event with its usage and
   time, where before it left no trace; as after any failed `implement`, the plan is
-  then no longer revised.
+  then no longer revised. A `state.json` the run broke is left as it is, and
+  the cost is then said to be lost.
 - **2.0 asks the architect to list the test files under Files to Modify**
   (#535). `implement` may change no other file, so a plan that named them only
   under Tests ended in a scope stop. `design` and `design approve` now warn
   of the files left out.
+- **A cleared scope stop of 2.0 lets pass only the paths it showed.** A unit run
+  again in the user's tree also let pass a file whose name happened to be a word
+  of the stop's text, such as its unit's name. An edit made by hand after such
+  a unit had failed no longer stops the next run.
+- **2.0 reads a finding whose `File:` comes last as its own.** With several
+  findings under one header, the file went to the next one.
+- **A 1.x configuration file edited while 2.0 converts it is converted by the
+  next command**, which refused it until the kept copy was moved away.
+- **The installers no longer lose what is the user's.** `install.sh` and
+  `uninstall.sh` keep an `AGENTS.md` that is a link, and its mode; a block
+  begun twice is refused, not removed with the text between; a copy that failed
+  half way can be installed over or removed; `--project` in a linked worktree
+  or a submodule writes its exclude entry; and under Git Bash the Codex pointer
+  holds a path Windows programs read.
 - **On Windows a file being rewritten is no longer read as absent.** Where
   Windows removes the name for an instant while a file is replaced, a reader
   took the state or a job record for missing. No recorded change was lost.

@@ -242,6 +242,9 @@ def danger(cast: Mapping[str, Any], stage: str) -> Optional[str]:
 DESIGN_REVIEW = "design_review"
 DESIGN_SKIP = "design_skip"
 
+#: The key of a :data:`DESIGN_SKIP` that ``design --from`` made.
+SMALL_CHANGE = "small_change"
+
 #: What :data:`POST` records of a plan that names no file: whether the change is dangerous cannot be told.
 NO_FILES = "no_files"
 
@@ -283,8 +286,41 @@ def recorded_skip(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return found if isinstance(found, dict) else None
 
 
+def small_change(cast: Mapping[str, Any]) -> bool:
+    """Whether the plan was given with ``design --from``: a small change, with no architect's run."""
+    return (recorded_skip(cast) or {}).get(SMALL_CHANGE) is True
+
+
+def begin_small_change(cast: Dict[str, Any]) -> None:
+    """Record ``design --from``; a skip already recorded is kept for :func:`end_small_change`, and a review
+    someone asked for stays asked for."""
+    if small_change(cast):
+        return
+    before = recorded_skip(cast)
+    cast[DESIGN_SKIP] = {
+        "key": "design --from",
+        SMALL_CHANGE: True,
+        "before": before,
+        "asked": bool((before or {}).get("asked")),
+    }
+
+
+def end_small_change(cast: Dict[str, Any]) -> None:
+    """The architect writes the plan after all: what ``start`` recorded is in force again."""
+    skip = recorded_skip(cast)
+    if skip is None or not small_change(cast):
+        return
+    before = skip.get("before")
+    if isinstance(before, dict):
+        cast[DESIGN_SKIP] = dict(before, asked=True) if skip.get("asked") else before
+    else:
+        cast.pop(DESIGN_SKIP)
+
+
 def skip_setting(skip: Mapping[str, Any]) -> str:
     """The setting of a recorded skip and the file, or the preset, it comes from."""
+    if skip.get(SMALL_CHANGE) is True:
+        return "design --from (a small change)"
     return "%s: false (%s)" % (skip.get("key"), skip.get("file") or skip.get("from"))
 
 

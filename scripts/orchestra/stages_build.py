@@ -111,6 +111,7 @@ from . import (
     prompts,
     push_guard,
     review_tests,
+    role_probe,
     stage_gate,
     stage_runner,
     stop_kinds,
@@ -134,9 +135,8 @@ from .providers import (
     RunResult,
     UnknownProviderError,
     get_provider,
-    launch_problems,
 )
-from .providers.base import platform_refusal, static_writing_problems
+from .providers.base import platform_refusal, runnable_commands, runnable_texts, static_writing_problems
 from .stage_context import (
     Context,
     budget_spent,
@@ -169,6 +169,19 @@ IMPLEMENTER_FINISH = (
     "Print a short report: what you changed, file by file; the checks you ran and their results; "
     "and anything in the plan you could not do, with the reason."
 )
+
+#: What the implementer's prompt says instead after a test that failed.
+REPAIR_INTRO = (
+    "You are the implementer for a software change. The approved plan below is already carried out in "
+    "this working tree, and the project's tests, linters or type checks then failed: the end of their "
+    "output is under ## The failed test run. Find the cause and repair it with the smallest change the "
+    "plan allows. Never delete, skip or weaken a test to make it pass. When the cause is not this "
+    "change -- the environment, a tool that is missing, a test that fails without it -- change nothing "
+    "and say so."
+)
+
+#: How much of the failed test's log a repair is given, from its end.
+_LOG_TAIL = 12000
 
 #: What the fixer's prompt says after its preamble.
 FIXER_INTRO = (
@@ -577,17 +590,24 @@ def _request_text(ctx: Context) -> str:
     return ws.read_text(stage_gate.request_path(ctx.workspace))
 
 
-def implementer_prompt(ctx: Context, plan_text: str, header: str = "") -> str:
-    """The implementer's whole prompt, in design 8.4's order (``prompts.writing_prompt``)."""
+def _failed_log(ctx: Context) -> str:
+    """The end of the last test's log, where a runner says what failed."""
+    return ws.read_text(test_log_path(ctx.workspace))[-_LOG_TAIL:].strip()
+
+
+def implementer_prompt(ctx: Context, plan_text: str, header: str = "", failed_log: str = "") -> str:
+    """The implementer's whole prompt, in design 8.4's order (``prompts.writing_prompt``). With
+    ``failed_log`` it is a repair: the plan is carried out, and its tests fail."""
     return prompts.writing_prompt(
         "implementer",
-        IMPLEMENTER_INTRO,
+        REPAIR_INTRO if failed_log else IMPLEMENTER_INTRO,
         _decisions_text(ctx),
         _frozen_block(ctx, _TIMEOUT_ROLE["implementer"]),
         plan_text,
         _request_text(ctx),
         IMPLEMENTER_FINISH,
         header,
+        failed_log=failed_log,
     )
 
 
@@ -635,19 +655,26 @@ def _launcher(
     """
     timeout = config_mod.run_timeout(ctx.loaded, _TIMEOUT_ROLE[role]).seconds
     idle = config_mod.idle_timeout(ctx.loaded, MODE_IMPLEMENT).seconds
+    commands: List[List[str]] = []
+    if provider.holds_to_commands(role):
+        with contextlib.suppress(cast_mod.CastError):  # ``test`` refuses them too, and says why
+            commands = cast_mod.load_test_commands(ctx.workspace, _store(ctx))
+        with runnable_commands(commands):
+            prompt = "%s\n%s\n" % (prompt, prompts.command_list(runnable_texts()))
 
     def run(text: str) -> RunResult:
         try:
-            return provider.run(
-                text,
-                MODE_IMPLEMENT,
-                cwd,
-                seat.get("model"),
-                timeout=timeout,
-                options=_options(seat),
-                idle_timeout=idle,
-                role=role,
-            )
+            with runnable_commands(commands):
+                return provider.run(
+                    text,
+                    MODE_IMPLEMENT,
+                    cwd,
+                    seat.get("model"),
+                    timeout=timeout,
+                    options=_options(seat),
+                    idle_timeout=idle,
+                    role=role,
+                )
         except (ModelResolutionError, UnknownProviderError) as exc:
             return stage_runner.missing_run(str(exc))
 
@@ -738,15 +765,28 @@ def _say_stop(stop: Dict[str, Any]) -> int:
     return EXIT_SCOPE_STOP
 
 
+def _state_lost(workspace: ws.Workspace) -> bool:
+    """Whether ``state.json`` is there and holds no state, said: to charge a run would write over it."""
+    lost = os.path.lexists(workspace.state_path) and not isinstance(
+        ws.read_json(workspace.state_path, None), dict
+    )
+    if lost:
+        err("what the stopped run cost is not recorded: %s cannot be read" % workspace.state_path)
+    return lost
+
+
 def _charge_stopped(
     ctx: Context, cast: Mapping[str, Any], event_stage: str, writing: _Writing, fields: Dict[str, Any]
 ) -> None:
     """Record a run a scope stop ended as a failed one, so that what it cost is not lost; makes no git call.
 
     The run may have left ``state.json`` unreadable, which the home's record
-    of the stop outlasts: then the cost is said to be lost, and the stop stands.
+    of the stop outlasts: then the file is left as it is and the cost is said
+    to be lost.
     """
     stop = writing.found.stop or {}
+    if _state_lost(ctx.workspace):
+        return
     try:
         summary = _summary_with_earlier(ctx, event_stage, writing)
         summary["error"] = "scope stop (%s)" % stop.get("kind")
@@ -898,16 +938,24 @@ def implement(
     unit: Optional[str] = None,
     resume: bool = False,
     keep: Sequence[str] = (),
+    repair: bool = False,
 ) -> int:
     """``implement [--unit NAME] [--continue [--keep PATH]] [--detach]``: run the implementer on the plan.
 
     ``keep`` names the conflicts without markers whose working version stays.
+    ``repair`` (``--repair``) runs it once more on the log of the ``test`` that failed
+    (``stage_gate.repair_refused``).
 
     Exit 0; 1 when a run failed; 2 refused; 3 a budget spent; 5 the plan not
     approved, or the re-check of a delegated approval not passed; 7 merge
     conflicts; 10 a scope stop. See the module docstring.
     """
-    args: Dict[str, Any] = {"unit": unit or None, "continue": bool(resume), "keep": list(keep)}
+    args: Dict[str, Any] = {
+        "unit": unit or None,
+        "continue": bool(resume),
+        "keep": list(keep),
+        "repair": bool(repair),
+    }
     cast = cast_and_gate(ctx, "implement", args)
     if isinstance(cast, int):
         return cast
@@ -936,8 +984,8 @@ def implement(
     approved = _approved_paths(ctx, plan_text, known)
     if approved is None:
         return EXIT_REFUSED
-    if not checked.units:
-        return _implement_in_place(ctx, cast, seat, provider, plan_text, approved)
+    if not checked.units or repair:  # the units are merged: what the tests found is of the whole
+        return _implement_in_place(ctx, cast, seat, provider, plan_text, approved, repair)
     if checked.problems:
         return _refuse_lines(["the plan's units cannot be run:", *["  - %s" % p for p in checked.problems]])
     problem = peers.main_run_problem(_store(ctx), workspace)
@@ -987,15 +1035,16 @@ def _implement_in_place(
     provider: Provider,
     plan_text: str,
     approved: changeset.PathSet,
+    repair: bool = False,
 ) -> int:
     """One implementer run in the user's tree, guarded, handed to a fallback as ``fallback.py`` says;
-    its event once the checks passed."""
+    its event once the checks passed. ``repair``: on the log of the test that failed."""
     workspace, store = ctx.workspace, _store(ctx)
-    problems = launch_problems(provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(seat))
+    problems = role_probe.launch_problems(provider, "implementer", workspace.root, _options(seat))
     if problems:
         return _refuse_lines(["refusing to implement: %s" % p for p in problems])
     try:
-        prompt = implementer_prompt(ctx, plan_text)
+        prompt = implementer_prompt(ctx, plan_text, failed_log=_failed_log(ctx) if repair else "")
     except instructions.InstructionsError as exc:
         return _refuse_lines(["refusing to implement: %s" % exc])
     carried_out = stage_gate.written_for(approval_mod.plan_digest(plan_text), workspace.read_state())
@@ -1021,7 +1070,7 @@ def _implement_in_place(
         )
 
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
-        return launch_problems(runner, "implementer", MODE_IMPLEMENT, workspace.root, _options(current))
+        return role_probe.launch_problems(runner, "implementer", workspace.root, _options(current))
 
     recheck = design_recheck.Recheck(ctx)
     if not recheck.begin():
@@ -1035,7 +1084,13 @@ def _implement_in_place(
         return _refuse_lines(["not running the implementer: %s" % exc])
     found = writing.found
     if found.stop is not None:
-        _charge_stopped(ctx, cast, "implementer", writing, {"role": "implementer", "in_place": True})
+        _charge_stopped(
+            ctx,
+            cast,
+            "implementer",
+            writing,
+            {"role": "implementer", "in_place": True, **({"repair": True} if repair else {})},
+        )
         return _say_stop(found.stop)
     ran = writing.ran
     summary = _summary_with_earlier(ctx, "implementer", writing)
@@ -1049,6 +1104,7 @@ def _implement_in_place(
             "role": "implementer",
             "answered": bool(ran.ok),
             "in_place": True,
+            **({"repair": True} if repair else {}),
             **carried_out,
             "base_tree": found.base_tree,
             "result_tree": found.result_tree or None,
@@ -1221,8 +1277,8 @@ class _UnitsRun:
         claims: List[units_run.Claimed] = []
         self.spending = _Spending(self.ctx, "implementer")
         # Before a claim removes what an earlier run left.
-        problems = launch_problems(
-            self.provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(self.seat)
+        problems = role_probe.launch_problems(
+            self.provider, "implementer", workspace.root, _options(self.seat)
         )
         if problems:
             err("refusing to run unit(s) %s: %s" % (", ".join(names), "; ".join(problems)))
@@ -1264,8 +1320,8 @@ class _UnitsRun:
                 )
         # Against each unit's own directory; a refusal removes every worktree just made.
         for claimed in claims:
-            problems = launch_problems(
-                self.provider, "implementer", MODE_IMPLEMENT, claimed.cwd, _options(self.seat)
+            problems = role_probe.launch_problems(
+                self.provider, "implementer", claimed.cwd, _options(self.seat)
             )
             if problems:
                 err("refusing to run unit %s: %s" % (claimed.name, "; ".join(problems)))
@@ -1426,6 +1482,8 @@ class _UnitsRun:
 
     def _charge_stopped(self, batch: str, claims: Sequence[units_run.Claimed]) -> None:
         """Charge the units of a stopped batch that say what they cost, as failed runs; makes no git call."""
+        if _state_lost(self.workspace):
+            return
         outcomes = self._outcomes(batch, claims)
         for claimed in claims:
             outcome = outcomes[claimed.name]
@@ -1816,7 +1874,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         worktree = _FixWorktree(workspace, name)
     except (worktrees.WorktreeError, OSError) as exc:
         return _refuse_lines(["no worktree could be made for the fix: %s" % exc])
-    problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, worktree.path, _options(seat))
+    problems = role_probe.launch_problems(provider, "fixer", worktree.path, _options(seat))
     if problems:
         worktree.remove()
         return _refuse_lines(["refusing to fix: %s" % p for p in problems])
@@ -1844,7 +1902,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         )
 
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
-        found_problems = launch_problems(runner, "fixer", MODE_IMPLEMENT, worktree.path, _options(current))
+        found_problems = role_probe.launch_problems(runner, "fixer", worktree.path, _options(current))
         if found_problems:
             return found_problems
         # The failed run left its worktree clean: it goes, and the fallback gets a fresh one.
@@ -2083,6 +2141,7 @@ def _implement_job(ctx: Context, detach: bool = False, **args: Any) -> int:
         unit=args.get("unit") or None,
         resume=bool(args.get("continue")),
         keep=args.get("keep") or (),
+        repair=bool(args.get("repair")),
     )
 
 

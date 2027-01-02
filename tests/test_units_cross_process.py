@@ -195,8 +195,10 @@ class FakeWriterCase(ImplementCase):
         self.assertEqual(self.git_bytes(), ran["before"])
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), APP)
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), B)
-        # What a unit cost is charged, and no run of a stopped batch is one that wrote.
-        self.assertLessEqual({event["status"] for event in self.events("implementer")}, {"failed"})
+        # Each unit that said what it cost is charged, and no run of a stopped batch is one that wrote.
+        costly = [name for name in ("alpha", "beta") if self.outcome(name).get("run")]
+        charged = [(event["unit"], event["status"]) for event in self.events("implementer")]
+        self.assertEqual(charged, [(name, "failed") for name in costly])
 
 
 class TestABatchThatStops(FakeWriterCase):
@@ -215,6 +217,7 @@ class TestABatchThatStops(FakeWriterCase):
         ran = self.detached_implement()
         self.assert_batch_stopped(ran)
         self.assertEqual(self.outcome("alpha").get("status"), "ok")
+        self.assertIn("alpha", [event["unit"] for event in self.events("implementer")], "its cost is lost")
         self.assert_stopper_ended(ran, "beta")
 
     def test_b_unit_b_stops_before_unit_a_completes(self):

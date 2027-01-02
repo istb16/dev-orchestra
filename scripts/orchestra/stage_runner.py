@@ -635,6 +635,7 @@ def _walk(
     ``leave_out(path)`` says which files (or links) are left out. Nothing is
     said of a directory, wherever it is: a ``top`` that is not there reads as
     an empty one, so a CLI that makes an empty ``.claude`` has changed nothing.
+    One that cannot be listed is recorded, since what it holds is not known.
     """
     own = _entry(top)
     if own == ABSENT:
@@ -645,7 +646,16 @@ def _walk(
         return {label: own}
     found: Dict[str, str] = {}
     skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
-    for parent, dirs, files in os.walk(top):
+
+    def relative_of(path: str) -> str:
+        return os.path.relpath(path, top).replace(os.sep, "/")
+
+    def unlisted(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):  # one removed meanwhile holds nothing
+            inside = relative_of(str(exc.filename or top))
+            found[label if inside == "." else "%s/%s" % (label, inside)] = "unreadable: %s" % exc.strerror
+
+    for parent, dirs, files in os.walk(top, onerror=unlisted):
         kept = []
         for name in sorted(dirs):
             path = os.path.join(parent, name)
@@ -660,8 +670,7 @@ def _walk(
             path = os.path.join(parent, name)
             if leave_out is not None and leave_out(path):
                 continue
-            relative = os.path.relpath(path, top).replace(os.sep, "/")
-            found["%s/%s" % (label, relative)] = _entry(path) or "directory"
+            found["%s/%s" % (label, relative_of(path))] = _entry(path) or "directory"
     return found
 
 
@@ -1299,6 +1308,11 @@ def _tagged(name: str, detail: Any) -> Any:
     return "%s: %s" % (name, detail)
 
 
+def _untagged(name: str, lines: Sequence[str]) -> List[str]:
+    """:func:`_tagged`'s ``lines`` of the unit ``name`` without its tag; any other line is kept as it is."""
+    return [line.removeprefix(name + ": ") for line in lines]
+
+
 def check_units(
     workspace: ws.Workspace,
     store: home_state.Store,
@@ -1369,7 +1383,7 @@ def _first_hit(
                 place.paths,
                 "unit",
                 approved=approved,
-                shown=place.seen,
+                shown=_untagged(place.name, place.seen),
             )
             if left.hit is not None:
                 return (left.hit[0], _tagged(place.name, left.hit[1])), {}

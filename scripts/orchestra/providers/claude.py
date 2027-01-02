@@ -59,6 +59,7 @@ the default write tools may be set; raw arguments are refused.
 
 from __future__ import annotations
 
+import copy
 import glob
 import json
 import os
@@ -71,6 +72,7 @@ from .. import activity
 from ..execution import ExecOutcome
 from ..workspace import is_number
 from .base import (
+    DEFAULT_WRITING_ROLE,
     EFFORTS,
     MODE_IMPLEMENT,
     READ_ONLY_MODES,
@@ -85,6 +87,7 @@ from .base import (
     Usage,
     event_of_type,
     ran_on,
+    runnable_texts,
     stdout_events,
     token_count,
     writing_role,
@@ -148,7 +151,20 @@ WRITING_SETTINGS: Dict[str, Any] = {
     "permissions": {"deny": ["WebFetch", "WebSearch"]},
     "disableAllHooks": True,
 }
+#: The same on native Windows, where Claude Code has no sandbox: the shells run
+#: the listed commands, exactly as written, and every other command is refused
+#: (measured on 2.1.358: another script, an argument more, ``&&``, ``;``, a
+#: variable before the command, ``git commit``; ``--restricted`` ignores what
+#: the repository's settings allow). The listed ones are the workflow's frozen
+#: test commands, which ``test`` runs itself, so nothing new is within reach.
+COMMAND_LIST_SETTINGS: Dict[str, Any] = {
+    "permissions": {"allow": ["<the workflow's test commands>"], "deny": ["WebFetch", "WebSearch"]},
+    "disableAllHooks": True,
+}
 _SETTINGS_NAME = "settings.json"
+#: What :meth:`ClaudeProvider.run_warnings` starts with, and how much of each command it shows.
+DENIED_COMMANDS = "commands outside the allowed list were refused:"
+_DENIED_CHARS = 200
 #: How the CLI says a credential was refused (best known wording; a miss
 #: reports ``error``, never ``ok``).
 _AUTH_REJECTIONS = (
@@ -225,6 +241,7 @@ class ClaudeProvider(Provider):
 
     # The push guard (base.py, "roles and the push guard").
     push_guard_sandbox = True
+    sandbox_platforms = ("linux", "darwin", "win32")
     auth_env = _AUTH_ENV
     auth_probe_family = "haiku"
     auth_rejection_patterns = _AUTH_REJECTIONS
@@ -588,8 +605,24 @@ class ClaudeProvider(Provider):
         kept["tools"] = self._writing_tools(kept)
         return kept
 
+    def holds_to_commands(self, role: Optional[str]) -> bool:
+        return writing_role(role) and windows_shell()
+
     def role_settings(self, role: str) -> Any:
-        return json.loads(json.dumps(WRITING_SETTINGS)) if writing_role(role) else None
+        """The settings a launch is described, and cleared, by: on native Windows the allowed commands
+        are a placeholder, which :meth:`_launch_settings` fills for one launch."""
+        if not writing_role(role):
+            return None
+        return copy.deepcopy(COMMAND_LIST_SETTINGS if self.holds_to_commands(role) else WRITING_SETTINGS)
+
+    def _launch_settings(self, role: str) -> Any:
+        """:meth:`role_settings` with the commands this launch may run (``base.runnable_commands``)."""
+        settings = self.role_settings(role)
+        if self.holds_to_commands(role):
+            settings["permissions"]["allow"] = [
+                "%s(%s)" % (shell, text) for text in runnable_texts() for shell in ("Bash", _WINDOWS_SHELL)
+            ]
+        return settings
 
     def role_command_kwargs(self, role: str, settings_path: str) -> Dict[str, Any]:
         return {"settings_file": settings_path} if writing_role(role) else {}
@@ -610,7 +643,7 @@ class ClaudeProvider(Provider):
         try:
             path = os.path.join(directory, _SETTINGS_NAME)
             with open(path, "w", encoding="utf-8") as handle:
-                json.dump(self.role_settings(cast(str, launch.role)), handle, indent=2, sort_keys=True)
+                json.dump(self._launch_settings(cast(str, launch.role)), handle, indent=2, sort_keys=True)
             kwargs = {**(launch.command_kwargs or {}), "settings_file": path}
             return super().around_launch(launch._replace(command_kwargs=kwargs), proceed)
         finally:
@@ -657,6 +690,22 @@ class ClaudeProvider(Provider):
         if note:
             stderr = (stderr + "\n" + note).strip()
         return text, stderr
+
+    def run_warnings(self, outcome: ExecOutcome, mode: str) -> List[str]:
+        """What a run held to a list of commands was refused, from its ``result`` event."""
+        if mode != MODE_IMPLEMENT or not self.holds_to_commands(DEFAULT_WRITING_ROLE):
+            return []
+        refused: List[str] = []
+        for event in stdout_events(outcome):
+            denials = event.get("permission_denials") if event.get("type") == "result" else None
+            for denial in denials if isinstance(denials, list) else []:
+                given = denial.get("tool_input") if isinstance(denial, dict) else None
+                command = given.get("command") if isinstance(given, dict) else None
+                if isinstance(command, str):
+                    refused.append(" ".join(command.split())[:_DENIED_CHARS])
+        if not refused:
+            return []
+        return ["%s %s" % (DENIED_COMMANDS, "; ".join(dict.fromkeys(refused)))]
 
     def parse_usage(self, outcome: ExecOutcome, mode: str) -> Optional[Usage]:
         """The token counts the CLI puts on its own ``result`` event.
