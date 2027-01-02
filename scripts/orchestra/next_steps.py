@@ -129,7 +129,8 @@ def _proposed(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dic
     """The table of :func:`propose`.
 
     A crash or a detached foreground (``exit`` null) proposes nothing; so do
-    exit 1 and a budget's exit 3. A refusal (exit 2) proposes the refused
+    exit 1, but for a red ``test`` a repair is open for
+    (``stage_gate.repair_refused``), and a budget's exit 3. A refusal (exit 2) proposes the refused
     command again, as it was given: it ran nothing, and it is the step the
     pipeline was on. The plan's table has no row for exit 2; only a stage
     worker refused in ``_checked`` writes ``next.json`` at it, and a ``design
@@ -156,7 +157,8 @@ def _proposed(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dic
             gate["failed"] = [dict(row) for row in failed if isinstance(row, Mapping)]
         return [gate]
     if code == EXIT_FAILED:
-        return []
+        # Of the failures only a red test has a next step: the implementer, with the log.
+        return [entry("implement", repair=True)] if command == "test" and view.get("repair") else []
     if code == EXIT_REFUSED:
         if command == "design approve" and _skip(view).get("state") == OWED:
             return [entry("design review")]
@@ -260,7 +262,7 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command == "design":
         if _skip(view).get("state") in (SKIPPED, PENDING):
             review = [] if design.get("no_round") else [entry("design review")]
-            return [_human_approval(view), *review, entry("design")]
+            return [_approval(view), *review, entry("design")]
         if design.get("no_round"):
             done = design.get("final_pass") == "done"
             approve = [_approval(view)] if done or design.get("round_stands") else []

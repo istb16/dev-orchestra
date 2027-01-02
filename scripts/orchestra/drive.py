@@ -144,7 +144,7 @@ PRECEDENCE: Tuple[str, ...] = (
 )
 
 #: The arguments each drivable command may carry; every other takes none.
-ARGS: Mapping[str, Tuple[str, ...]] = {"implement": ("unit", "continue")}
+ARGS: Mapping[str, Tuple[str, ...]] = {"implement": ("unit", "continue", "repair")}
 
 #: The human's yes to the triage before a ``fix``, under ``gates.level: A``.
 CONFIRM = "triage --confirm"
@@ -295,8 +295,8 @@ def args_problem(pick: Pick, units: Callable[[], Sequence[str]]) -> str:
             continue
         if key not in allowed:
             return "%s does not take %s" % (pick.command, key)
-        if key == "continue" and not isinstance(value, bool):
-            return "implement --continue is not a flag here: %r" % (value,)
+        if key in ("continue", "repair") and not isinstance(value, bool):
+            return "implement --%s is not a flag here: %r" % (key, value)
         if key == "unit" and (not isinstance(value, str) or value not in units()):
             return "implement --unit %r is not a unit of the approved plan" % (value,)
     return ""
@@ -820,6 +820,8 @@ class Driver:
                 self.job = ""
                 self.write_status(RUNNING)
                 ended = after_step(picked.command, result.exit)
+                if picked.command == "test" and result.exit == EXIT_FAILED and self._repairs(seq):
+                    ended = None
                 if ended is not None and ended.exit == EXIT_SCOPE_STOP:
                     # A fix stop is said with its kind and its report; a scope stop as it was.
                     ended = fix_stop(self.workspace.read_state()) or ended
@@ -831,6 +833,16 @@ class Driver:
                     return self._end(ended, seq)
         finally:
             self._beat.set()
+
+    def _repairs(self, seq: Optional[int]) -> bool:
+        """Whether the red test just run left a repair to run (``next_steps``)."""
+        found = self.read_next()
+        if found is None or found.get("seq") == seq:
+            return False
+        picked = choose(found, self.infra, self.units)
+        return (
+            isinstance(picked, Pick) and picked.command == "implement" and picked.args.get("repair") is True
+        )
 
     def _delegated(self, code: Optional[int]) -> Optional[Stop]:
         """The stop after ``design delegate``: an approval the human is told of before code is written
@@ -948,6 +960,8 @@ class Driver:
             words.extend(["--unit", str(args["unit"])])
         if args.get("continue"):
             words.append("--continue")
+        if args.get("repair"):
+            words.append("--repair")
         words.append("--detach")
         return words
 

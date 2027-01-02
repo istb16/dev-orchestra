@@ -254,10 +254,34 @@ def _mode_change(change: Change) -> bool:
 
 
 def _shown(change: Change, lines: Sequence[str]) -> bool:
-    """Whether the ``lines`` name every path of ``change``, each as a whole path."""
-    return all(
-        any(re.search(r"(?<![\w./-])%s(?![\w/-]|\.\w)" % re.escape(path), line) for line in lines)
-        for path in change.paths()
+    """Whether the ``lines``, details of stops, are about every path of ``change``."""
+    return all(any(_about(path, line) for line in lines) for path in change.paths())
+
+
+#: What the stops of an ``implement`` or a unit write after a path; a fix's are never cleared this way.
+_AFTER_PATH = re.compile(
+    r" is a git directory or a gitlink| is a link"
+    r"| is not a plain repository path| goes through a link in the working tree"
+    r"| resolves outside the working tree| \(protected: .*\)"
+    r"| \((?:add|modify|delete|type|mode change|renamed from .+)\): .*outside the approved set",
+    re.DOTALL,
+)
+
+
+def _about(path: str, line: str) -> bool:
+    """Whether ``line`` is one a stop writes of ``path``: a name elsewhere in its words does not count.
+
+    The line is :func:`classify`'s, without the tag of its unit, or the label
+    of a protected path (``stage_runner.protected_baseline``).
+    """
+    if line in ("cwd:" + path, "root:" + path):
+        return True
+    if line.startswith(path) and _AFTER_PATH.fullmatch(line, len(path)):
+        return True
+    old = re.escape(path)
+    return (
+        re.fullmatch(r".+ \(renamed from %s\): .+ outside the approved set" % old, line, re.DOTALL)
+        is not None
     )
 
 

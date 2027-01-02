@@ -75,6 +75,8 @@ done
 
 copy_payload() {
   mkdir -p "$1"
+  # First: a copy that fails half way is then still ours to replace or remove.
+  printf 'Installed by install/install.sh from %s\n' "$root" > "$1/$SENTINEL"
   for item in $PAYLOAD; do
     if [ -e "$root/$item" ]; then
       cp -R "$root/$item" "$1/"
@@ -152,17 +154,55 @@ autoload_entries() {
   done
 }
 
+# The exclude file of the project: <project>/.git/info/exclude. Where .git is a
+# file (a linked worktree, a submodule), the one in the directory it leads to.
+# Prints nothing when there is none.
+git_exclude_file() {
+  git_dir="$target_project/.git"
+  if [ -f "$git_dir" ]; then
+    pointed=$(sed -n 's/^gitdir: //p' "$git_dir" | tr -d '\r')
+    case $pointed in
+      '') return 0 ;;
+      /* | [A-Za-z]:*) git_dir=$pointed ;;
+      *) git_dir="$target_project/$pointed" ;;
+    esac
+    if [ -f "$git_dir/commondir" ]; then
+      pointed=$(tr -d '\r' < "$git_dir/commondir")
+      case $pointed in
+        /* | [A-Za-z]:*) git_dir=$pointed ;;
+        *) git_dir="$git_dir/$pointed" ;;
+      esac
+    fi
+  fi
+  [ -d "$git_dir" ] || return 0
+  printf '%s\n' "$git_dir/info/exclude"
+}
+
+# Put the text of $1 into $2 and remove $1. Written through $2, which keeps its
+# mode and, where it is a link, stays one.
+write_back() {
+  if ! cat "$1" > "$2"; then
+    printf '%s could not be written; its new text is in %s\n' "$2" "$1" >&2
+    exit 1
+  fi
+  rm -f "$1"
+}
+
 # Add the entry $1 under the marker $2 to the project's .git/info/exclude,
 # unless the entry is there already, with a marker or without one.
 exclude_marked() {
   [ -n "$target_project" ] || return 0
-  git_dir="$target_project/.git"
-  [ -d "$git_dir" ] || return 0
-
   entry=$1
   marker=$2
-  exclude_file="$git_dir/info/exclude"
-  mkdir -p "$git_dir/info"
+  exclude_file=$(git_exclude_file)
+  if [ -z "$exclude_file" ]; then
+    if [ -e "$target_project/.git" ]; then
+      printf 'warning: the exclude file of %s was not found; add %s to it by hand.\n' \
+        "$target_project" "$entry" >&2
+    fi
+    return 0
+  fi
+  mkdir -p "$(dirname -- "$exclude_file")"
   [ -f "$exclude_file" ] || : > "$exclude_file"
   # tr: install.ps1 writes the file with CRLF line endings.
   if ! tr -d '\r' < "$exclude_file" | grep -qxF "$entry"; then
@@ -177,7 +217,6 @@ exclude_marked() {
 
 copy_for_claude() {
   copy_payload "$1"
-  printf 'Installed by install/install.sh from %s\n' "$root" > "$1/$SENTINEL"
   printf 'Copied the skill to %s\n' "$1"
   printf 'Re-run this installer after `git pull` to upgrade.\n'
 }
@@ -241,15 +280,16 @@ install_codex() {
     # A BEGIN with no END after it: what follows may be the user's own text,
     # so nothing is taken out.
     if ! awk -v b="$begin" -v e="$end" '
-      index($0, b) { open = 1 }
+      index($0, b) { if (open) unfinished = 1; open = 1 }
       index($0, e) { open = 0 }
-      END { exit open }
+      END { exit open || unfinished }
     ' "$agents_file"; then
       printf '%s has %s with no %s after it; it was left as it is.\n' "$agents_file" "$begin" "$end" >&2
       printf 'Remove the unfinished block by hand, then re-run.\n' >&2
       exit 1
     fi
     tmp="$agents_file.tmp.$$"
+    (umask 077 && : > "$tmp")
     # The result ends with a newline only when the file did (eol).
     eol=1
     if [ -s "$agents_file" ] && [ -n "$(tail -c 1 "$agents_file")" ]; then eol=0; fi
@@ -259,7 +299,12 @@ install_codex() {
       index($0, e) { skip = 0 }
       END { if (eol && sep != "") printf "\n" }
     ' "$agents_file" > "$tmp"
-    mv "$tmp" "$agents_file"
+    write_back "$tmp" "$agents_file"
+  fi
+  # Git Bash's /c/... is no path to the programs Codex runs on Windows.
+  shown_root=$root
+  if command -v cygpath >/dev/null 2>&1; then
+    shown_root=$(cygpath -m "$root")
   fi
   # A last line without a newline would otherwise run into the block. The
   # block then ends without one, so that the file still ends the way it did.
@@ -275,10 +320,10 @@ install_codex() {
     printf 'When the request is to implement a feature or issue, investigate and fix a bug,\n'
     printf 'run a multi-model code review, orchestrate development across AI CLIs, or change\n'
     printf 'the development agent configuration, read and follow:\n\n'
-    printf '    %s/skills/dev-orchestra/SKILL.md\n\n' "$root"
+    printf '    %s/skills/dev-orchestra/SKILL.md\n\n' "$shown_root"
     printf 'Its helper CLI is:\n\n'
     # Single quotes, so a `$` or a backtick in the path stays literal.
-    printf '    %s %s <command>\n\n' "$python_cmd" "$(shell_quote "$root/scripts/dev_orchestra.py")"
+    printf '    %s %s <command>\n\n' "$python_cmd" "$(shell_quote "$shown_root/scripts/dev_orchestra.py")"
     printf 'That file is the single source of truth; do not rely on a copy of it.\n'
     printf '%s' "$end"
     [ "$open_end" -eq 1 ] || printf '\n'
@@ -289,7 +334,6 @@ install_codex() {
 
 copy_for_antigravity() {
   copy_payload "$1"
-  printf 'Installed by install/install.sh from %s\n' "$root" > "$1/$SENTINEL"
   printf 'Copied the plugin to %s\n' "$1"
   printf 'Re-run this installer after `git pull` to upgrade.\n'
 }

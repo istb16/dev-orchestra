@@ -75,6 +75,18 @@ class TestParsing(IsolatedCase):
     def test_multiple_findings(self):
         self.assertEqual(len(review_mod.parse_findings(FINDING_A + "\n" + FINDING_B, "r1")), 2)
 
+    def test_the_stars_of_code_are_kept(self):
+        """Power and keyword arguments are no emphasis: the fixer is given the text."""
+        text = (
+            "### Finding\n- **Severity**: **high**\n- **File:** `a.py`\n- Line: 3\n"
+            "- **Problem:** loses 2**53 + 1, **not** `f(**kw)`\n  and **rest\n"
+            "- Recommended fix: **call** g(**kw) with 2**64\n"
+        )
+        (found,) = review_mod.parse_findings(text, "r")
+        self.assertEqual((found["severity"], found["file"]), ("high", "a.py"))
+        self.assertEqual(found["problem"], "loses 2**53 + 1, not `f(**kw)` and **rest")
+        self.assertEqual(found["recommended_fix"], "call g(**kw) with 2**64")
+
     def test_bold_markdown_variant_is_accepted(self):
         text = (
             "### Finding\n**Severity:** low\n**File:** a.py\n**Line:** 3\n"
@@ -156,6 +168,19 @@ class TestParsing(IsolatedCase):
             one = "- File: %s.py\n- Line: 1\n" + gap + "- Severity: high\n- Problem: %s\n" + gap
             found = review_mod.parse_findings("## Finding\n" + one % ("a", "x") + one % ("b", "y"), "r1")
             self.assertEqual([(f["file"], f["problem"]) for f in found], [("a.py", "x"), ("b.py", "y")])
+
+    def test_a_place_below_the_problem_stays_with_its_finding(self):
+        one = "Severity: high\nProblem: %s\n%s\n"
+        cases = {
+            "both": ("File: a.py\nLine: 1\n", "File: b.py\nLine: 2\n", ["a.py", "b.py"]),
+            "the first alone": ("File: a.py\nLine: 1\n", "", ["a.py", ""]),
+        }
+        for name, (first, second, files) in cases.items():
+            with self.subTest(name=name):
+                text = "## Finding\n" + one % ("x", first) + one % ("y", second)
+                found = review_mod.parse_findings(text, "r1")
+                self.assertEqual([f["file"] for f in found], files)
+                self.assertEqual([f["problem"] for f in found], ["x", "y"])
 
     def test_a_severity_said_twice_in_one_finding_does_not_cut_it(self):
         text = "## Finding\nSeverity: high\nProblem: p1\nSeverity: high because\nEvidence: e\nFix: f\n"

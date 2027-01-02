@@ -20,6 +20,7 @@ from helpers import CLAUDE_HELP, IsolatedCase, read_file
 
 from orchestra import execution, push_guard, roles, verified
 from orchestra.providers import base
+from orchestra.providers import claude as claude_mod
 from orchestra.providers.agy import AgyProvider
 from orchestra.providers.claude import WRITING_SETTINGS, ClaudeProvider
 from orchestra.providers.codex import CodexProvider
@@ -96,9 +97,12 @@ def codex(fork_help: Optional[str] = CODEX_FORK_HELP) -> CodexProvider:
 def on_a_sandbox_platform(case: unittest.TestCase) -> None:
     """Judge the gates as on Linux: native Windows refuses every writing role
     (``base.platform_refusal``, tested on its own in ``TestThePlatform``)."""
-    patcher = mock.patch.object(base, "platform_refusal", return_value=None)
-    patcher.start()
-    case.addCleanup(patcher.stop)
+    for patcher in (
+        mock.patch.object(base, "platform_refusal", return_value=None),
+        mock.patch.object(claude_mod, "windows_shell", return_value=False),
+    ):
+        patcher.start()
+        case.addCleanup(patcher.stop)
 
 
 class RoleCase(IsolatedCase):
@@ -497,16 +501,16 @@ class TestAdaptersWithoutASandbox(RoleCase):
 
 
 class TestThePlatform(IsolatedCase):
-    """Native Windows has no sandbox either CLI's writing role can run in."""
+    """Native Windows has no sandbox that keeps codex's writing role from the network; claude's is held
+    to a list of commands there."""
 
-    def test_native_windows_refuses_a_writing_role(self):
-        for provider in (ClaudeProvider(), CodexProvider()):
-            for role in ("implementer", "fixer"):
-                with self.subTest(provider=provider.name, role=role):
-                    refused = base.platform_refusal(provider, role, platform="win32")
-                    self.assertIsNotNone(refused)
-                    assert refused is not None
-                    self.assertIn("WSL", refused)
+    def test_native_windows_refuses_codex_and_not_claude(self):
+        for role in ("implementer", "fixer"):
+            with self.subTest(role=role):
+                refused = base.platform_refusal(CodexProvider(), role, platform="win32") or ""
+                self.assertIn("seat claude for it", refused)
+                self.assertIn("WSL", refused)
+                self.assertIsNone(base.platform_refusal(ClaudeProvider(), role, platform="win32"))
 
     def test_linux_and_macos_do_not(self):
         for platform in ("linux", "darwin"):

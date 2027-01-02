@@ -101,12 +101,46 @@ release_destination() {
   fi
 }
 
+# The exclude file of the project: <project>/.git/info/exclude. Where .git is a
+# file (a linked worktree, a submodule), the one in the directory it leads to.
+# Prints nothing when there is none.
+git_exclude_file() {
+  git_dir="$target_project/.git"
+  if [ -f "$git_dir" ]; then
+    pointed=$(sed -n 's/^gitdir: //p' "$git_dir" | tr -d '\r')
+    case $pointed in
+      '') return 0 ;;
+      /* | [A-Za-z]:*) git_dir=$pointed ;;
+      *) git_dir="$target_project/$pointed" ;;
+    esac
+    if [ -f "$git_dir/commondir" ]; then
+      pointed=$(tr -d '\r' < "$git_dir/commondir")
+      case $pointed in
+        /* | [A-Za-z]:*) git_dir=$pointed ;;
+        *) git_dir="$git_dir/$pointed" ;;
+      esac
+    fi
+  fi
+  [ -d "$git_dir" ] || return 0
+  printf '%s\n' "$git_dir/info/exclude"
+}
+
+# Put the text of $1 into $2 and remove $1. Written through $2, which keeps its
+# mode and, where it is a link, stays one.
+write_back() {
+  if ! cat "$1" > "$2"; then
+    printf '%s could not be written; its new text is in %s\n' "$2" "$1" >&2
+    exit 1
+  fi
+  rm -f "$1"
+}
+
 # Drop the entry $1 the installer added, and its marker $2. An entry without
 # the marker right above it is not the installer's and stays.
 unexclude_marked() {
   [ -n "$target_project" ] || return 0
-  exclude_file="$target_project/.git/info/exclude"
-  [ -f "$exclude_file" ] || return 0
+  exclude_file=$(git_exclude_file)
+  [ -n "$exclude_file" ] && [ -f "$exclude_file" ] || return 0
 
   # No grep first: install.ps1 writes CRLF line endings, which awk strips for
   # the comparison and `grep -x` does not. BINMODE keeps them in what is
@@ -123,7 +157,7 @@ unexclude_marked() {
     END { if (held) print m; exit !removed }
   ' "$exclude_file" > "$tmp" && found=1 || found=0
   if [ "$found" -eq 1 ]; then
-    mv "$tmp" "$exclude_file"
+    write_back "$tmp" "$exclude_file"
     printf 'Removed %s from .git/info/exclude\n' "$entry"
   else
     rm -f "$tmp"
@@ -169,15 +203,16 @@ else
     # A BEGIN with no END after it: what follows may be the user's own text,
     # so nothing is taken out.
     if ! awk -v b="$begin" -v e="$end" '
-      index($0, b) { open = 1 }
+      index($0, b) { if (open) unfinished = 1; open = 1 }
       index($0, e) { open = 0 }
-      END { exit open }
+      END { exit open || unfinished }
     ' "$agents_file"; then
       printf '%s has %s with no %s after it; it was left as it is.\n' "$agents_file" "$begin" "$end" >&2
       printf 'Remove the unfinished block by hand, then re-run.\n' >&2
       exit 1
     fi
     tmp="$agents_file.tmp.$$"
+    (umask 077 && : > "$tmp")
     # BINMODE: Git Bash's awk would otherwise drop the CR of every CRLF line.
     # The result ends with a newline only when the file did (eol).
     eol=1
@@ -188,7 +223,7 @@ else
       index($0, e) { skip = 0 }
       END { if (eol && sep != "") printf "\n" }
     ' "$agents_file" > "$tmp"
-    mv "$tmp" "$agents_file"
+    write_back "$tmp" "$agents_file"
     printf 'Removed the pointer block from %s\n' "$agents_file"
   else
     printf 'No pointer block found in %s\n' "$agents_file"
