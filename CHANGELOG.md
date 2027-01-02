@@ -13,7 +13,19 @@ authors can find it.
 
 ## [Unreleased]
 
-`main` is now dev-orchestra 2.0, under development and not installable; 1.x continues on the `1.x` branch.
+**2.0 takes the place of 1.x**, which goes on for fixes on the `1.x` branch until
+2.0 is released. What needs action when you upgrade, step by step, is in
+[Upgrading from 1.x to 2.0](docs/upgrading-to-2.0.md); in short:
+
+- finish what is under way in 1.x first, and start a new session afterwards;
+- say how your tests are run (`tests.commands`): `start` refuses without it;
+- your configuration file is converted on first use, and 1.x cannot read it then;
+- check `gates.level`: at `C`, the default, a model may approve a small, safe plan
+  in your place, and `B` keeps every approval yours;
+- a script that calls `dev-orchestra` needs the new commands, exit codes and
+  `--json` keys; an adapter of your own needs the new import path.
+
+What 2.x keeps stable is under "Compatibility" in `README.md`.
 
 ### Added
 
@@ -338,6 +350,23 @@ authors can find it.
   repository's hooks and config. A provider adapter of your own loses the
   `resume_*` members, the `resume_session` argument and `session_init`.
 
+### Removed
+
+- **1.x's commands that 2.0 has no use for** (#470): the wizard (`config setup`,
+  `config reset`), `config path`, `config validate`, `config suggest-roles`,
+  `model list`, `reviewer`, `run`, `state`, `units`, `budget`, `tokens`,
+  `optimization`, `progress`, `workflow`, `summary` and `agent`. The `design`,
+  `review` and `project` commands have other subcommands, and every command other
+  exit codes and `--json` keys. The upgrade guide says what takes the place of
+  each.
+- **`agy` as a reviewer, an implementer or a fixer** (#470): it can neither be held
+  to reading nor kept from pushing. It may still seat the architect, from the
+  global file, with a warning.
+- **User adapters**: the import path is `orchestra.providers.base`, and an adapter
+  of your own can no longer implement or fix (#470).
+- **The `references/` documents and their translations** (#470). In their place:
+  `docs/configuration.md`, `docs/upgrading-to-2.0.md` and the table in `SKILL.md`.
+
 ### Fixed
 
 - **2.0's `doctor` reports each CLI** (#535): Claude Code, Codex,
@@ -393,6 +422,39 @@ authors can find it.
   ignore as ignored.** With an empty CRLF line in an ignore file, `.venv`,
   `venv` and `node_modules` were always taken for ignored: they were left out
   of the unit's tree and linked into its worktree.
+
+## [1.6.1] - 2026-12-28
+
+### Fixed
+
+- **Eight bugs found by reviewing the changes since 1.5.0** (#493):
+  - `project show` offers `project task start` for a task that was sent back;
+    it used to point at the older, already reported workflow.
+  - When the units judge moves files between units, the `### Unit:` sections
+    it generated earlier list the new files. Sections written by hand stay.
+  - A function or an option in backticks under Files to Modify no longer
+    makes the judge's split count as leaving a planned file out.
+  - A refused `project task accept` says how to put back only the files that
+    differ. The `git stash -u` it named also took away the reported,
+    uncommitted work.
+  - `references/project.md` gives `workflow check-accepted` with the
+    `--workflow` it needs.
+  - Removing the workflow of a `done` or `rejected` task is no longer drift.
+  - A job whose `--output` could not be written says that writing failed,
+    not that there was nothing usable to write; its record and `run --json`
+    carry `write_failed: true`.
+  - `project show` reads a workflow's `state.json` with the size cap and the
+    link check the other `project` commands have.
+- **`project task start`, `link` and `report` stop for a stage far past its
+  deadline whose process is still there** (#493), as after the machine slept.
+  It counted as not running; `--force` goes on.
+- **A revised plan takes the units judge's new step numbers** (#493). When
+  only the numbers differed from the previous split, the previous section
+  was written back with the old ones.
+- **A unit's worktree no longer treats an environment directory git does not
+  ignore as ignored** (#504). With an empty CRLF line in an ignore file,
+  `.venv`, `venv` and `node_modules` were always taken for ignored: they were
+  left out of the unit's tree and linked into its worktree.
 
 ## [1.6.0] - 2026-12-08
 
@@ -4422,7 +4484,8 @@ First release.
   none of which invoke a real CLI.
 - CI on Linux, macOS and Windows: lint, tests, skill validation.
 
-[Unreleased]: https://github.com/istb16/dev-orchestra/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/istb16/dev-orchestra/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/istb16/dev-orchestra/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/istb16/dev-orchestra/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/istb16/dev-orchestra/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/istb16/dev-orchestra/compare/v1.3.2...v1.4.0
